@@ -450,8 +450,10 @@ pub const Surface = struct {
             }
         }
 
-        // Sort children by z-index
-        std.mem.sort(SubSurface, self.children, {}, SubSurface.lessThan);
+        // Sort children by z-index. Insertion sort needs no buffer and makes one pass over children
+        // that are already in order.
+        if (self.children.len > 1)
+            std.sort.insertion(SubSurface, self.children, {}, SubSurface.lessThan);
 
         // for each child, we make a window and render to it
         for (self.children) |child| {
@@ -586,4 +588,25 @@ test "All widgets have a doctest and refAllDecls test" {
             return error.TestExpectedRefAllDecls;
         }
     }
+}
+
+test "Surface: render draws children in z-index order" {
+    var env_map = try std.testing.environ.createMap(testing.allocator);
+    defer env_map.deinit();
+    var vx = try vaxis.init(testing.io, testing.allocator, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer writer.deinit();
+    defer vx.deinit(testing.allocator, &writer.writer);
+    try vx.resize(testing.allocator, &writer.writer, .{ .rows = 1, .cols = 1, .x_pixel = 0, .y_pixel = 0 });
+
+    var top = [_]vaxis.Cell{.{ .char = .{ .grapheme = "a", .width = 1 } }};
+    var bottom = [_]vaxis.Cell{.{ .char = .{ .grapheme = "b", .width = 1 } }};
+    const size: Size = .{ .width = 1, .height = 1 };
+    var children = [_]SubSurface{
+        .{ .origin = .{ .row = 0, .col = 0 }, .z_index = 1, .surface = .{ .size = size, .widget = undefined, .buffer = &top, .children = &.{} } },
+        .{ .origin = .{ .row = 0, .col = 0 }, .surface = .{ .size = size, .widget = undefined, .buffer = &bottom, .children = &.{} } },
+    };
+    const root: Surface = .{ .size = size, .widget = undefined, .buffer = &.{}, .children = &children };
+    root.render(vx.window(), .{ .userdata = undefined, .drawFn = undefined });
+    try testing.expectEqualStrings("a", vx.window().readCell(0, 0).?.char.grapheme);
 }
