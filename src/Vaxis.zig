@@ -1136,7 +1136,7 @@ pub fn setMouseMode(self: *Vaxis, tty: *std.Io.Writer, enable: bool) !void {
 }
 
 /// Translate pixel mouse coordinates to cell + offset
-pub fn translateMouse(self: Vaxis, mouse: Mouse) Mouse {
+pub fn translateMouse(self: *const Vaxis, mouse: Mouse) Mouse {
     if (self.screen.width == 0 or self.screen.height == 0) return mouse;
     var result = mouse;
     if (self.state.pixel_mouse) {
@@ -1335,7 +1335,7 @@ pub fn loadImage(
 }
 
 /// deletes an image from the terminal's memory
-pub fn freeImage(_: Vaxis, tty: *std.Io.Writer, id: u32) void {
+pub fn freeImage(_: *const Vaxis, tty: *std.Io.Writer, id: u32) void {
     tty.print("\x1b_Ga=d,d=I,i={d};\x1b\\", .{id}) catch |err| {
         log.err("couldn't delete image {d}: {}", .{ id, err });
         return;
@@ -1343,7 +1343,7 @@ pub fn freeImage(_: Vaxis, tty: *std.Io.Writer, id: u32) void {
     tty.flush() catch {};
 }
 
-pub fn copyToSystemClipboard(_: Vaxis, tty: *std.Io.Writer, text: []const u8, encode_allocator: std.mem.Allocator) !void {
+pub fn copyToSystemClipboard(_: *const Vaxis, tty: *std.Io.Writer, text: []const u8, encode_allocator: std.mem.Allocator) !void {
     const encoder = std.base64.standard.Encoder;
     const size = encoder.calcSize(text.len);
     const buf = try encode_allocator.alloc(u8, size);
@@ -1357,7 +1357,7 @@ pub fn copyToSystemClipboard(_: Vaxis, tty: *std.Io.Writer, text: []const u8, en
     try tty.flush();
 }
 
-pub fn requestSystemClipboard(self: Vaxis, tty: *std.Io.Writer) !void {
+pub fn requestSystemClipboard(self: *const Vaxis, tty: *std.Io.Writer) !void {
     if (self.opts.system_clipboard_allocator == null) return error.NoClipboardAllocator;
     try tty.print(
         ctlseqs.osc52_clipboard_request,
@@ -1439,7 +1439,7 @@ pub fn queryCursorPosition(self: *Vaxis, tty: *std.Io.Writer) !void {
 /// Request a color report from the terminal. Note: not all terminals support
 /// reporting colors. It is always safe to try, but you may not receive a
 /// response.
-pub fn queryColor(_: Vaxis, tty: *std.Io.Writer, kind: Cell.Color.Kind) !void {
+pub fn queryColor(_: *const Vaxis, tty: *std.Io.Writer, kind: Cell.Color.Kind) !void {
     switch (kind) {
         .fg => try tty.writeAll(ctlseqs.osc10_query),
         .bg => try tty.writeAll(ctlseqs.osc11_query),
@@ -1461,7 +1461,7 @@ pub fn subscribeToColorSchemeUpdates(self: *Vaxis, tty: *std.Io.Writer) !void {
     self.state.color_scheme_updates = true;
 }
 
-pub fn deviceStatusReport(_: Vaxis, tty: *std.Io.Writer) !void {
+pub fn deviceStatusReport(_: *const Vaxis, tty: *std.Io.Writer) !void {
     try tty.writeAll(ctlseqs.device_status_report);
     try tty.flush();
 }
@@ -2177,4 +2177,16 @@ test "secondary cursors: resize releases the replaced screen's cursors" {
     // A list that was never rendered is owned by the screen alone.
     try vx.addTerminalSecondaryCursor(std.testing.allocator, 2, 2);
     try vx.resize(std.testing.allocator, &w.writer, size);
+}
+
+test "methods take Vaxis by pointer" {
+    // A copy reads query_mutex while other threads lock it.
+    inline for (@typeInfo(Vaxis).@"struct".decl_names) |name| {
+        const info = @typeInfo(@TypeOf(@field(Vaxis, name)));
+        if (info != .@"fn" or info.@"fn".param_types.len == 0) continue;
+        std.testing.expect(info.@"fn".param_types[0] != Vaxis) catch |err| {
+            std.debug.print("{s} takes Vaxis by value\n", .{name});
+            return err;
+        };
+    }
 }
