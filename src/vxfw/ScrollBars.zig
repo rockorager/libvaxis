@@ -164,6 +164,10 @@ pub fn handleCapture(self: *ScrollBars, ctx: *vxfw.EventContext, event: vxfw.Eve
                     // New scroll thumb position.
                     const new_thumb_top = mouse.row -| self.mouse_offset_into_thumb;
 
+                    // The view starts at the top of the new top item.
+                    self.scroll_view.scroll.vertical_offset = 0;
+                    self.scroll_view.scroll.pending_lines = 0;
+
                     // If the new thumb position is at the top we know we've scrolled to the top of
                     // the scroll view.
                     if (new_thumb_top <= 0) {
@@ -625,6 +629,26 @@ test ScrollBars {
     surface = try scroll_widget.draw(draw_ctx);
     // Scroll bars should have 3 children: both scrollbars and the scroll view.
     try std.testing.expectEqual(3, surface.children.len);
+
+    // Scroll one row into the first item, then drag the thumb down one row. The new top item
+    // starts at the top of the view.
+    _ = scroll_bars.scroll_view.scroll.linesDown(1);
+    _ = try scroll_widget.draw(draw_ctx);
+    try std.testing.expectEqual(1, scroll_bars.scroll_view.scroll.vertical_offset);
+    var ctx: vxfw.EventContext = .{ .io = std.testing.io, .alloc = std.testing.allocator, .cmds = .empty };
+    scroll_bars.is_dragging_vertical_thumb = true;
+    scroll_bars.mouse_offset_into_thumb = 0;
+    try scroll_bars.handleCapture(&ctx, .{ .mouse = .{
+        .col = 2,
+        .row = 1,
+        .button = .left,
+        .type = .drag,
+        .mods = .{},
+    } });
+    try std.testing.expectEqual(1, scroll_bars.scroll_view.scroll.top);
+    surface = try scroll_widget.draw(draw_ctx);
+    const view = surface.children[0].surface;
+    try std.testing.expectEqual(0, view.children[0].origin.row);
 }
 
 test "refAllDecls" {
