@@ -362,7 +362,7 @@ pub const Surface = struct {
 
     /// Creates a slice of vaxis.Cell's equal to size.width * size.height
     pub fn createBuffer(allocator: Allocator, size: Size) Allocator.Error![]vaxis.Cell {
-        const buffer = try allocator.alloc(vaxis.Cell, size.width * size.height);
+        const buffer = try allocator.alloc(vaxis.Cell, @as(usize, size.width) * size.height);
         @memset(buffer, .{ .default = true });
         return buffer;
     }
@@ -393,7 +393,7 @@ pub const Surface = struct {
     pub fn writeCell(self: Surface, col: u16, row: u16, cell: vaxis.Cell) void {
         if (self.size.width <= col) return;
         if (self.size.height <= row) return;
-        const i = (row * self.size.width) + col;
+        const i = (@as(usize, row) * self.size.width) + col;
         assert(i < self.buffer.len);
         self.buffer[i] = cell;
     }
@@ -411,7 +411,7 @@ pub const Surface = struct {
         return .{
             .size = .{ .width = self.size.width, .height = height },
             .widget = self.widget,
-            .buffer = self.buffer[0 .. self.size.width * height],
+            .buffer = self.buffer[0 .. @as(usize, self.size.width) * height],
             .children = self.children,
         };
     }
@@ -437,7 +437,7 @@ pub const Surface = struct {
     pub fn render(self: Surface, win: vaxis.Window, focused: Widget) void {
         // render self first
         if (self.buffer.len > 0) {
-            assert(self.buffer.len == self.size.width * self.size.height);
+            assert(self.buffer.len == @as(usize, self.size.width) * self.size.height);
             for (self.buffer, 0..) |cell, i| {
                 const row = i / self.size.width;
                 const col = i % self.size.width;
@@ -626,4 +626,15 @@ test "EventContext: commands with an implicit redraw" {
     ctx.redraw = false;
     try ctx.addCmd(.{ .query_color = .fg });
     try testing.expect(!ctx.redraw);
+}
+
+test "Surface: buffer over 65535 cells" {
+    const surf = try Surface.init(testing.allocator, undefined, .{ .width = 2, .height = 40000 });
+    defer testing.allocator.free(surf.buffer);
+    try testing.expectEqual(80000, surf.buffer.len);
+
+    const cell: vaxis.Cell = .{ .char = .{ .grapheme = "x", .width = 1 } };
+    surf.writeCell(1, 39999, cell);
+    try testing.expectEqualStrings("x", surf.readCell(1, 39999).char.grapheme);
+    try testing.expectEqual(79998, surf.trimHeight(39999).buffer.len);
 }
