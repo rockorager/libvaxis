@@ -121,6 +121,10 @@ pub const EventContext = struct {
 
     pub fn addCmd(self: *EventContext, cmd: Command) Allocator.Error!void {
         try self.cmds.append(self.alloc, cmd);
+        switch (cmd) {
+            .set_mouse_shape, .queue_refresh => self.redraw = true,
+            else => {},
+        }
     }
 
     pub fn tick(self: *EventContext, ms: u32, widget: Widget) Allocator.Error!void {
@@ -138,7 +142,6 @@ pub const EventContext = struct {
 
     pub fn setMouseShape(self: *EventContext, shape: vaxis.Mouse.Shape) Allocator.Error!void {
         try self.addCmd(.{ .set_mouse_shape = shape });
-        self.redraw = true;
     }
 
     pub fn requestFocus(self: *EventContext, widget: Widget) Allocator.Error!void {
@@ -161,7 +164,6 @@ pub const EventContext = struct {
 
     pub fn queueRefresh(self: *EventContext) Allocator.Error!void {
         try self.addCmd(.queue_refresh);
-        self.redraw = true;
     }
 
     /// Send a system notification. This function dupes title and body using it's own allocator.
@@ -450,8 +452,10 @@ pub const Surface = struct {
             }
         }
 
-        // Sort children by z-index
-        std.mem.sort(SubSurface, self.children, {}, SubSurface.lessThan);
+        // Sort children by z-index. Insertion sort needs no buffer and makes one pass over children
+        // that are already in order.
+        if (self.children.len > 1)
+            std.sort.insertion(SubSurface, self.children, {}, SubSurface.lessThan);
 
         // for each child, we make a window and render to it
         for (self.children) |child| {
@@ -586,6 +590,42 @@ test "All widgets have a doctest and refAllDecls test" {
             return error.TestExpectedRefAllDecls;
         }
     }
+}
+
+test "Surface: render draws children in z-index order" {
+    var env_map = try std.testing.environ.createMap(testing.allocator);
+    defer env_map.deinit();
+    var vx = try vaxis.init(testing.io, testing.allocator, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer writer.deinit();
+    defer vx.deinit(testing.allocator, &writer.writer);
+    try vx.resize(testing.allocator, &writer.writer, .{ .rows = 1, .cols = 1, .x_pixel = 0, .y_pixel = 0 });
+
+    var top = [_]vaxis.Cell{.{ .char = .{ .grapheme = "a", .width = 1 } }};
+    var bottom = [_]vaxis.Cell{.{ .char = .{ .grapheme = "b", .width = 1 } }};
+    const size: Size = .{ .width = 1, .height = 1 };
+    var children = [_]SubSurface{
+        .{ .origin = .{ .row = 0, .col = 0 }, .z_index = 1, .surface = .{ .size = size, .widget = undefined, .buffer = &top, .children = &.{} } },
+        .{ .origin = .{ .row = 0, .col = 0 }, .surface = .{ .size = size, .widget = undefined, .buffer = &bottom, .children = &.{} } },
+    };
+    const root: Surface = .{ .size = size, .widget = undefined, .buffer = &.{}, .children = &children };
+    root.render(vx.window(), .{ .userdata = undefined, .drawFn = undefined });
+    try testing.expectEqualStrings("a", vx.window().readCell(0, 0).?.char.grapheme);
+}
+
+test "EventContext: commands with an implicit redraw" {
+    var ctx: EventContext = .{ .io = testing.io, .alloc = testing.allocator, .cmds = .empty, .redraw = false };
+    defer ctx.cmds.deinit(testing.allocator);
+    try ctx.addCmd(.{ .set_mouse_shape = .pointer });
+    try testing.expect(ctx.redraw);
+
+    ctx.redraw = false;
+    try ctx.addCmd(.queue_refresh);
+    try testing.expect(ctx.redraw);
+
+    ctx.redraw = false;
+    try ctx.addCmd(.{ .query_color = .fg });
+    try testing.expect(!ctx.redraw);
 }
 
 test "Surface: buffer over 65535 cells" {

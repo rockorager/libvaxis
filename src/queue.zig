@@ -125,11 +125,11 @@ pub fn Queue(
             return item;
         }
 
-        fn isEmptyLH(self: Self) bool {
+        fn isEmptyLH(self: *const Self) bool {
             return self.write_index == self.read_index;
         }
 
-        fn isFullLH(self: Self) bool {
+        fn isFullLH(self: *const Self) bool {
             return self.mask2(self.write_index + self.buf.len) ==
                 self.read_index;
         }
@@ -149,7 +149,7 @@ pub fn Queue(
         }
 
         /// Returns the length
-        fn len(self: Self) usize {
+        fn len(self: *const Self) usize {
             const wrap_offset = 2 * self.buf.len *
                 @intFromBool(self.write_index < self.read_index);
             const adjusted_write_index = self.write_index + wrap_offset;
@@ -157,12 +157,12 @@ pub fn Queue(
         }
 
         /// Returns `index` modulo the length of the backing slice.
-        fn mask(self: Self, index: usize) usize {
+        fn mask(self: *const Self, index: usize) usize {
             return index % self.buf.len;
         }
 
         /// Returns `index` modulo twice the length of the backing slice.
-        fn mask2(self: Self, index: usize) usize {
+        fn mask2(self: *const Self, index: usize) usize {
             return index % (2 * self.buf.len);
         }
 
@@ -459,6 +459,15 @@ test "close wakes all blocked writers and readers" {
     try c.await(io);
     try d.await(io);
     try testing.expectEqual(7, try full.pop());
+}
+
+test "locked helpers take the queue by pointer" {
+    // A copy reads the mutex while other threads lock it.
+    const Q = Queue(u8, 1);
+    inline for (.{ Q.isEmptyLH, Q.isFullLH, Q.len, Q.mask, Q.mask2 }) |f| {
+        const self_type = @typeInfo(@TypeOf(f)).@"fn".param_types[0].?;
+        try testing.expect(self_type != Q);
+    }
 }
 
 test {
