@@ -40,9 +40,10 @@ pub fn wasSpinning(self: *Spinner) bool {
     return self.was_spinning.load(.unordered);
 }
 
-/// The grapheme of the current frame
+/// The grapheme of the current frame, or "" if frames is empty
 pub fn grapheme(self: *const Spinner) []const u8 {
-    return self.frames[self.frame];
+    if (self.frames.len == 0) return "";
+    return self.frames[self.frame % self.frames.len];
 }
 
 pub fn widget(self: *Spinner) vxfw.Widget {
@@ -71,8 +72,7 @@ pub fn handleEvent(self: *Spinner, ctx: *vxfw.EventContext, event: vxfw.Event) A
                 return;
             }
             // Update frame
-            self.frame += 1;
-            if (self.frame >= self.frames.len) self.frame = 0;
+            self.frame = if (self.frames.len == 0) 0 else (self.frame + 1) % self.frames.len;
 
             // Update rearm
             try ctx.tick(self.interval_ms, self.widget());
@@ -95,7 +95,7 @@ pub fn draw(self: *Spinner, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface 
     const surface = try vxfw.Surface.init(ctx.arena, self.widget(), size);
     @memset(surface.buffer, .{ .style = self.style });
 
-    if (self.count.load(.unordered) == 0) return surface;
+    if (self.count.load(.unordered) == 0 or self.frames.len == 0) return surface;
 
     surface.writeCell(0, 0, .{
         .char = .{
@@ -169,6 +169,32 @@ test Spinner {
     try std.testing.expectEqualStrings("◐", dots.grapheme());
     for (0..4) |_| try dots.widget().handleEvent(&ctx, .tick);
     try std.testing.expectEqualStrings("◐", dots.grapheme());
+
+    // Switching to a shorter or empty frame slice mid-spin does not read out of bounds
+    for (0..3) |_| try dots.widget().handleEvent(&ctx, .tick);
+    dots.frames = &.{ "-", "|" };
+    try std.testing.expectEqualStrings("|", dots.grapheme());
+    const short_surface = try dots.widget().draw(.{
+        .arena = arena.allocator(),
+        .min = .{},
+        .max = .{},
+        .cell_size = .{ .width = 10, .height = 20 },
+    });
+    try std.testing.expectEqualStrings("|", short_surface.readCell(0, 0).char.grapheme);
+    try dots.widget().handleEvent(&ctx, .tick);
+    try std.testing.expectEqualStrings("-", dots.grapheme());
+
+    dots.frames = &.{};
+    try std.testing.expectEqualStrings("", dots.grapheme());
+    const empty_surface = try dots.widget().draw(.{
+        .arena = arena.allocator(),
+        .min = .{},
+        .max = .{},
+        .cell_size = .{ .width = 10, .height = 20 },
+    });
+    try std.testing.expectEqualStrings(" ", empty_surface.readCell(0, 0).char.grapheme);
+    try dots.widget().handleEvent(&ctx, .tick);
+    try std.testing.expectEqual(0, dots.frame);
 }
 
 test "refAllDecls" {
