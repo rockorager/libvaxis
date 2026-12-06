@@ -121,6 +121,10 @@ pub const EventContext = struct {
 
     pub fn addCmd(self: *EventContext, cmd: Command) Allocator.Error!void {
         try self.cmds.append(self.alloc, cmd);
+        switch (cmd) {
+            .set_mouse_shape, .queue_refresh => self.redraw = true,
+            else => {},
+        }
     }
 
     pub fn tick(self: *EventContext, ms: u32, widget: Widget) Allocator.Error!void {
@@ -138,7 +142,6 @@ pub const EventContext = struct {
 
     pub fn setMouseShape(self: *EventContext, shape: vaxis.Mouse.Shape) Allocator.Error!void {
         try self.addCmd(.{ .set_mouse_shape = shape });
-        self.redraw = true;
     }
 
     pub fn requestFocus(self: *EventContext, widget: Widget) Allocator.Error!void {
@@ -161,7 +164,6 @@ pub const EventContext = struct {
 
     pub fn queueRefresh(self: *EventContext) Allocator.Error!void {
         try self.addCmd(.queue_refresh);
-        self.redraw = true;
     }
 
     /// Send a system notification. This function dupes title and body using it's own allocator.
@@ -609,4 +611,19 @@ test "Surface: render draws children in z-index order" {
     const root: Surface = .{ .size = size, .widget = undefined, .buffer = &.{}, .children = &children };
     root.render(vx.window(), .{ .userdata = undefined, .drawFn = undefined });
     try testing.expectEqualStrings("a", vx.window().readCell(0, 0).?.char.grapheme);
+}
+
+test "EventContext: commands with an implicit redraw" {
+    var ctx: EventContext = .{ .io = testing.io, .alloc = testing.allocator, .cmds = .empty, .redraw = false };
+    defer ctx.cmds.deinit(testing.allocator);
+    try ctx.addCmd(.{ .set_mouse_shape = .pointer });
+    try testing.expect(ctx.redraw);
+
+    ctx.redraw = false;
+    try ctx.addCmd(.queue_refresh);
+    try testing.expect(ctx.redraw);
+
+    ctx.redraw = false;
+    try ctx.addCmd(.{ .query_color = .fg });
+    try testing.expect(!ctx.redraw);
 }
