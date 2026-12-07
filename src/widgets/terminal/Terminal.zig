@@ -158,6 +158,7 @@ pub fn deinit(self: *Terminal) void {
             _ = global_vts.remove(pid);
         if (global_vts.count() == 0) {
             global_vts.deinit(self.allocator);
+            global_vts = .empty;
         }
     }
     self.cmd.kill();
