@@ -1,5 +1,7 @@
 //! Specialized TUI Widgets
 
+const std = @import("std");
+
 pub const alignment = @import("widgets/alignment.zig");
 pub const Scrollbar = @import("widgets/Scrollbar.zig");
 pub const Table = @import("widgets/Table.zig");
@@ -12,5 +14,5 @@ pub const TextInput = @import("widgets/TextInput.zig");
 pub const View = @import("widgets/View.zig");
 
 test {
-    _ = Table;
+    std.testing.refAllDecls(@This());
 }

@@ -11,10 +11,20 @@ const posix = std.posix;
 pty: std.Io.File,
 tty: std.Io.File,
 
+/// ioctl requests for terminals
+pub const T = switch (builtin.os.tag) {
+    .macos => struct {
+        pub const IOCSCTTY = 0x20007461;
+        pub const IOCSWINSZ = 0x80087467;
+    },
+    else => posix.T,
+};
+
 /// opens a new tty/pty pair
 pub fn init(io: std.Io) !Pty {
     switch (builtin.os.tag) {
         .linux => return openPtyLinux(io),
+        .macos => return openPtyDarwin(io),
         else => @compileError("unsupported os"),
     }
 }
@@ -33,8 +43,7 @@ pub fn setSize(self: Pty, ws: Winsize) !void {
         .xpixel = @truncate(ws.x_pixel),
         .ypixel = @truncate(ws.y_pixel),
     };
-    if (posix.system.ioctl(self.pty.handle, posix.T.IOCSWINSZ, @intFromPtr(&_ws)) != 0)
-        return error.SetWinsizeError;
+    if (!control(self.pty.handle, T.IOCSWINSZ, @intFromPtr(&_ws))) return error.SetWinsizeError;
 }
 
 fn openPtyLinux(io: std.Io) !Pty {
@@ -55,6 +64,52 @@ fn openPtyLinux(io: std.Io) !Pty {
     std.log.debug("pts: {s}", .{sname});
 
     const tty = try std.Io.Dir.openFileAbsolute(io, sname, .{
+        .mode = .read_write,
+        .allow_ctty = false,
+    });
+
+    return .{
+        .pty = pty,
+        .tty = tty,
+    };
+}
+
+// std.system.ioctl defines `request` as c_int, which doesn't match Darwin, so we have to declare
+// the function explicitly.
+extern "c" fn ioctl(fd: c_int, request: c_ulong, ...) c_int;
+
+/// runs an ioctl request and returns whether it succeeded
+pub fn control(fd: posix.fd_t, comptime request: u32, arg: usize) bool {
+    return switch (builtin.os.tag) {
+        .macos => ioctl(fd, request, arg) == 0,
+        else => posix.system.ioctl(fd, request, arg) == 0,
+    };
+}
+
+extern "c" fn posix_openpt(flags: c_int) c_int;
+extern "c" fn grantpt(fd: c_int) c_int;
+extern "c" fn unlockpt(fd: c_int) c_int;
+extern "c" fn ptsname_r(fd: c_int, buf: [*]u8, len: usize) c_int;
+
+fn openPtyDarwin(io: std.Io) !Pty {
+    const flags: posix.O = .{ .ACCMODE = .RDWR, .NOCTTY = true };
+    const fd = posix_openpt(@bitCast(flags));
+    if (fd < 0) return error.OpenPtyFailed;
+
+    switch (posix.errno(posix.system.fcntl(fd, posix.system.F.SETFD, @as(u32, posix.system.FD_CLOEXEC)))) {
+        .SUCCESS => {},
+        else => |err| return posix.unexpectedErrno(err),
+    }
+
+    const pty: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+    errdefer pty.close(io);
+
+    if (grantpt(fd) != 0) return error.IoctlError;
+    if (unlockpt(fd) != 0) return error.IoctlError;
+    var name: [128:0]u8 = @splat(0);
+    if (ptsname_r(fd, &name, name.len) != 0) return error.IoctlError;
+
+    const tty = try std.Io.Dir.openFileAbsolute(io, std.mem.sliceTo(&name, 0), .{
         .mode = .read_write,
         .allow_ctty = false,
     });
