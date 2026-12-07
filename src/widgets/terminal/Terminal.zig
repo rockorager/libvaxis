@@ -793,14 +793,26 @@ fn testInitAllocationFailures(allocator: std.mem.Allocator) !void {
         allocator,
         &.{"/bin/true"},
         &env,
-        .{ .winsize = .{ .rows = 2, .cols = 8, .x_pixel = 0, .y_pixel = 0 } },
+        .{
+            .winsize = .{
+                .rows = 2,
+                .cols = 8,
+                .x_pixel = 0,
+                .y_pixel = 0,
+            },
+            .scrollback_size = 0,
+        },
         &write_buf,
     );
     defer terminal.deinit();
 }
 
 test "init cleans up allocation failures" {
-    if (comptime builtin.os.tag != .linux) return error.SkipZigTest;
+    switch (builtin.os.tag) {
+        .linux, .macos => {},
+        else => return error.SkipZigTest,
+    }
+
     try std.testing.checkAllAllocationFailures(
         std.testing.allocator,
         testInitAllocationFailures,

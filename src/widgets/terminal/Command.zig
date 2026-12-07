@@ -30,39 +30,24 @@ pub fn spawn(self: *Command, io: std.Io, allocator: std.mem.Allocator) !void {
     const env_block = try self.env_map.createPosixBlock(arena, .{});
     const path = self.env_map.get("PATH") orelse std.Io.Threaded.default_PATH;
 
-    const pid = pid: {
-        const rc = linux.fork();
-        break :pid switch (linux.errno(rc)) {
-            .SUCCESS => rc,
+    const pid: posix.pid_t = pid: {
+        const rc = posix.system.fork();
+        break :pid switch (posix.errno(rc)) {
+            .SUCCESS => @intCast(rc),
             else => return error.ForkError,
         };
     };
     if (pid == 0) {
         // we are the child
-        _ = std.os.linux.setsid();
+        _ = posix.system.setsid();
 
         // set the controlling terminal
         var u: c_uint = std.posix.STDIN_FILENO;
-        if (posix.system.ioctl(self.pty.tty.handle, posix.T.IOCSCTTY, @intFromPtr(&u)) != 0) return error.IoctlError;
+        if (!Pty.control(self.pty.tty.handle, Pty.T.IOCSCTTY, @intFromPtr(&u))) return error.IoctlError;
 
         // set up io
-        {
-            const rc = linux.dup2(self.pty.tty.handle, std.posix.STDIN_FILENO);
-            switch (linux.errno(rc)) {
-                .SUCCESS => {},
-                else => return error.Dup2Failed,
-            }
-        }
-        {
-            const rc = linux.dup2(self.pty.tty.handle, std.posix.STDOUT_FILENO);
-            switch (linux.errno(rc)) {
-                .SUCCESS => {},
-                else => return error.Dup2Failed,
-            }
-        }
-        {
-            const rc = linux.dup2(self.pty.tty.handle, std.posix.STDERR_FILENO);
-            switch (linux.errno(rc)) {
+        for ([_]posix.fd_t{ posix.STDIN_FILENO, posix.STDOUT_FILENO, posix.STDERR_FILENO }) |fd| {
+            switch (posix.errno(posix.system.dup2(self.pty.tty.handle, fd))) {
                 .SUCCESS => {},
                 else => return error.Dup2Failed,
             }
@@ -72,16 +57,16 @@ pub fn spawn(self: *Command, io: std.Io, allocator: std.mem.Allocator) !void {
 
         if (self.working_directory) |wd| {
             const wd_z = try posix.toPosixPath(wd);
-            if (linux.errno(linux.chdir(&wd_z)) != .SUCCESS) return error.ChdirFailed;
+            if (posix.errno(posix.system.chdir(&wd_z)) != .SUCCESS) return error.ChdirFailed;
         }
 
         // exec
-        execvpeLinux(argv_block.ptr, env_block, self.argv[0], path) catch {};
-        linux.exit(127);
+        execvpe(argv_block.ptr, env_block, self.argv[0], path) catch {};
+        exitChild(127);
     }
 
     // we are the parent
-    self.pid = @intCast(pid);
+    self.pid = pid;
 
     if (!Terminal.global_sigchild_installed) {
         Terminal.global_sigchild_installed = true;
@@ -101,9 +86,9 @@ pub fn spawn(self: *Command, io: std.Io, allocator: std.mem.Allocator) !void {
 }
 
 fn handleSigChild(_: posix.SIG) callconv(.c) void {
-    var status: i32 = undefined;
-    const rc = linux.waitpid(-1, &status, 0);
-    const pid: i32 = switch (linux.errno(rc)) {
+    var status: c_int = undefined;
+    const rc = posix.system.waitpid(-1, &status, 0);
+    const pid: posix.pid_t = switch (posix.errno(rc)) {
         .SUCCESS => @intCast(rc),
         else => return,
     };
@@ -121,8 +106,15 @@ pub fn kill(self: *Command) void {
     }
 }
 
+fn exitChild(code: u8) noreturn {
+    switch (builtin.os.tag) {
+        .linux => linux.exit(code),
+        else => std.c._exit(code),
+    }
+}
+
 // Keep fork->exec child path allocation-free, following std/Io/Threaded.zig:posixExecv
-fn execvpeLinux(
+fn execvpe(
     argv: [*:null]const ?[*:0]const u8,
     env_block: std.process.Environ.PosixBlock,
     arg0: []const u8,
