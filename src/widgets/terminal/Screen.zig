@@ -47,8 +47,8 @@ pub const Cell = struct {
 
 pub const Cursor = struct {
     style: vaxis.Style = .{},
-    uri: std.ArrayList(u8) = undefined,
-    uri_id: std.ArrayList(u8) = undefined,
+    uri: std.ArrayList(u8) = .empty,
+    uri_id: std.ArrayList(u8) = .empty,
     col: u16 = 0,
     row: u16 = 0,
     pending_wrap: bool = false,
