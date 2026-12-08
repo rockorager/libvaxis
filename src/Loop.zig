@@ -74,10 +74,7 @@ pub fn Loop(comptime T: type) type {
             if (builtin.os.tag == .windows and !builtin.is_test) try self.tty.resetInput();
             self.queue.reopen();
             errdefer self.queue.close(error.Closed);
-            self.thread = try self.io.concurrent(Self.ttyRun, .{
-                self,
-                self.vaxis.opts.system_clipboard_allocator,
-            });
+            self.thread = try self.io.concurrent(Self.ttyRun, .{self});
         }
 
         /// stops reading from the tty.
@@ -135,8 +132,8 @@ pub fn Loop(comptime T: type) type {
         }
 
         /// read input from the tty. This is run in a separate thread
-        fn ttyRun(self: *Self, paste_allocator: ?std.mem.Allocator) void {
-            self._ttyRun(paste_allocator) catch |err| self.inputFailed(err);
+        fn ttyRun(self: *Self) void {
+            self._ttyRun() catch |err| self.inputFailed(err);
         }
 
         fn inputFailed(self: *Self, err: anyerror) void {
@@ -145,11 +142,13 @@ pub fn Loop(comptime T: type) type {
             self.queue.close(if (err == error.Canceled) error.Closed else err);
         }
 
-        fn runWindows(self: *Self, reader: anytype, paste_allocator: ?std.mem.Allocator) !void {
+        fn runWindows(self: *Self, reader: anytype) !void {
             var parser: Parser = .{ .cursor_position_requests = &self.vaxis.cursor_position_requests };
+            defer parser.deinit();
             var retry: ReadRetry = .{};
             while (true) {
                 try self.io.checkCancel();
+                const paste_allocator = self.vaxis.pasteAllocator();
                 const event = reader.nextEvent(&parser, paste_allocator) catch |err| {
                     if (malformedInput(err)) continue;
                     try retry.wait(self.io, err);
@@ -160,17 +159,15 @@ pub fn Loop(comptime T: type) type {
             }
         }
 
-        fn _ttyRun(
-            self: *Self,
-            paste_allocator: ?std.mem.Allocator,
-        ) !void {
+        fn _ttyRun(self: *Self) !void {
             // Return early if we're in test mode to avoid infinite loops
             if (builtin.is_test) return;
 
             var parser: Parser = .{ .cursor_position_requests = &self.vaxis.cursor_position_requests };
+            defer parser.deinit();
 
             switch (builtin.os.tag) {
-                .windows => try self.runWindows(self.tty, paste_allocator),
+                .windows => try self.runWindows(self.tty),
                 else => {
                     // get our initial winsize
                     const winsize = try self.tty.getWinsize();
@@ -192,6 +189,7 @@ pub fn Loop(comptime T: type) type {
                         if (bytes_read == 0) return error.EndOfStream;
                         retry = .{};
                         const n = read_start + bytes_read;
+                        const paste_allocator = self.vaxis.pasteAllocator();
                         var seq_start: usize = 0;
                         while (seq_start < n) {
                             if (n - seq_start == 1 and buf[seq_start] == 0x1b) {
@@ -283,14 +281,6 @@ pub fn handleEventGeneric(self: anytype, vx: *Vaxis, cache: *GraphemeCache, Even
             if (@hasField(Event, "cursor_position")) {
                 return self.postEvent(.{ .cursor_position = event.cursor_position });
             }
-            return;
-        },
-        .paste_start => {
-            if (@hasField(Event, "paste_start")) return self.postEvent(.paste_start);
-            return;
-        },
-        .paste_end => {
-            if (@hasField(Event, "paste_end")) return self.postEvent(.paste_end);
             return;
         },
         .paste => |text| {
@@ -410,7 +400,7 @@ pub fn handleEventGeneric(self: anytype, vx: *Vaxis, cache: *GraphemeCache, Even
                         return self.postEvent(.{ .color_report = report });
                     }
                 },
-                .cursor_position, .paste_start, .paste_end, .paste, .terminal_version => unreachable, // handled above on all platforms
+                .cursor_position, .paste, .terminal_version => unreachable, // handled above on all platforms
                 .color_scheme => |scheme| {
                     if (@hasField(Event, "color_scheme")) {
                         return self.postEvent(.{ .color_scheme = scheme });
@@ -672,7 +662,7 @@ test "program status reply sets the capability" {
     try testing.expectEqual(@as(?vaxis.Event, null), try loop.tryEvent());
 }
 
-test "paste dispatch preserves boundaries and transfers or frees clipboard text" {
+test "paste dispatch transfers or frees clipboard text" {
     const testing = std.testing;
     var env = try testing.environ.createMap(testing.allocator);
     defer env.deinit();
@@ -685,9 +675,6 @@ test "paste dispatch preserves boundaries and transfers or frees clipboard text"
 
     const events = [_]vaxis.Event{
         .{ .key_press = .{ .codepoint = vaxis.Key.enter } },
-        .paste_start,
-        .{ .key_press = .{ .codepoint = vaxis.Key.enter } },
-        .paste_end,
         .{ .key_press = .{ .codepoint = vaxis.Key.enter } },
     };
     for (events) |event| try handleEventGeneric(&loop, &vx, &cache, vaxis.Event, event, testing.allocator);
@@ -702,9 +689,7 @@ test "paste dispatch preserves boundaries and transfers or frees clipboard text"
 
     const KeyEvent = union(enum) { key_press: vaxis.Key };
     var keys: Loop(KeyEvent) = .init(testing.io, &tty, &vx);
-    for ([_]vaxis.Event{ .paste_start, .paste_end, .{ .paste = try testing.allocator.dupe(u8, "ignored") } }) |event| {
-        try handleEventGeneric(&keys, &vx, &cache, KeyEvent, event, testing.allocator);
-    }
+    try handleEventGeneric(&keys, &vx, &cache, KeyEvent, @as(vaxis.Event, .{ .paste = try testing.allocator.dupe(u8, "ignored") }), testing.allocator);
     try testing.expectEqual(@as(?KeyEvent, null), try keys.tryEvent());
 }
 
@@ -741,11 +726,16 @@ test "Windows reader recovers, resets retries, and reports failure after queued 
         }
 
         fn run(self: *@This(), loop: *Loop(Event)) void {
-            loop.runWindows(self, null) catch |err| loop.inputFailed(err);
+            loop.runWindows(self) catch |err| loop.inputFailed(err);
         }
     };
-    var vx: Vaxis = undefined;
-    var loop: Loop(Event) = .init(testing.io, undefined, &vx);
+    var env = try testing.environ.createMap(testing.allocator);
+    defer env.deinit();
+    var tty = try Tty.init(testing.io, &.{});
+    defer tty.deinit();
+    var vx = try vaxis.init(testing.io, testing.allocator, &env, .{});
+    defer vx.deinit(testing.allocator, tty.writer());
+    var loop: Loop(Event) = .init(testing.io, &tty, &vx);
     var reader: Reader = .{};
     var task = try testing.io.concurrent(Reader.run, .{ &reader, &loop });
     task.await(testing.io);
@@ -776,11 +766,16 @@ test "stop interrupts a reader posting to a full queue" {
         }
 
         fn run(self: *@This(), loop: *Loop(Event)) void {
-            loop.runWindows(self, null) catch |err| loop.inputFailed(err);
+            loop.runWindows(self) catch |err| loop.inputFailed(err);
         }
     };
-    var vx: Vaxis = undefined;
-    var loop: Loop(Event) = .init(testing.io, undefined, &vx);
+    var env = try testing.environ.createMap(testing.allocator);
+    defer env.deinit();
+    var tty = try Tty.init(testing.io, &.{});
+    defer tty.deinit();
+    var vx = try vaxis.init(testing.io, testing.allocator, &env, .{});
+    defer vx.deinit(testing.allocator, tty.writer());
+    var loop: Loop(Event) = .init(testing.io, &tty, &vx);
     for (0..512) |_| try loop.postEvent(.focus_in);
     var reader: Reader = .{};
     loop.thread = try testing.io.concurrent(Reader.run, .{ &reader, &loop });

@@ -50,14 +50,17 @@ pub const Capabilities = struct {
 
 pub const Options = struct {
     kitty_keyboard_flags: KittyFlags = .{},
-    /// When supplied, this allocator will be used for system clipboard
-    /// requests. If not supplied, it won't be possible to request the system
-    /// clipboard
-    system_clipboard_allocator: ?std.mem.Allocator = null,
 };
 
 io: std.Io,
 env_map: *std.process.Environ.Map,
+
+/// The allocator for the text of a paste, set when the application enables
+/// bracketed paste or requests the clipboard. The input thread reads it.
+paste: struct {
+    mutex: std.Io.Mutex = .init,
+    allocator: ?std.mem.Allocator = null,
+} = .{},
 
 /// the screen we write to
 screen: Screen,
@@ -1098,17 +1101,33 @@ pub fn clearProgramStatus(_: *Vaxis, tty: *std.Io.Writer, id: ?[]const u8) !void
     try tty.flush();
 }
 
-// turn bracketed paste on or off. An event will be sent at the
-// beginning and end of a detected paste. All keystrokes between these
-// events were pasted
+/// Turn bracketed paste on or off. A paste arrives as one event carrying its
+/// text, like an OSC 52 paste, so escape sequences and newlines inside it are
+/// text. Enabling it needs an allocator for that text, from setPasteAllocator.
 pub fn setBracketedPaste(self: *Vaxis, tty: *std.Io.Writer, enable: bool) !void {
-    const seq = if (enable)
-        ctlseqs.bp_set
-    else
-        ctlseqs.bp_reset;
-    try tty.writeAll(seq);
+    if (enable and self.pasteAllocator() == null) {
+        return error.NoPasteAllocator;
+    }
+
+    try tty.writeAll(if (enable) ctlseqs.bp_set else ctlseqs.bp_reset);
     try tty.flush();
     self.state.bracketed_paste = enable;
+}
+
+/// Provides the allocator that holds the text of a paste, from bracketed paste
+/// or a clipboard reply. Both return NoPasteAllocator until one is set.
+pub fn setPasteAllocator(self: *Vaxis, allocator: std.mem.Allocator) void {
+    self.paste.mutex.lockUncancelable(self.io);
+    defer self.paste.mutex.unlock(self.io);
+    self.paste.allocator = allocator;
+}
+
+/// The allocator for the text of a paste, or null when the application has not
+/// provided one.
+pub fn pasteAllocator(self: *Vaxis) ?std.mem.Allocator {
+    self.paste.mutex.lockUncancelable(self.io);
+    defer self.paste.mutex.unlock(self.io);
+    return self.paste.allocator;
 }
 
 /// set the mouse shape
@@ -1357,8 +1376,12 @@ pub fn copyToSystemClipboard(_: *const Vaxis, tty: *std.Io.Writer, text: []const
     try tty.flush();
 }
 
-pub fn requestSystemClipboard(self: *const Vaxis, tty: *std.Io.Writer) !void {
-    if (self.opts.system_clipboard_allocator == null) return error.NoClipboardAllocator;
+/// Ask the terminal for its clipboard. The reply arrives as a paste event, so
+/// it needs an allocator from setPasteAllocator.
+pub fn requestSystemClipboard(self: *Vaxis, tty: *std.Io.Writer) !void {
+    if (self.pasteAllocator() == null) {
+        return error.NoPasteAllocator;
+    }
     try tty.print(
         ctlseqs.osc52_clipboard_request,
         .{},
@@ -1777,6 +1800,35 @@ test "queryCursorPosition: failed write does not leave a pending request" {
     try vx.queryCursorPosition(&writer.writer);
     try std.testing.expectError(error.WriteFailed, vx.queryCursorPosition(&failing));
     try std.testing.expectEqual(@as(usize, 1), vx.cursor_position_requests.pending());
+}
+
+test "paste features need an allocator, which they never set themselves" {
+    var env = try std.testing.environ.createMap(std.testing.allocator);
+    defer env.deinit();
+    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env, .{});
+    var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer writer.deinit();
+    defer vx.deinit(std.testing.allocator, &writer.writer);
+
+    try std.testing.expectEqual(@as(?std.mem.Allocator, null), vx.pasteAllocator());
+
+    // Both features need the allocator before they can be turned on.
+    try std.testing.expectError(error.NoPasteAllocator, vx.setBracketedPaste(&writer.writer, true));
+    try std.testing.expectError(error.NoPasteAllocator, vx.requestSystemClipboard(&writer.writer));
+
+    // The allocator is provided once, and neither feature replaces it.
+    vx.setPasteAllocator(std.testing.allocator);
+    try std.testing.expectEqual(std.testing.allocator, vx.pasteAllocator().?);
+
+    try vx.requestSystemClipboard(&writer.writer);
+    try std.testing.expect(!vx.state.bracketed_paste);
+    try std.testing.expectEqual(std.testing.allocator, vx.pasteAllocator().?);
+
+    try vx.setBracketedPaste(&writer.writer, true);
+    try std.testing.expect(vx.state.bracketed_paste);
+    try vx.setBracketedPaste(&writer.writer, false);
+    try std.testing.expect(!vx.state.bracketed_paste);
+    try std.testing.expectEqual(std.testing.allocator, vx.pasteAllocator().?);
 }
 
 test "render: no output when no changes" {

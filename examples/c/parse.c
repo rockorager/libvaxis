@@ -88,6 +88,17 @@ int main(void) {
   CHECK(paste.len == strlen("osc52 paste"));
   CHECK(memcmp(paste.ptr, "osc52 paste", paste.len) == 0);
 
+  /* Bracketed paste: the start marker is consumed, then the text arrives as
+   * one event, like OSC 52 */
+  CHECK(parse(parser, "\x1b[200~", &event, &n) == VAXIS_OK);
+  CHECK(event == NULL);
+  CHECK(n == 6);
+  CHECK(parse(parser, "bracketed paste\x1b[201~", &event, &n) == VAXIS_OK);
+  CHECK(vaxis_event_get_type(event) == VAXIS_EVENT_PASTE);
+  paste = vaxis_event_paste_text(event);
+  CHECK(paste.len == strlen("bracketed paste"));
+  CHECK(memcmp(paste.ptr, "bracketed paste", paste.len) == 0);
+
   /* Focus events */
   CHECK(parse(parser, "\x1b[I", &event, &n) == VAXIS_OK);
   CHECK(vaxis_event_get_type(event) == VAXIS_EVENT_FOCUS_IN);

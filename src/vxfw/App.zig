@@ -35,7 +35,6 @@ pub fn init(io: std.Io, allocator: Allocator, env_map: *std.process.Environ.Map,
         .allocator = allocator,
         .tty = tty,
         .vx = try vaxis.init(io, allocator, env_map, .{
-            .system_clipboard_allocator = allocator,
             .kitty_keyboard_flags = .{
                 .report_events = true,
             },
@@ -66,6 +65,7 @@ pub fn run(self: *App, widget: vxfw.Widget, opts: Options) anyerror!void {
 
     try vx.enterAltScreen(tty.writer());
     try vx.queryTerminal(tty.writer(), .fromSeconds(1));
+    vx.setPasteAllocator(self.allocator);
     try vx.setBracketedPaste(tty.writer(), true);
     try vx.subscribeToColorSchemeUpdates(tty.writer());
 
@@ -205,6 +205,12 @@ fn dispatchEvents(
                 try self.handleCommand(&ctx.cmds);
             },
             .mouse => |mouse| try mouse_handler.handleMouse(self, ctx, mouse),
+            .paste => |text| {
+                // The text is freed here, so a widget that keeps it must copy it.
+                defer self.allocator.free(text);
+                try focus_handler.handleEvent(ctx, event);
+                try self.handleCommand(&ctx.cmds);
+            },
             .winsize => |ws| {
                 try self.vx.resize(self.allocator, self.tty.writer(), ws);
                 ctx.redraw = true;

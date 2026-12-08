@@ -94,9 +94,7 @@ pub const Event = union(enum) {
     mouse: Mouse,
     focus_in,
     focus_out,
-    paste_start, // bracketed paste start
-    paste_end, // bracketed paste end
-    paste: []const u8, // osc 52 paste, caller must free
+    paste: []const u8, // bracketed or OSC 52 paste, caller must free
     color_report: Color.Report, // osc 4, 10, 11, 12 response
     color_scheme: Color.Scheme,
     winsize: Winsize,
@@ -231,8 +229,6 @@ pub fn TtyWatcher(comptime Userdata: type) type {
                     .mouse => |mouse| .{ .mouse = mouse },
                     .focus_in => .focus_in,
                     .focus_out => .focus_out,
-                    .paste_start => .paste_start,
-                    .paste_end => .paste_end,
                     .paste => |paste| .{ .paste = paste },
                     .color_report => |report| .{ .color_report = report },
                     .color_scheme => |scheme| .{ .color_scheme = scheme },
@@ -263,8 +259,6 @@ pub fn TtyWatcher(comptime Userdata: type) type {
                     .mouse,
                     .focus_in,
                     .focus_out,
-                    .paste_start,
-                    .paste_end,
                     .paste,
                     .color_report,
                     .color_scheme,

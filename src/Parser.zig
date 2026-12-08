@@ -1,6 +1,7 @@
 const std = @import("std");
 const testing = std.testing;
 const Color = @import("Cell.zig").Color;
+const ctlseqs = @import("ctlseqs.zig");
 const Event = @import("event.zig").Event;
 const Key = @import("Key.zig");
 const Mouse = @import("Mouse.zig");
@@ -182,6 +183,25 @@ buf: [128]u8 = undefined,
 /// Without pending requests, CSI R sequences retain their F3 key meaning.
 cursor_position_requests: ?*CursorPositionRequests = null,
 
+/// The bracketed paste being collected between its start and end markers. Its
+/// text is delivered as one event, which the application frees.
+paste: ?Paste = null,
+
+/// A paste is delivered in pieces of at least this many bytes, so a paste that
+/// never ends cannot exhaust memory.
+paste_limit: usize = 16 << 20,
+
+const Paste = struct {
+    text: std.ArrayList(u8),
+    alloc: std.mem.Allocator,
+};
+
+/// Releases a paste that was still being collected when parsing stopped.
+pub fn deinit(self: *Parser) void {
+    if (self.paste) |*paste| paste.text.deinit(paste.alloc);
+    self.paste = null;
+}
+
 /// Parse the first event from the input buffer. If a completion event is not
 /// present, Result.event will be null and Result.n will be 0
 ///
@@ -190,8 +210,20 @@ cursor_position_requests: ?*CursorPositionRequests = null,
 pub fn parse(self: *Parser, input: []const u8, paste_allocator: ?std.mem.Allocator) !Result {
     std.debug.assert(input.len > 0);
 
+    if (self.paste != null) return self.parsePaste(input);
+
     // We gate this for len > 1 so we can detect singular escape key presses
     if (input[0] == 0x1b and input.len > 1) {
+        // A marker split across reads falls through to the incomplete-sequence
+        // path below, which asks for more input.
+        if (input.len >= ctlseqs.bp_start.len and
+            std.mem.eql(u8, input[0..ctlseqs.bp_start.len], ctlseqs.bp_start))
+        {
+            // A caller that parses without an allocator cannot collect the
+            // text, so the markers are ignored and it arrives as key events.
+            if (paste_allocator) |alloc| self.paste = .{ .text = .empty, .alloc = alloc };
+            return .{ .event = null, .n = ctlseqs.bp_start.len };
+        }
         switch (input[1]) {
             0x1B => if (input.len > 2 and (input[2] == '[' or input[2] == 'O')) {
                 // ESC before a CSI or SS3 sequence is its alt prefix (rxvt
@@ -247,6 +279,38 @@ pub fn parse(self: *Parser, input: []const u8, paste_allocator: ?std.mem.Allocat
             },
         }
     } else return parseGround(input);
+}
+
+/// Collect the text of a bracketed paste as it arrives. Everything up to an
+/// escape byte is text. An escape byte may start the end marker, so it is left
+/// for the next call, and the read loop holds it until the marker is complete.
+fn parsePaste(self: *Parser, input: []const u8) !Result {
+    std.debug.assert(input.len > 0);
+    const paste = &self.paste.?;
+
+    const esc = std.mem.indexOfScalar(u8, input, 0x1b) orelse input.len;
+    const rest = input[esc..];
+    const len = @min(rest.len, ctlseqs.bp_end.len);
+    const is_marker = rest.len > 0 and std.mem.eql(u8, rest[0..len], ctlseqs.bp_end[0..len]);
+
+    if (is_marker and rest.len >= ctlseqs.bp_end.len) {
+        try paste.text.appendSlice(paste.alloc, input[0..esc]);
+        const text = try paste.text.toOwnedSlice(paste.alloc);
+        self.paste = null;
+        return .{
+            .event = .{ .paste = text },
+            .n = esc + ctlseqs.bp_end.len,
+        };
+    }
+    if (is_marker and esc == 0) return .{ .event = null, .n = 0 };
+
+    const n = if (is_marker or rest.len == 0) esc else esc + 1;
+    try paste.text.appendSlice(paste.alloc, input[0..n]);
+    if (paste.text.items.len < self.paste_limit) return .{ .event = null, .n = n };
+    return .{
+        .event = .{ .paste = try paste.text.toOwnedSlice(paste.alloc) },
+        .n = n,
+    };
 }
 
 /// How the UTF-8 character at the start of the input reads.
@@ -748,8 +812,6 @@ inline fn parseCsi(input: []const u8, text_buf: []u8, cursor_position_requests: 
                     23 => Key.f11,
                     24 => Key.f12,
                     27 => return parseModifiedKey(&field_iter, sequence.len),
-                    200 => return .{ .event = .paste_start, .n = sequence.len },
-                    201 => return .{ .event = .paste_end, .n = sequence.len },
                     57427 => Key.kp_begin,
                     else => return null_event,
                 },
@@ -1247,10 +1309,13 @@ test "parse: escape before a sequence is its alt prefix" {
     const ss3 = try parser.parse("\x1b\x1bOA", alloc);
     try testing.expectEqual(4, ss3.n);
     try testing.expectEqual(@as(?Event, .{ .key_press = .{ .codepoint = Key.up, .mods = .{ .alt = true } } }), ss3.event);
-    // A sequence that is not a key keeps its meaning.
-    const paste = try parser.parse("\x1b\x1b[200~b", alloc);
+    // A sequence that is not a key keeps its meaning: the marker is consumed
+    // and the parser starts collecting the paste.
+    var paste_parser: Parser = .{};
+    defer paste_parser.deinit();
+    const paste = try paste_parser.parse("\x1b\x1b[200~b", alloc);
     try testing.expectEqual(7, paste.n);
-    try testing.expectEqual(@as(?Event, .paste_start), paste.event);
+    try testing.expectEqual(@as(?Event, null), paste.event);
     // The rest of the sequence has not arrived yet: wait for it.
     const partial = try parser.parse("\x1b\x1b[", alloc);
     try testing.expectEqual(0, partial.n);
@@ -1302,26 +1367,113 @@ test "parse: VT220 home and end" {
     }
 }
 
-test "parse: paste_start" {
-    const alloc = testing.allocator_instance.allocator();
-    const input = "\x1b[200~";
-    var parser: Parser = .{};
-    const result = try parser.parse(input, alloc);
-    const expected_event: Event = .paste_start;
-
-    try testing.expectEqual(6, result.n);
-    try testing.expectEqual(expected_event, result.event);
+/// Feeds input to the parser as the read loop does, and returns the events it
+/// produced. Fails when the parser wants more input and none is left.
+fn parseAll(parser: *Parser, input: []const u8, alloc: ?std.mem.Allocator, events: []Event) !usize {
+    var count: usize = 0;
+    var rest = input;
+    while (rest.len > 0) {
+        const result = try parser.parse(rest, alloc);
+        if (result.n == 0) return error.NeedsMoreInput;
+        rest = rest[result.n..];
+        if (result.event) |event| {
+            if (count == events.len) return error.TooManyEvents;
+            events[count] = event;
+            count += 1;
+        }
+    }
+    return count;
 }
 
-test "parse: paste_end" {
-    const alloc = testing.allocator_instance.allocator();
-    const input = "\x1b[201~";
-    var parser: Parser = .{};
-    const result = try parser.parse(input, alloc);
-    const expected_event: Event = .paste_end;
+fn expectPaste(event: Event, expected: []const u8) !void {
+    const text = switch (event) {
+        .paste => |text| text,
+        else => return error.NotAPaste,
+    };
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings(expected, text);
+}
 
-    try testing.expectEqual(6, result.n);
-    try testing.expectEqual(expected_event, result.event);
+test "parse: bracketed paste is one event" {
+    const alloc = testing.allocator_instance.allocator();
+    var parser: Parser = .{};
+    defer parser.deinit();
+    var events: [4]Event = undefined;
+
+    const count = try parseAll(&parser, "\x1b[200~bracketed paste\x1b[201~", alloc, &events);
+    try testing.expectEqual(1, count);
+    try expectPaste(events[0], "bracketed paste");
+    try testing.expect(parser.paste == null);
+}
+
+test "parse: paste text keeps escape sequences" {
+    const alloc = testing.allocator_instance.allocator();
+    var parser: Parser = .{};
+    defer parser.deinit();
+    var events: [4]Event = undefined;
+
+    // In ground state ESC [ 3 1 m would be an SGR sequence.
+    const count = try parseAll(&parser, "\x1b[200~a\x1b[31m\rb\x1b[201~", alloc, &events);
+    try testing.expectEqual(1, count);
+    try expectPaste(events[0], "a\x1b[31m\rb");
+}
+
+test "parse: paste waits for an end marker split across reads" {
+    const alloc = testing.allocator_instance.allocator();
+    var parser: Parser = .{};
+    defer parser.deinit();
+    var events: [4]Event = undefined;
+
+    const count = try parseAll(&parser, "\x1b[200~text", alloc, &events);
+    try testing.expectEqual(0, count);
+
+    // The end marker arrives a piece at a time: none of it becomes text.
+    for ([_][]const u8{ "\x1b", "\x1b[", "\x1b[2", "\x1b[20", "\x1b[201" }) |piece| {
+        const result = try parser.parse(piece, alloc);
+        try testing.expectEqual(0, result.n);
+        try testing.expectEqual(@as(?Event, null), result.event);
+    }
+
+    const done = try parser.parse("\x1b[201~", alloc);
+    try testing.expectEqual(6, done.n);
+    try expectPaste(done.event.?, "text");
+}
+
+test "parse: a start marker inside a paste is text" {
+    const alloc = testing.allocator_instance.allocator();
+    var parser: Parser = .{};
+    defer parser.deinit();
+    var events: [4]Event = undefined;
+
+    const count = try parseAll(&parser, "\x1b[200~a\x1b[200~b\x1b[201~", alloc, &events);
+    try testing.expectEqual(1, count);
+    try expectPaste(events[0], "a\x1b[200~b");
+}
+
+test "parse: a paste longer than the limit arrives in pieces" {
+    const alloc = testing.allocator_instance.allocator();
+    var parser: Parser = .{ .paste_limit = 4 };
+    defer parser.deinit();
+    var events: [4]Event = undefined;
+
+    try testing.expectEqual(0, try parseAll(&parser, "\x1b[200~abc", alloc, &events));
+    try testing.expectEqual(1, try parseAll(&parser, "de", alloc, &events));
+    try expectPaste(events[0], "abcde");
+    try testing.expectEqual(1, try parseAll(&parser, "f\x1b[201~", alloc, &events));
+    try expectPaste(events[0], "f");
+    try testing.expect(parser.paste == null);
+}
+
+test "parse: bracketed paste without an allocator arrives as keys" {
+    var parser: Parser = .{};
+    defer parser.deinit();
+    var events: [4]Event = undefined;
+
+    const count = try parseAll(&parser, "\x1b[200~ab\x1b[201~", null, &events);
+    try testing.expectEqual(2, count);
+    try testing.expectEqual('a', events[0].key_press.codepoint);
+    try testing.expectEqual('b', events[1].key_press.codepoint);
+    try testing.expect(parser.paste == null);
 }
 
 test "parse: osc52 paste" {
