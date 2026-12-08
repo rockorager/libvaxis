@@ -45,6 +45,8 @@ pub const scaled_text_with_fractions = "\x1b]66;s={d}:w={d}:n={d}:d={d}:v={d};{s
 // bracketed paste
 pub const bp_set = "\x1b[?2004h";
 pub const bp_reset = "\x1b[?2004l";
+pub const bp_start = "\x1b[200~";
+pub const bp_end = "\x1b[201~";
 
 // color scheme updates
 pub const color_scheme_request = "\x1b[?996n";

@@ -588,6 +588,46 @@ pub const WindowsTty = struct {
         dwMaximumWindowSize: COORD,
     };
 
+    /// Whether the input may still become a win32-input-mode record, which
+    /// must arrive whole before the parser sees it.
+    fn isWin32InputPrefix(sequence: []const u8) bool {
+        if (!std.mem.startsWith(u8, sequence, "\x1b[")) return false;
+        for (sequence[2..]) |byte| switch (byte) {
+            '0'...'9', ';' => {},
+            else => return false,
+        };
+        return true;
+    }
+
+    /// Parses the buffered input and keeps the bytes the parser leaves.
+    fn parseBuffered(parser: *Parser, buf: []u8, idx: *usize, paste_allocator: ?std.mem.Allocator) !?Event {
+        while (idx.* > 0) {
+            const result = try parser.parse(buf[0..idx.*], paste_allocator);
+            if (result.n == 0) return null;
+            std.mem.copyForwards(u8, buf[0 .. idx.* - result.n], buf[result.n..idx.*]);
+            idx.* -= result.n;
+            if (result.event) |event| return event;
+        }
+        return null;
+    }
+
+    /// Adds one UTF-16 unit to an open paste. A surrogate pair is added when
+    /// its second half arrives.
+    fn pasteText(state: *EventState, parser: *Parser, unit: u16, paste_allocator: ?std.mem.Allocator) !?Event {
+        const codepoint: u21 = if (state.utf16_half) pair: {
+            state.utf16_half = false;
+            state.utf16_buf[1] = unit;
+            break :pair std.unicode.utf16DecodeSurrogatePair(&state.utf16_buf) catch return null;
+        } else if (std.unicode.utf16IsHighSurrogate(unit)) {
+            state.utf16_buf[0] = unit;
+            state.utf16_half = true;
+            return null;
+        } else unit;
+        var buf: [4]u8 = undefined;
+        const n = std.unicode.utf8Encode(codepoint, &buf) catch return null;
+        return (try parser.parse(buf[0..n], paste_allocator)).event;
+    }
+
     pub fn eventFromRecord(self: *WindowsTty, record: *const INPUT_RECORD, state: *EventState, parser: *Parser, paste_allocator: ?std.mem.Allocator) !?Event {
         switch (record.EventType) {
             0x0001 => { // Key event
@@ -604,15 +644,21 @@ pub const WindowsTty = struct {
                         state.vt_idx += 1;
                         if (state.vt_idx <= 2) return null;
                         const sequence = state.vt_buf[0..state.vt_idx];
+                        if (isWin32InputPrefix(sequence)) return null;
                         if (std.mem.startsWith(u8, sequence, "\x1b[") and sequence[sequence.len - 1] == '_') {
                             state.vt_idx = 0;
                             event = parseWin32Input(sequence) orelse return null;
                         } else {
-                            const result = try parser.parse(sequence, paste_allocator);
-                            if (result.n > 0) state.vt_idx = 0;
-                            return result.event;
+                            return parseBuffered(parser, &state.vt_buf, &state.vt_idx, paste_allocator);
                         }
                     }
+                }
+
+                if (event.wVirtualKeyCode == 0 and parser.paste != null and
+                    state.ansi_idx == 0 and event.uChar.UnicodeChar != 27)
+                {
+                    if (event.bKeyDown == .FALSE) return null;
+                    return pasteText(state, parser, event.uChar.UnicodeChar, paste_allocator);
                 }
 
                 // Encoded paste records may contain key-up duplicates. Only
@@ -656,11 +702,7 @@ pub const WindowsTty = struct {
                         state.ansi_buf[state.ansi_idx] = @intCast(event.uChar.UnicodeChar);
                         state.ansi_idx += 1;
                         if (state.ansi_idx <= 2) return null;
-                        const result = try parser.parse(state.ansi_buf[0..state.ansi_idx], paste_allocator);
-                        return if (result.n == 0) null else evt: {
-                            state.ansi_idx = 0;
-                            break :evt result.event;
-                        };
+                        return parseBuffered(parser, &state.ansi_buf, &state.ansi_idx, paste_allocator);
                     },
                     0x08 => Key.backspace,
                     0x09 => Key.tab,
@@ -1167,30 +1209,39 @@ const WindowsInputTest = struct {
     parser: Parser = .{},
 
     fn expectSequence(self: *@This(), input: []const u16, expected: ?Event) !void {
+        try self.expectSequenceWith(input, expected, null);
+    }
+
+    fn expectSequenceWith(self: *@This(), input: []const u16, expected: ?Event, alloc: ?std.mem.Allocator) !void {
         for (input, 0..) |unit, i| {
-            const record: WindowsTty.INPUT_RECORD = .{
-                .EventType = 0x0001,
-                .Event = .{ .KeyEvent = .{
-                    .bKeyDown = .TRUE,
-                    .wRepeatCount = 1,
-                    .wVirtualKeyCode = 0,
-                    .wVirtualScanCode = 0,
-                    .uChar = .{ .UnicodeChar = unit },
-                    .dwControlKeyState = 0,
-                } },
-            };
-            const event = try self.tty.eventFromRecord(&record, &self.tty.event_state, &self.parser, null);
+            const event = try self.feed(unit, alloc);
             try std.testing.expectEqualDeep(if (i == input.len - 1) expected else null, event);
         }
     }
+
+    fn feed(self: *@This(), unit: u16, alloc: ?std.mem.Allocator) !?Event {
+        const record: WindowsTty.INPUT_RECORD = .{
+            .EventType = 0x0001,
+            .Event = .{ .KeyEvent = .{
+                .bKeyDown = .TRUE,
+                .wRepeatCount = 1,
+                .wVirtualKeyCode = 0,
+                .wVirtualScanCode = 0,
+                .uChar = .{ .UnicodeChar = unit },
+                .dwControlKeyState = 0,
+            } },
+        };
+        return try self.tty.eventFromRecord(&record, &self.tty.event_state, &self.parser, alloc);
+    }
 };
 
-test "Windows paste boundaries, Unicode, and ordinary keyboard events" {
+test "Windows keys and Unicode inside a paste without an allocator" {
     if (builtin.os.tag != .windows) return error.SkipZigTest;
     const utf16 = std.unicode.utf8ToUtf16LeStringLiteral;
     var input: WindowsInputTest = .{};
     try std.testing.expectEqual(@as(u1, 1), WindowsTty.input_raw_mode.VIRTUAL_TERMINAL_INPUT);
-    try input.expectSequence(utf16("\x1b[200~"), .paste_start);
+    // Without an allocator the paste text arrives as keys, so its delimiters are dropped.
+    try input.expectSequence(utf16("\x1b[200~"), null);
     try input.expectSequence(utf16("a"), .{ .key_press = .{ .codepoint = 'a', .base_layout_codepoint = 'a', .text = "a" } });
     try input.expectSequence(utf16("\r"), .{ .key_press = .{ .codepoint = Key.enter, .base_layout_codepoint = Key.enter } });
     // U+011B has ESC as its low byte; it must not start a control sequence.
@@ -1198,7 +1249,7 @@ test "Windows paste boundaries, Unicode, and ordinary keyboard events" {
     try input.expectSequence(utf16("😀"), .{ .key_press = .{ .codepoint = '😀', .base_layout_codepoint = '😀', .text = "😀" } });
     try input.expectSequence(utf16("\r"), .{ .key_press = .{ .codepoint = Key.enter, .base_layout_codepoint = Key.enter } });
     try input.expectSequence(utf16("z"), .{ .key_press = .{ .codepoint = 'z', .base_layout_codepoint = 'z', .text = "z" } });
-    try input.expectSequence(utf16("\x1b[201~"), .paste_end);
+    try input.expectSequence(utf16("\x1b[201~"), null);
 
     // Physical keys arrive as win32-input-mode, including releases and Escape.
     try input.expectSequence(utf16("\x1b[13;28;13;1;0;1_"), .{ .key_press = .{ .codepoint = Key.enter, .base_layout_codepoint = Key.enter } });
@@ -1215,22 +1266,69 @@ test "Windows paste boundaries, Unicode, and ordinary keyboard events" {
 
 test "Windows paste delimiters wrapped in win32-input-mode" {
     if (builtin.os.tag != .windows) return error.SkipZigTest;
-    var input: WindowsInputTest = .{};
-    for ([_][]const u8{ "\x1b[200~", "\x1b[201~" }, 0..) |marker, m| {
-        for (marker, 0..) |byte, i| {
+    // A lone delimiter is not a paste, with or without an allocator.
+    for ([_][]const u8{ "\x1b[200~", "\x1b[201~" }) |marker| {
+        var input: WindowsInputTest = .{};
+        defer input.parser.deinit();
+        for (marker) |byte| {
             for ([_]u1{ 1, 0 }) |down| {
                 var buffer: [64]u8 = undefined;
                 const sequence = try std.fmt.bufPrint(&buffer, "\x1b[0;0;{d};{d};0;1_", .{ byte, down });
                 var units: [64]u16 = undefined;
                 for (sequence, 0..) |b, j| units[j] = b;
-                const expected: ?Event = if (down == 1 and i == marker.len - 1)
-                    (if (m == 0) .paste_start else .paste_end)
-                else
-                    null;
-                try input.expectSequence(units[0..sequence.len], expected);
+                try input.expectSequenceWith(units[0..sequence.len], null, std.testing.allocator);
             }
         }
     }
+}
+
+test "Windows paste wrapped in win32-input-mode records is one event" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var input: WindowsInputTest = .{};
+    defer input.parser.deinit();
+    const paste = "\x1b[200~a\x1b[3~b\x1b[201~";
+    var text: ?[]const u8 = null;
+    defer if (text) |t| std.testing.allocator.free(t);
+    for (paste, 0..) |byte, i| {
+        for ([_]u1{ 1, 0 }) |down| {
+            var buffer: [64]u8 = undefined;
+            const sequence = try std.fmt.bufPrint(&buffer, "\x1b[0;0;{d};{d};0;1_", .{ byte, down });
+            var units: [64]u16 = undefined;
+            for (sequence, 0..) |b, j| units[j] = b;
+            var last: ?Event = null;
+            for (units[0..sequence.len]) |unit| {
+                if (try input.feed(unit, std.testing.allocator)) |event| last = event;
+            }
+            // Only the last byte of the end marker completes the paste.
+            if (i == paste.len - 1 and down == 1) {
+                text = switch (last.?) {
+                    .paste => |t| t,
+                    else => return error.NotAPaste,
+                };
+            } else {
+                try std.testing.expectEqual(@as(?Event, null), last);
+            }
+        }
+    }
+    try std.testing.expectEqualStrings("a\x1b[3~b", text.?);
+}
+
+test "Windows paste in VT input is one event" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const utf16 = std.unicode.utf8ToUtf16LeStringLiteral;
+    var input: WindowsInputTest = .{};
+    defer input.parser.deinit();
+    const units = utf16("\x1b[200~a\x1b[3~\u{11b}\u{1f600}\rb\x1b[201~");
+    for (units[0 .. units.len - 1]) |unit| {
+        try std.testing.expectEqualDeep(@as(?Event, null), try input.feed(unit, std.testing.allocator));
+    }
+    const event = try input.feed(units[units.len - 1], std.testing.allocator);
+    const text = switch (event.?) {
+        .paste => |t| t,
+        else => return error.NotAPaste,
+    };
+    defer std.testing.allocator.free(text);
+    try std.testing.expectEqualStrings("a\x1b[3~\u{11b}\u{1f600}\rb", text);
 }
 
 test "console errors distinguish interruption from permanent failures" {

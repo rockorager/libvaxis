@@ -74,9 +74,7 @@ typedef enum VAXIS_ENUM_TYPED {
   VAXIS_EVENT_MOUSE_LEAVE = 4,
   VAXIS_EVENT_FOCUS_IN = 5,
   VAXIS_EVENT_FOCUS_OUT = 6,
-  VAXIS_EVENT_PASTE_START = 7, /* bracketed paste start */
-  VAXIS_EVENT_PASTE_END = 8, /* bracketed paste end */
-  VAXIS_EVENT_PASTE = 9, /* OSC 52 paste */
+  VAXIS_EVENT_PASTE = 9, /* bracketed or OSC 52 paste */
   VAXIS_EVENT_COLOR_REPORT = 10, /* OSC 4/10/11/12 response */
   VAXIS_EVENT_COLOR_SCHEME = 11, /* light/dark scheme report */
   VAXIS_EVENT_WINSIZE = 12, /* in-band window resize */

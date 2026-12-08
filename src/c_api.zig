@@ -117,8 +117,6 @@ pub const EventType = enum(c_int) {
     mouse_leave = 4,
     focus_in = 5,
     focus_out = 6,
-    paste_start = 7,
-    paste_end = 8,
     paste = 9,
     color_report = 10,
     color_scheme = 11,
@@ -886,6 +884,8 @@ pub fn runtime_new_with_allocator(custom: ?*const CAllocator, tty: ?*CTty, opts:
         allocator.destroy(r);
         return .err_oom;
     };
+    // A paste is always collected in the C API, so it always has an allocator.
+    r.vx.?.setPasteAllocator(allocator);
     result.* = r;
     return .ok;
 }
@@ -1006,7 +1006,10 @@ pub fn runtime_set_mouse_mode(runtime: ?*CRuntime, enabled: bool) callconv(.c) R
 }
 pub fn runtime_set_bracketed_paste(runtime: ?*CRuntime, enabled: bool) callconv(.c) Result {
     const r = runtime orelse return .err_invalid;
-    r.vx.?.setBracketedPaste(r.tty.tty.?.writer(), enabled) catch return .err_io;
+    r.vx.?.setBracketedPaste(r.tty.tty.?.writer(), enabled) catch |err| return switch (err) {
+        error.NoPasteAllocator => .err_state,
+        else => .err_io,
+    };
     return .ok;
 }
 pub fn runtime_set_title(runtime: ?*CRuntime, title: ?[*]const u8, len: usize) callconv(.c) Result {
