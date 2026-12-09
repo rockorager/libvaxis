@@ -121,13 +121,18 @@ pub fn handleEvent(self: *TextField, ctx: *vxfw.EventContext, event: vxfw.Event)
             }
         },
         .paste => |text| {
-            // A single-line field keeps only the printable text, as typing it
-            // would: control characters such as newlines are dropped.
-            var iter = unicode.graphemeIterator(text);
+            // A single-line field keeps a paste on one line: each line break or
+            // tab becomes a space, except the line breaks it ends with, and
+            // other control characters are dropped, as typing would drop them.
+            const line = std.mem.trimEnd(u8, text, "\r\n");
+            var iter = unicode.graphemeIterator(line);
             while (iter.next()) |grapheme| {
-                const bytes = grapheme.bytes(text);
-                if (bytes[0] < 0x20 or bytes[0] == 0x7f) continue;
-                try self.buf.insertSliceAtCursor(bytes);
+                const bytes = grapheme.bytes(line);
+                switch (bytes[0]) {
+                    '\r', '\n', '\t' => try self.buf.insertSliceAtCursor(" "),
+                    0x00...0x08, 0x0b, 0x0c, 0x0e...0x1f, 0x7f => {},
+                    else => try self.buf.insertSliceAtCursor(bytes),
+                }
             }
             return self.checkChanged(ctx);
         },
@@ -527,10 +532,10 @@ test "sliceToCursor" {
     try std.testing.expectEqualStrings("hello, wor", input.sliceToCursor(&buf));
 }
 
-test "paste inserts its printable text at the cursor" {
+test "paste inserts its text on one line at the cursor" {
     var input = init(std.testing.allocator);
     defer input.deinit();
-    try input.insertSliceAtCursor("ad");
+    try input.insertSliceAtCursor("[]");
     input.cursorLeft();
 
     var ctx: vxfw.EventContext = .{
@@ -539,12 +544,13 @@ test "paste inserts its printable text at the cursor" {
         .cmds = .empty,
     };
     defer ctx.cmds.deinit(ctx.alloc);
-    try input.handleEvent(&ctx, .{ .paste = "b\r\n\x1bé\tc" });
+    // A CRLF is one line break, and the trailing ones are dropped.
+    try input.handleEvent(&ctx, .{ .paste = "one\r\ntwo\nthree\tfour\x1bé\r\n\n" });
 
     try std.testing.expect(ctx.consume_event);
     const value = try input.buf.dupe();
     defer std.testing.allocator.free(value);
-    try std.testing.expectEqualStrings("abécd", value);
+    try std.testing.expectEqualStrings("[one two three fouré]", value);
 }
 
 pub const Buffer = struct {
