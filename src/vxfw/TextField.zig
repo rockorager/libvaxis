@@ -120,6 +120,17 @@ pub fn handleEvent(self: *TextField, ctx: *vxfw.EventContext, event: vxfw.Event)
                 return self.checkChanged(ctx);
             }
         },
+        .paste => |text| {
+            // A single-line field keeps only the printable text, as typing it
+            // would: control characters such as newlines are dropped.
+            var iter = unicode.graphemeIterator(text);
+            while (iter.next()) |grapheme| {
+                const bytes = grapheme.bytes(text);
+                if (bytes[0] < 0x20 or bytes[0] == 0x7f) continue;
+                try self.buf.insertSliceAtCursor(bytes);
+            }
+            return self.checkChanged(ctx);
+        },
         else => {},
     }
 }
@@ -514,6 +525,26 @@ test "sliceToCursor" {
     try std.testing.expectEqualStrings("hello, wo", input.sliceToCursor(&buf));
     input.cursorRight();
     try std.testing.expectEqualStrings("hello, wor", input.sliceToCursor(&buf));
+}
+
+test "paste inserts its printable text at the cursor" {
+    var input = init(std.testing.allocator);
+    defer input.deinit();
+    try input.insertSliceAtCursor("ad");
+    input.cursorLeft();
+
+    var ctx: vxfw.EventContext = .{
+        .io = std.testing.io,
+        .alloc = std.testing.allocator,
+        .cmds = .empty,
+    };
+    defer ctx.cmds.deinit(ctx.alloc);
+    try input.handleEvent(&ctx, .{ .paste = "b\r\n\x1bé\tc" });
+
+    try std.testing.expect(ctx.consume_event);
+    const value = try input.buf.dupe();
+    defer std.testing.allocator.free(value);
+    try std.testing.expectEqualStrings("abécd", value);
 }
 
 pub const Buffer = struct {
