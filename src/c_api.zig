@@ -1159,6 +1159,7 @@ pub fn parser_free(parser: ?*CParser) callconv(.c) void {
     const p = parser orelse return;
     const allocator = p.allocator.get();
     if (p.paste) |paste| allocator.free(paste);
+    p.parser.deinit();
     allocator.destroy(p);
 }
 
