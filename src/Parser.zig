@@ -191,15 +191,30 @@ paste: ?Paste = null,
 /// never ends cannot exhaust memory.
 paste_limit: usize = 16 << 20,
 
+/// An OSC sequence still arriving. It is collected so that a sequence longer
+/// than the caller's read buffer does not fill it.
+osc: ?Osc = null,
+
 const Paste = struct {
     text: std.ArrayList(u8),
     alloc: std.mem.Allocator,
 };
 
-/// Releases a paste that was still being collected when parsing stopped.
+const Osc = struct {
+    bytes: std.ArrayList(u8),
+    alloc: std.mem.Allocator,
+    /// Set when the sequence grew past `paste_limit`. Its bytes are consumed
+    /// but not kept.
+    dropped: bool = false,
+};
+
+/// Releases a paste or OSC sequence that was still being collected when
+/// parsing stopped.
 pub fn deinit(self: *Parser) void {
     if (self.paste) |*paste| paste.text.deinit(paste.alloc);
     self.paste = null;
+    if (self.osc) |*osc| osc.bytes.deinit(osc.alloc);
+    self.osc = null;
 }
 
 /// Parse the first event from the input buffer. If a completion event is not
@@ -211,6 +226,7 @@ pub fn parse(self: *Parser, input: []const u8, paste_allocator: ?std.mem.Allocat
     std.debug.assert(input.len > 0);
 
     if (self.paste != null) return self.parsePaste(input);
+    if (self.osc != null) return self.parseOscRest(input);
 
     // We gate this for len > 1 so we can detect singular escape key presses
     if (input[0] == 0x1b and input.len > 1) {
@@ -245,7 +261,7 @@ pub fn parse(self: *Parser, input: []const u8, paste_allocator: ?std.mem.Allocat
             0x50 => return parseDcs(input), // DCS
             0x58 => return skipUntilST(input), // SOS
             0x5B => return parseCsi(input, &self.buf, self.cursor_position_requests), // CSI
-            0x5D => return parseOsc(input, paste_allocator),
+            0x5D => return self.parseOscStart(input, paste_allocator),
             0x5E => return skipUntilST(input), // PM
             0x5F => return parseApc(input),
             // Alt with a multi-byte character is the whole character, once
@@ -311,6 +327,66 @@ fn parsePaste(self: *Parser, input: []const u8) !Result {
         .event = .{ .paste = try paste.text.toOwnedSlice(paste.alloc) },
         .n = n,
     };
+}
+
+/// Parses an OSC sequence. An incomplete one is collected when there is an
+/// allocator, and the rest is read by parseOscRest.
+fn parseOscStart(self: *Parser, input: []const u8, alloc: ?std.mem.Allocator) !Result {
+    const result = try parseOsc(input, alloc);
+    if (result.n != 0) return result;
+    const a = alloc orelse return result;
+    // A trailing ESC may begin the ST, so it waits for the next call.
+    const n = if (input[input.len - 1] == 0x1b) input.len - 1 else input.len;
+    if (n < 3) return result;
+    self.osc = .{ .bytes = .empty, .alloc = a };
+    try self.collectOsc(input[0..n]);
+    return .{ .event = null, .n = n };
+}
+
+/// Collects the rest of an OSC sequence, and parses it once its terminator
+/// arrives.
+fn parseOscRest(self: *Parser, input: []const u8) !Result {
+    std.debug.assert(input.len > 0);
+    const osc = &self.osc.?;
+    const end: usize = for (input, 0..) |c, i| switch (c) {
+        0x07 => break i + 1,
+        0x1b => {
+            if (i + 1 == input.len) {
+                try self.collectOsc(input[0..i]);
+                return .{ .event = null, .n = i };
+            }
+            if (input[i + 1] == '\\') break i + 2;
+            // ESC not followed by \ ends the malformed OSC and begins a new
+            // sequence.
+            osc.bytes.deinit(osc.alloc);
+            self.osc = null;
+            return .{ .event = null, .n = i };
+        },
+        else => {},
+    } else {
+        try self.collectOsc(input);
+        return .{ .event = null, .n = input.len };
+    };
+
+    defer {
+        osc.bytes.deinit(osc.alloc);
+        self.osc = null;
+    }
+    if (osc.dropped) return .{ .event = null, .n = end };
+    try osc.bytes.appendSlice(osc.alloc, input[0..end]);
+    const result = try parseOsc(osc.bytes.items, osc.alloc);
+    return .{ .event = result.event, .n = end };
+}
+
+fn collectOsc(self: *Parser, bytes: []const u8) !void {
+    const osc = &self.osc.?;
+    if (osc.dropped) return;
+    if (osc.bytes.items.len + bytes.len > self.paste_limit) {
+        osc.dropped = true;
+        osc.bytes.clearAndFree(osc.alloc);
+        return;
+    }
+    try osc.bytes.appendSlice(osc.alloc, bytes);
 }
 
 /// How the UTF-8 character at the start of the input reads.
@@ -1491,6 +1567,34 @@ test "parse: osc52 paste" {
         },
         else => try testing.expect(false),
     }
+
+    // A reply longer than the read buffer arrives in pieces. Each piece is
+    // consumed, so the buffer never fills with one sequence.
+    var events: [1]Event = undefined;
+    try testing.expectEqual(0, try parseAll(&parser, input[0..10], alloc, &events));
+    try testing.expectEqual(0, try parseAll(&parser, input[10..23], alloc, &events));
+    try testing.expectEqual(1, try parseAll(&parser, input[23..], alloc, &events));
+    try expectPaste(events[0], expected_text);
+    try testing.expect(parser.osc == null);
+}
+
+test "parse: an osc spanning reads ends at a new escape or the limit" {
+    const alloc = testing.allocator_instance.allocator();
+    var parser: Parser = .{ .paste_limit = 16 };
+    defer parser.deinit();
+    var events: [1]Event = undefined;
+
+    // An ESC that does not start ST ends the OSC and begins a key.
+    try testing.expectEqual(0, try parseAll(&parser, "\x1b]52;c;b3Nj", alloc, &events));
+    try testing.expectEqual(1, try parseAll(&parser, "NTI\x1bx", alloc, &events));
+    try testing.expectEqual('x', events[0].key_press.codepoint);
+    try testing.expect(events[0].key_press.mods.alt);
+    try testing.expect(parser.osc == null);
+
+    // A sequence past the limit is consumed without an event.
+    try testing.expectEqual(0, try parseAll(&parser, "\x1b]52;c;b3NjNTIgcGFzdGU=", alloc, &events));
+    try testing.expectEqual(0, try parseAll(&parser, "\x1b\\", alloc, &events));
+    try testing.expect(parser.osc == null);
 }
 
 test "parse: focus_in" {
