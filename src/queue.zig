@@ -114,15 +114,7 @@ pub fn Queue(
         /// Used to efficiently drain the queue while the lock is externally held
         pub fn drain(self: *Self) ?T {
             if (self.isEmptyLH()) return null;
-            // Preserve queue push wakeups when draining under external lock.
-            // If the queue was full before this pop, a producer may be blocked
-            // waiting on not_full.
-            const was_full = self.isFullLH();
-            const item = self.popLH();
-            if (was_full) {
-                self.not_full.signal(self.io);
-            }
-            return item;
+            return self.popAndSignalLH();
         }
 
         fn isEmptyLH(self: *const Self) bool {
@@ -167,20 +159,14 @@ pub fn Queue(
         }
 
         fn pushAndSignalLH(self: *Self, item: T) void {
-            const was_empty = self.isEmptyLH();
             self.buf[self.mask(self.write_index)] = item;
             self.write_index = self.mask2(self.write_index + 1);
-            if (was_empty) {
-                self.not_empty.signal(self.io);
-            }
+            self.not_empty.signal(self.io);
         }
 
         fn popAndSignalLH(self: *Self) T {
-            const was_full = self.isFullLH();
             const result = self.popLH();
-            if (was_full) {
-                self.not_full.signal(self.io);
-            }
+            self.not_full.signal(self.io);
             return result;
         }
 
@@ -378,19 +364,42 @@ test "2 readers" {
     try t2.await(io);
 }
 
-fn writerThread(q: *Queue(u8, 1)) !void {
+fn writerThread(q: *Queue(u8, 2), ready: *std.Io.Event) !void {
+    ready.set(q.io);
     try q.push(1);
 }
 
 test "2 writers" {
     const io = std.testing.io;
 
-    var queue: Queue(u8, 1) = .init(io);
-    var t1 = try io.concurrent(writerThread, .{&queue});
-    var t2 = try io.concurrent(writerThread, .{&queue});
+    // Both writers block on a full queue. Draining it under one lock frees
+    // room for both, so both must wake.
+    var queue: Queue(u8, 2) = .init(io);
+    try queue.push(0);
+    try queue.push(0);
+    var ready: [2]std.Io.Event = @splat(.unset);
+    var t1 = try io.concurrent(writerThread, .{ &queue, &ready[0] });
+    defer t1.cancel(io) catch {};
+    var t2 = try io.concurrent(writerThread, .{ &queue, &ready[1] });
+    defer t2.cancel(io) catch {};
+    for (&ready) |*r| try r.wait(io);
+    try io.sleep(.fromMilliseconds(10), .awake);
 
-    try testing.expectEqual(1, try queue.pop());
-    try testing.expectEqual(1, try queue.pop());
+    try queue.lock();
+    try testing.expectEqual(0, queue.drain());
+    try testing.expectEqual(0, queue.drain());
+    queue.unlock();
+
+    var popped: usize = 0;
+    for (0..100) |_| {
+        while (try queue.tryPop()) |item| {
+            try testing.expectEqual(1, item);
+            popped += 1;
+        }
+        if (popped == 2) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    }
+    try testing.expectEqual(2, popped);
     try t1.await(io);
     try t2.await(io);
 }
