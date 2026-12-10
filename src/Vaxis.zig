@@ -373,16 +373,6 @@ pub fn queryTerminalSend(vx: *Vaxis, tty: *std.Io.Writer) !void {
     }
     errdefer vx.finishQueries();
 
-    // TODO: re-enable this
-    // const colorterm = std.posix.getenv("COLORTERM") orelse "";
-    // if (std.mem.eql(u8, colorterm, "truecolor") or
-    //     std.mem.eql(u8, colorterm, "24bit"))
-    // {
-    //     if (@hasField(Event, "cap_rgb")) {
-    //         self.postEvent(.cap_rgb);
-    //     }
-    // }
-
     // TODO: XTGETTCAP queries ("RGB", "Smulx")
     // TODO: decide if we actually want to query for focus and sync. It
     // doesn't hurt to blindly use them
@@ -425,6 +415,10 @@ pub fn enableDetectedFeatures(self: *Vaxis, tty: *std.Io.Writer) !void {
     if (self.env_map.get("NO_COLOR")) |nc| {
         if (nc.len != 0)
             self.caps.no_color = true;
+    }
+    if (self.env_map.get("COLORTERM")) |ct| {
+        if (std.mem.eql(u8, ct, "truecolor") or std.mem.eql(u8, ct, "24bit"))
+            self.caps.rgb = true;
     }
 
     switch (builtin.os.tag) {
@@ -1954,6 +1948,26 @@ test "resize preserves valid state on allocation failure" {
         testResizeAllocationFailures,
         .{},
     );
+}
+
+test "enableDetectedFeatures: COLORTERM enables RGB" {
+    for ([_]struct { []const u8, bool }{
+        .{ "truecolor", true },
+        .{ "24bit", true },
+        .{ "", false },
+        .{ "256", false },
+    }) |case| {
+        var env = try std.testing.environ.createMap(std.testing.allocator);
+        defer env.deinit();
+        try env.put("COLORTERM", case[0]);
+        var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env, .{});
+        var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer writer.deinit();
+        defer vx.deinit(std.testing.allocator, &writer.writer);
+
+        try vx.enableDetectedFeatures(&writer.writer);
+        try std.testing.expectEqual(case[1], vx.caps.rgb);
+    }
 }
 
 test "queryTerminalSend: program status query precedes DA1" {
