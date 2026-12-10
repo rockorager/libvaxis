@@ -33,7 +33,10 @@ pub fn start(self: *Spinner) ?vxfw.Command {
 
 /// Reduce one from the spinner counter. The spinner will stop when it reaches 0. Thread safe
 pub fn stop(self: *Spinner) void {
-    self.count.store(self.count.load(.unordered) -| 1, .unordered);
+    var count = self.count.load(.monotonic);
+    while (count > 0) {
+        count = self.count.cmpxchgWeak(count, count - 1, .monotonic, .monotonic) orelse return;
+    }
 }
 
 pub fn wasSpinning(self: *Spinner) bool {
@@ -159,6 +162,18 @@ test Spinner {
     spinner.stop();
     try std.testing.expectEqual(1, spinner.count.load(.unordered));
     spinner.stop();
+    try std.testing.expectEqual(0, spinner.count.load(.unordered));
+
+    // Stops from many threads at once are all counted
+    const stops_per_thread = 8000;
+    var threads: [8]std.Thread = undefined;
+    spinner.count.store(threads.len * stops_per_thread, .unordered);
+    for (&threads) |*t| t.* = try std.Thread.spawn(.{}, struct {
+        fn run(sp: *Spinner) void {
+            for (0..stops_per_thread) |_| sp.stop();
+        }
+    }.run, .{&spinner});
+    for (threads) |t| t.join();
     try std.testing.expectEqual(0, spinner.count.load(.unordered));
 
     // A spinner can have its own frames and interval
