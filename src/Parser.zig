@@ -3,6 +3,7 @@ const testing = std.testing;
 const Color = @import("Cell.zig").Color;
 const ctlseqs = @import("ctlseqs.zig");
 const Event = @import("event.zig").Event;
+const clipboard = @import("clipboard.zig");
 const Key = @import("Key.zig");
 const Mouse = @import("Mouse.zig");
 const uucode = @import("uucode");
@@ -195,9 +196,34 @@ paste_limit: usize = 16 << 20,
 /// than the caller's read buffer does not fill it.
 osc: ?Osc = null,
 
+/// A clipboard read reply still arriving (OSC 5522)
+clipboard_read: ?ClipboardRead = null,
+
 const Paste = struct {
     text: std.ArrayList(u8),
     alloc: std.mem.Allocator,
+};
+
+const ClipboardRead = struct {
+    alloc: std.mem.Allocator,
+    location: clipboard.Location,
+    password: ?[]u8 = null,
+    items: std.ArrayList(Item) = .empty,
+    size: usize = 0,
+
+    const Item = struct {
+        mime: []u8,
+        data: std.ArrayList(u8) = .empty,
+    };
+
+    fn deinit(self: *ClipboardRead) void {
+        if (self.password) |password| self.alloc.free(password);
+        for (self.items.items) |*item| {
+            self.alloc.free(item.mime);
+            item.data.deinit(self.alloc);
+        }
+        self.items.deinit(self.alloc);
+    }
 };
 
 const Osc = struct {
@@ -215,6 +241,8 @@ pub fn deinit(self: *Parser) void {
     self.paste = null;
     if (self.osc) |*osc| osc.bytes.deinit(osc.alloc);
     self.osc = null;
+    if (self.clipboard_read) |*read| read.deinit();
+    self.clipboard_read = null;
 }
 
 /// Parse the first event from the input buffer. If a completion event is not
@@ -337,7 +365,7 @@ fn parsePaste(self: *Parser, input: []const u8) !Result {
 /// Parses an OSC sequence. An incomplete one is collected when there is an
 /// allocator, and the rest is read by parseOscRest.
 fn parseOscStart(self: *Parser, input: []const u8, alloc: ?std.mem.Allocator) !Result {
-    const result = try parseOsc(input, alloc);
+    const result = try self.parseOsc(input, alloc);
     if (result.n != 0) return result;
     const a = alloc orelse return result;
     // A trailing ESC may begin the ST, so it waits for the next call.
@@ -379,7 +407,7 @@ fn parseOscRest(self: *Parser, input: []const u8) !Result {
     }
     try self.collectOsc(input[0..end]);
     if (osc.dropped) return .{ .event = null, .n = end };
-    const result = try parseOsc(osc.bytes.items, osc.alloc);
+    const result = try self.parseOsc(osc.bytes.items, osc.alloc);
     return .{ .event = result.event, .n = end };
 }
 
@@ -392,6 +420,121 @@ fn collectOsc(self: *Parser, bytes: []const u8) !void {
         return;
     }
     try osc.bytes.appendSlice(osc.alloc, bytes);
+}
+
+/// Reads one packet of a clipboard read reply, and returns the event once the
+/// reply is complete. A packet is `key=value:key=value;payload`, and the
+/// payload and the mime and pw values are base64.
+fn parseClipboard(self: *Parser, body: []const u8, alloc: std.mem.Allocator) !?Event {
+    const meta_end = std.mem.indexOfScalar(u8, body, ';') orelse body.len;
+    const payload = if (meta_end < body.len) body[meta_end + 1 ..] else "";
+    var kind: []const u8 = "";
+    var status: []const u8 = "";
+    var mime: ?[]const u8 = null;
+    var password: ?[]const u8 = null;
+    var location: clipboard.Location = .clipboard;
+    var pairs = std.mem.splitScalar(u8, body[0..meta_end], ':');
+    while (pairs.next()) |pair| {
+        const eq = std.mem.indexOfScalar(u8, pair, '=') orelse continue;
+        const key = pair[0..eq];
+        const value = pair[eq + 1 ..];
+        if (std.mem.eql(u8, key, "type")) kind = value;
+        if (std.mem.eql(u8, key, "status")) status = value;
+        if (std.mem.eql(u8, key, "mime")) mime = value;
+        if (std.mem.eql(u8, key, "pw")) password = value;
+        if (std.mem.eql(u8, key, "loc") and std.mem.eql(u8, value, "primary")) location = .primary;
+    }
+    if (!std.mem.eql(u8, kind, "read")) return null;
+
+    if (std.mem.eql(u8, status, "OK")) {
+        self.endClipboardRead();
+        self.clipboard_read = .{ .alloc = alloc, .location = location };
+        if (password) |pw| self.clipboard_read.?.password = decodeBase64(alloc, pw) catch null;
+        return null;
+    }
+    if (std.mem.eql(u8, status, "DATA")) {
+        const read = &(self.clipboard_read orelse return null);
+        if (read.password == null) {
+            if (password) |pw| read.password = decodeBase64(alloc, pw) catch null;
+        }
+        const data = decodeBase64(alloc, payload) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                self.endClipboardRead();
+                return null;
+            },
+        };
+        defer alloc.free(data);
+        const mime_name = decodeBase64(alloc, mime orelse "") catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                self.endClipboardRead();
+                return null;
+            },
+        };
+        read.size += data.len;
+        if (read.size > self.paste_limit) {
+            alloc.free(mime_name);
+            const loc = read.location;
+            self.endClipboardRead();
+            return .{ .clipboard_error = .{ .location = loc, .status = .too_large } };
+        }
+        const items = read.items.items;
+        if (items.len > 0 and std.mem.eql(u8, items[items.len - 1].mime, mime_name)) {
+            alloc.free(mime_name);
+        } else {
+            errdefer alloc.free(mime_name);
+            try read.items.append(alloc, .{ .mime = mime_name });
+        }
+        try read.items.items[read.items.items.len - 1].data.appendSlice(alloc, data);
+        return null;
+    }
+    if (std.mem.eql(u8, status, "DONE")) {
+        var read = self.clipboard_read orelse return null;
+        self.clipboard_read = null;
+        defer read.deinit();
+        const items = read.items.items;
+        if (items.len == 1 and std.mem.eql(u8, items[0].mime, ".")) {
+            const types: clipboard.Types = .{
+                .location = read.location,
+                .password = read.password,
+                .list = try items[0].data.toOwnedSlice(alloc),
+            };
+            read.password = null;
+            return .{ .clipboard_types = types };
+        }
+        const out = try alloc.alloc(clipboard.Item, items.len);
+        errdefer alloc.free(out);
+        for (items, out) |*item, *o| {
+            o.* = .{ .mime = item.mime, .data = try item.data.toOwnedSlice(alloc) };
+            item.mime = &.{};
+        }
+        return .{ .clipboard = .{ .location = read.location, .items = out } };
+    }
+
+    self.endClipboardRead();
+    const status_kind: clipboard.Error.Status = if (std.mem.eql(u8, status, "ENOSYS"))
+        .unavailable
+    else if (std.mem.eql(u8, status, "EPERM"))
+        .denied
+    else if (std.mem.eql(u8, status, "EBUSY"))
+        .busy
+    else
+        .unknown;
+    return .{ .clipboard_error = .{ .location = location, .status = status_kind } };
+}
+
+fn endClipboardRead(self: *Parser) void {
+    if (self.clipboard_read) |*read| read.deinit();
+    self.clipboard_read = null;
+}
+
+fn decodeBase64(alloc: std.mem.Allocator, text: []const u8) ![]u8 {
+    const decoder = std.base64.standard.Decoder;
+    const out = try alloc.alloc(u8, try decoder.calcSizeForSlice(text));
+    errdefer alloc.free(out);
+    try decoder.decode(out, text);
+    return out;
 }
 
 /// How the UTF-8 character at the start of the input reads.
@@ -657,7 +800,7 @@ inline fn skipUntilST(input: []const u8) Result {
 }
 
 /// Parses an OSC sequence
-inline fn parseOsc(input: []const u8, paste_allocator: ?std.mem.Allocator) !Result {
+fn parseOsc(self: *Parser, input: []const u8, paste_allocator: ?std.mem.Allocator) !Result {
     if (input.len < 3) {
         return .{
             .event = null,
@@ -758,6 +901,13 @@ inline fn parseOsc(input: []const u8, paste_allocator: ?std.mem.Allocator) !Resu
             log.debug("decoded paste: {s}", .{text});
             return .{
                 .event = .{ .paste = text },
+                .n = sequence.len,
+            };
+        },
+        5522 => {
+            const alloc = paste_allocator orelse return null_event;
+            return .{
+                .event = try self.parseClipboard(sequence[semicolon_idx + 1 .. payload_end], alloc),
                 .n = sequence.len,
             };
         },
@@ -1058,6 +1208,11 @@ inline fn parseCsi(input: []const u8, text_buf: []u8, cursor_position_requests: 
                 2031 => switch (pm) {
                     0, 4 => return null_event,
                     else => return .{ .event = .cap_color_scheme_updates, .n = sequence.len },
+                },
+                // Kitty clipboard paste events, see https://rockorager.dev/misc/bracketed-paste-mime/
+                5522 => switch (pm) {
+                    0, 4 => return null_event,
+                    else => return .{ .event = .cap_clipboard, .n = sequence.len },
                 },
                 else => return null_event,
             }
@@ -1612,6 +1767,73 @@ test "parse: an osc spanning reads ends at a new escape or the limit" {
     try testing.expect(parser.osc == null);
 }
 
+test "parse: osc 5522 paste event lists the clipboard types" {
+    const alloc = testing.allocator;
+    var parser: Parser = .{};
+    defer parser.deinit();
+    var events: [1]Event = undefined;
+
+    const count = try parseAll(&parser, "\x1b]5522;type=read:status=OK:pw=c2VjcmV0MTIz\x1b\\" ++
+        "\x1b]5522;type=read:status=DATA:mime=Lg==:pw=c2VjcmV0MTIz;dGV4dC9wbGFpbgo=\x1b\\" ++
+        "\x1b]5522;type=read:status=DONE:pw=c2VjcmV0MTIz\x1b\\", alloc, &events);
+    try testing.expectEqual(1, count);
+    const types = events[0].clipboard_types;
+    defer types.deinit(alloc);
+    try testing.expectEqual(.clipboard, types.location);
+    try testing.expectEqualStrings("secret123", types.password.?);
+    var iter = types.iterator();
+    try testing.expectEqualStrings("text/plain", iter.next().?);
+    try testing.expectEqual(null, iter.next());
+    try testing.expect(parser.clipboard_read == null);
+}
+
+test "parse: osc 5522 read reply joins its chunks" {
+    const alloc = testing.allocator;
+    var parser: Parser = .{};
+    defer parser.deinit();
+    var events: [1]Event = undefined;
+
+    const count = try parseAll(&parser, "\x1b]5522;type=read:status=OK:loc=primary\x1b\\" ++
+        "\x1b]5522;type=read:status=DATA:mime=dGV4dC9wbGFpbg==;SGVsbG8s\x1b\\" ++
+        "\x1b]5522;type=read:status=DATA:mime=dGV4dC9wbGFpbg==;IHdvcmxkIQ==\x07" ++
+        "\x1b]5522;type=read:status=DATA:mime=dGV4dC9odG1s;PGI+Qm9sZCB0ZXh0PC9iPg==\x1b\\" ++
+        "\x1b]5522;type=read:status=DONE\x1b\\", alloc, &events);
+    try testing.expectEqual(1, count);
+    const contents = events[0].clipboard;
+    defer contents.deinit(alloc);
+    try testing.expectEqual(.primary, contents.location);
+    try testing.expectEqual(2, contents.items.len);
+    try testing.expectEqualStrings("Hello, world!", contents.get("text/plain").?);
+    try testing.expectEqualStrings("<b>Bold text</b>", contents.get("text/html").?);
+    try testing.expectEqual(null, contents.get("image/png"));
+}
+
+test "parse: osc 5522 failed and malformed reads" {
+    const alloc = testing.allocator;
+    var parser: Parser = .{ .paste_limit = 4 };
+    defer parser.deinit();
+    var events: [2]Event = undefined;
+
+    // An error status replaces the OK packet.
+    try testing.expectEqual(1, try parseAll(&parser, "\x1b]5522;type=read:status=EPERM\x1b\\", alloc, &events));
+    try testing.expectEqual(.denied, events[0].clipboard_error.status);
+
+    // Data that is not base64 abandons the read.
+    try testing.expectEqual(0, try parseAll(&parser, "\x1b]5522;type=read:status=OK\x1b\\" ++
+        "\x1b]5522;type=read:status=DATA:mime=dGV4dC9wbGFpbg==;!!!!\x1b\\" ++
+        "\x1b]5522;type=read:status=DONE\x1b\\", alloc, &events));
+    try testing.expect(parser.clipboard_read == null);
+
+    // A reply past the paste limit is an error, and the rest of it is dropped.
+    try testing.expectEqual(1, try parseAll(&parser, "\x1b]5522;type=read:status=OK\x1b\\" ++
+        "\x1b]5522;type=read:status=DATA:mime=dGV4dC9wbGFpbg==;SGVsbG8s\x1b\\" ++
+        "\x1b]5522;type=read:status=DONE\x1b\\", alloc, &events));
+    try testing.expectEqual(.too_large, events[0].clipboard_error.status);
+
+    // Write replies are not read replies.
+    try testing.expectEqual(0, try parseAll(&parser, "\x1b]5522;type=write:status=DONE\x1b\\", alloc, &events));
+}
+
 test "parse: focus_in" {
     const alloc = testing.allocator_instance.allocator();
     const input = "\x1b[I";
@@ -2154,6 +2376,12 @@ test "parse(csi): decrpm" {
 
         try testing.expectEqual(expected.n, result.n);
         try testing.expectEqual(expected.event, result.event);
+    }
+    {
+        const input = "\x1b[?5522;2$y";
+        const result = parseCsi(input, &buf, null);
+        try testing.expectEqual(input.len, result.n);
+        try testing.expectEqual(@as(?Event, .cap_clipboard), result.event);
     }
     {
         const input = "\x1b[?1016;0$y";

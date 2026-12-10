@@ -132,6 +132,10 @@ pub const EventType = enum(c_int) {
     cursor_position = 21,
     cap_program_status = 22,
     terminal_version = 23,
+    clipboard = 24,
+    clipboard_types = 25,
+    clipboard_error = 26,
+    cap_clipboard = 27,
 };
 
 comptime {
@@ -965,6 +969,7 @@ fn applyRuntimeEvent(vx: *Vaxis, e: *const CEvent) void {
         .cap_color_scheme_updates => vx.caps.color_scheme_updates = true,
         .cap_multi_cursor => vx.caps.multi_cursor = true,
         .cap_program_status => vx.caps.program_status = true,
+        .cap_clipboard => vx.caps.clipboard = true,
         .terminal_version => vx.setTerminalVersion(e.terminal_version),
         .cap_da1 => {
             vx.finishQueries();
@@ -1394,6 +1399,10 @@ fn convertEvent(p: *CParser, event: vaxis.Event) void {
             @memcpy(p.version_buf[0..n], text[0..n]);
             p.event.terminal_version = p.version_buf[0..n];
         },
+        // The C API reports the type of a clipboard reply but has no accessor
+        // for its data yet.
+        .clipboard => |contents| contents.deinit(p.allocator.get()),
+        .clipboard_types => |types| types.deinit(p.allocator.get()),
         else => {},
     }
 }

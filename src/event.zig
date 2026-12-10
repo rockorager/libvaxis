@@ -2,6 +2,7 @@ pub const Key = @import("Key.zig");
 pub const Mouse = @import("Mouse.zig");
 pub const Color = @import("Cell.zig").Color;
 pub const Winsize = @import("main.zig").Winsize;
+pub const clipboard = @import("clipboard.zig");
 
 /// The events that Vaxis emits internally
 pub const Event = union(enum) {
@@ -21,6 +22,12 @@ pub const Event = union(enum) {
     /// parser's input and is valid only until the next parse, so consumers must
     /// copy it. vaxis handles this event internally and never posts it.
     terminal_version: []const u8,
+    /// The reply to a clipboard read (OSC 5522). The caller frees it.
+    clipboard: clipboard.Contents,
+    /// The MIME types on the clipboard (OSC 5522). The caller frees them.
+    clipboard_types: clipboard.Types,
+    /// A clipboard read failed (OSC 5522)
+    clipboard_error: clipboard.Error,
 
     // these are delivered as discovered terminal capabilities
     cap_kitty_keyboard,
@@ -32,6 +39,7 @@ pub const Event = union(enum) {
     cap_color_scheme_updates,
     cap_multi_cursor,
     cap_program_status,
+    cap_clipboard,
 };
 
 test {
