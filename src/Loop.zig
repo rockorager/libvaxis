@@ -291,6 +291,33 @@ pub fn handleEventGeneric(self: anytype, vx: *Vaxis, cache: *GraphemeCache, Even
             if (paste_allocator) |allocator| allocator.free(text);
             return;
         },
+        .clipboard => |contents| {
+            if (@hasField(Event, "clipboard")) {
+                errdefer if (paste_allocator) |allocator| contents.deinit(allocator);
+                return self.postEvent(.{ .clipboard = contents });
+            }
+            if (paste_allocator) |allocator| contents.deinit(allocator);
+            return;
+        },
+        .clipboard_types => |types| {
+            if (@hasField(Event, "clipboard_types")) {
+                errdefer if (paste_allocator) |allocator| types.deinit(allocator);
+                return self.postEvent(.{ .clipboard_types = types });
+            }
+            if (paste_allocator) |allocator| types.deinit(allocator);
+            return;
+        },
+        .clipboard_error => |err| {
+            if (@hasField(Event, "clipboard_error")) {
+                return self.postEvent(.{ .clipboard_error = err });
+            }
+            return;
+        },
+        .cap_clipboard => {
+            log.info("clipboard capability detected", .{});
+            vx.caps.clipboard = true;
+            return;
+        },
         .terminal_version => |identity| {
             // Stored on Vaxis.caps rather than forwarded: capability bookkeeping
             // is internal, and handling it here keeps it off the per-platform
@@ -400,7 +427,14 @@ pub fn handleEventGeneric(self: anytype, vx: *Vaxis, cache: *GraphemeCache, Even
                         return self.postEvent(.{ .color_report = report });
                     }
                 },
-                .cursor_position, .paste, .terminal_version => unreachable, // handled above on all platforms
+                .cursor_position,
+                .paste,
+                .terminal_version,
+                .clipboard,
+                .clipboard_types,
+                .clipboard_error,
+                .cap_clipboard,
+                => unreachable, // handled above on all platforms
                 .color_scheme => |scheme| {
                     if (@hasField(Event, "color_scheme")) {
                         return self.postEvent(.{ .color_scheme = scheme });

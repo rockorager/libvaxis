@@ -42,6 +42,9 @@ pub const Capabilities = struct {
     multi_cursor: bool = false,
     /// The terminal answered the Program Status Protocol (OSC 7501) query
     program_status: bool = false,
+    /// The terminal supports the kitty clipboard protocol and its paste
+    /// events (OSC 5522 and mode 5522)
+    clipboard: bool = false,
     /// The terminal's self-reported identification from the XTVERSION reply,
     /// stored inline. vaxis reads XTVERSION but had nowhere to keep the answer.
     terminal_version_len: u8 = 0,

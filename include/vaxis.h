@@ -92,6 +92,10 @@ typedef enum VAXIS_ENUM_TYPED {
   VAXIS_EVENT_CURSOR_POSITION = 21,
   VAXIS_EVENT_CAP_PROGRAM_STATUS = 22, /* OSC 7501 program status */
   VAXIS_EVENT_TERMINAL_VERSION = 23, /* XTVERSION reply (DCS > | ...) */
+  VAXIS_EVENT_CLIPBOARD = 24, /* OSC 5522 read reply; no data accessor yet */
+  VAXIS_EVENT_CLIPBOARD_TYPES = 25, /* OSC 5522 MIME types; no data accessor yet */
+  VAXIS_EVENT_CLIPBOARD_ERROR = 26, /* OSC 5522 read failed */
+  VAXIS_EVENT_CAP_CLIPBOARD = 27, /* DECRPM 5522 */
 
   /* Sentinel to pin the enum to int width; never produced. */
   VAXIS_EVENT_TYPE_MAX_VALUE = VAXIS_ENUM_MAX_VALUE,
