@@ -19,6 +19,7 @@ const KittyFlags = Key.KittyFlags;
 const Shape = Mouse.Shape;
 const Style = Cell.Style;
 const Winsize = @import("main.zig").Winsize;
+const clipboard = @import("clipboard.zig");
 
 const ctlseqs = @import("ctlseqs.zig");
 const gwidth = @import("gwidth.zig");
@@ -113,6 +114,7 @@ state: struct {
     /// if we have entered kitty keyboard
     kitty_keyboard: bool = false,
     bracketed_paste: bool = false,
+    clipboard_paste_events: bool = false,
     mouse: bool = false,
     pixel_mouse: bool = false,
     color_scheme_updates: bool = false,
@@ -189,6 +191,9 @@ pub fn resetState(self: *Vaxis, tty: *std.Io.Writer) !void {
     }
     if (self.state.bracketed_paste) {
         try self.setBracketedPaste(tty, false);
+    }
+    if (self.state.clipboard_paste_events) {
+        try self.setClipboardPasteEvents(tty, false);
     }
     if (self.state.alt_screen) {
         try tty.writeAll(ctlseqs.home);
@@ -384,6 +389,7 @@ pub fn queryTerminalSend(vx: *Vaxis, tty: *std.Io.Writer) !void {
     try tty.writeAll(ctlseqs.decrqm_sgr_pixels ++
         ctlseqs.decrqm_unicode ++
         ctlseqs.decrqm_color_scheme ++
+        ctlseqs.decrqm_clipboard ++
         ctlseqs.in_band_resize_set ++
 
         // Explicit width probe. Go home, set the width of a space to 1 column,
@@ -1386,6 +1392,70 @@ pub fn requestSystemClipboard(self: *Vaxis, tty: *std.Io.Writer) !void {
     try tty.flush();
 }
 
+/// Turn kitty clipboard paste events (mode 5522) on or off. While they are on,
+/// a paste sends a clipboard_types event in place of a bracketed paste, and
+/// the application reads the types it wants with requestClipboard. The events
+/// need an allocator from setPasteAllocator.
+pub fn setClipboardPasteEvents(self: *Vaxis, tty: *std.Io.Writer, enable: bool) !void {
+    if (enable and self.pasteAllocator() == null) {
+        return error.NoPasteAllocator;
+    }
+    try tty.writeAll(if (enable) ctlseqs.clipboard_paste_events_set else ctlseqs.clipboard_paste_events_reset);
+    try tty.flush();
+    self.state.clipboard_paste_events = enable;
+}
+
+/// Ask the terminal for the clipboard's data in the MIME types `mime_types`,
+/// separated by spaces. The reply arrives as a clipboard event with the types
+/// the clipboard has, or a clipboard_error event, so it needs an allocator
+/// from setPasteAllocator. Pass the password and location from a
+/// clipboard_types event to read a paste without a permission prompt.
+pub fn requestClipboard(
+    self: *Vaxis,
+    tty: *std.Io.Writer,
+    location: clipboard.Location,
+    mime_types: []const u8,
+    password: ?[]const u8,
+) !void {
+    if (self.pasteAllocator() == null) {
+        return error.NoPasteAllocator;
+    }
+    try tty.writeAll("\x1b]5522;type=read");
+    if (location == .primary) try tty.writeAll(":loc=primary");
+    if (password) |pw| {
+        try tty.writeAll(":pw=");
+        try base64Encoder.encodeWriter(tty, pw);
+        // The spec's name for a password from a paste event
+        try tty.writeAll(":name=UGFzdGUgZXZlbnQ=");
+    }
+    try tty.writeByte(';');
+    try base64Encoder.encodeWriter(tty, mime_types);
+    try tty.writeAll("\x1b\\");
+    try tty.flush();
+}
+
+/// Put `items` on the clipboard, one for each MIME type, with the kitty
+/// clipboard protocol (OSC 5522)
+pub fn writeClipboard(_: *const Vaxis, tty: *std.Io.Writer, location: clipboard.Location, items: []const clipboard.Item) !void {
+    const chunk_size = 4096;
+    try tty.writeAll(if (location == .primary) "\x1b]5522;type=write:loc=primary\x1b\\" else "\x1b]5522;type=write\x1b\\");
+    for (items) |item| {
+        var rest = item.data;
+        while (true) {
+            const chunk = rest[0..@min(rest.len, chunk_size)];
+            rest = rest[chunk.len..];
+            try tty.writeAll("\x1b]5522;type=wdata:mime=");
+            try base64Encoder.encodeWriter(tty, item.mime);
+            try tty.writeByte(';');
+            try base64Encoder.encodeWriter(tty, chunk);
+            try tty.writeAll("\x1b\\");
+            if (rest.len == 0) break;
+        }
+    }
+    try tty.writeAll("\x1b]5522;type=wdata\x1b\\");
+    try tty.flush();
+}
+
 /// Set the default terminal foreground color
 pub fn setTerminalForegroundColor(self: *Vaxis, tty: *std.Io.Writer, rgb: [3]u8) !void {
     try tty.print(ctlseqs.osc10_set, .{ rgb[0], rgb[0], rgb[1], rgb[1], rgb[2], rgb[2] });
@@ -1809,9 +1879,11 @@ test "paste features need an allocator, which they never set themselves" {
 
     try std.testing.expectEqual(@as(?std.mem.Allocator, null), vx.pasteAllocator());
 
-    // Both features need the allocator before they can be turned on.
+    // Each feature needs the allocator before it can be turned on.
     try std.testing.expectError(error.NoPasteAllocator, vx.setBracketedPaste(&writer.writer, true));
     try std.testing.expectError(error.NoPasteAllocator, vx.requestSystemClipboard(&writer.writer));
+    try std.testing.expectError(error.NoPasteAllocator, vx.setClipboardPasteEvents(&writer.writer, true));
+    try std.testing.expectError(error.NoPasteAllocator, vx.requestClipboard(&writer.writer, .clipboard, "text/plain", null));
 
     // The allocator is provided once, and neither feature replaces it.
     vx.setPasteAllocator(std.testing.allocator);
@@ -1826,6 +1898,52 @@ test "paste features need an allocator, which they never set themselves" {
     try vx.setBracketedPaste(&writer.writer, false);
     try std.testing.expect(!vx.state.bracketed_paste);
     try std.testing.expectEqual(std.testing.allocator, vx.pasteAllocator().?);
+
+    try vx.setClipboardPasteEvents(&writer.writer, true);
+    try std.testing.expect(vx.state.clipboard_paste_events);
+    try std.testing.expectEqual(std.testing.allocator, vx.pasteAllocator().?);
+}
+
+test "clipboard: paste events, reads and writes" {
+    var env = try std.testing.environ.createMap(std.testing.allocator);
+    defer env.deinit();
+    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env, .{});
+    var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer writer.deinit();
+    defer vx.deinit(std.testing.allocator, &writer.writer);
+    vx.setPasteAllocator(std.testing.allocator);
+
+    try vx.setClipboardPasteEvents(&writer.writer, true);
+    try std.testing.expectEqualStrings("\x1b[?5522h", writer.written());
+    writer.clearRetainingCapacity();
+    try vx.resetState(&writer.writer);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1b[?5522l") != null);
+    try std.testing.expect(!vx.state.clipboard_paste_events);
+    writer.clearRetainingCapacity();
+
+    // A read with the password from a paste event, as in the spec
+    try vx.requestClipboard(&writer.writer, .clipboard, "text/plain", "secret123");
+    try vx.requestClipboard(&writer.writer, .primary, "text/html text/plain", null);
+    try std.testing.expectEqualStrings(
+        "\x1b]5522;type=read:pw=c2VjcmV0MTIz:name=UGFzdGUgZXZlbnQ=;dGV4dC9wbGFpbg==\x1b\\" ++
+            "\x1b]5522;type=read:loc=primary;dGV4dC9odG1sIHRleHQvcGxhaW4=\x1b\\",
+        writer.written(),
+    );
+    writer.clearRetainingCapacity();
+
+    // Data is sent in chunks of at most 4096 bytes, one type after another.
+    const png: [5000]u8 = @splat('x');
+    try vx.writeClipboard(&writer.writer, .clipboard, &.{
+        .{ .mime = "text/plain", .data = "hi" },
+        .{ .mime = "image/png", .data = &png },
+    });
+    const written = writer.written();
+    try std.testing.expect(std.mem.startsWith(u8, written, "\x1b]5522;type=write\x1b\\" ++
+        "\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;aGk=\x1b\\" ++
+        "\x1b]5522;type=wdata:mime=aW1hZ2UvcG5n;"));
+    try std.testing.expect(std.mem.endsWith(u8, written, "\x1b]5522;type=wdata\x1b\\"));
+    try std.testing.expectEqual(5, std.mem.count(u8, written, "\x1b]5522;"));
+    try std.testing.expectEqual(2, std.mem.count(u8, written, "mime=aW1hZ2UvcG5n;"));
 }
 
 test "render: no output when no changes" {
@@ -1982,6 +2100,7 @@ test "queryTerminalSend: program status query precedes DA1" {
     defer vx.deinit(std.testing.allocator, &writer.writer);
 
     try vx.queryTerminalSend(&writer.writer);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), ctlseqs.decrqm_clipboard) != null);
     try std.testing.expect(std.mem.endsWith(
         u8,
         writer.written(),
