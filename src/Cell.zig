@@ -188,34 +188,40 @@ pub const Color = union(enum) {
 
         var spec_iter = std.mem.splitScalar(u8, spec_str, '/');
 
-        const r_raw = spec_iter.next() orelse return error.InvalidColorSpec;
-        if (r_raw.len != 4) return error.InvalidColorSpec;
-
-        const g_raw = spec_iter.next() orelse return error.InvalidColorSpec;
-        if (g_raw.len != 4) return error.InvalidColorSpec;
-
-        const b_raw = spec_iter.next() orelse return error.InvalidColorSpec;
-        if (b_raw.len != 4) return error.InvalidColorSpec;
-
-        const r = try std.fmt.parseUnsigned(u8, r_raw[2..], 16);
-        const g = try std.fmt.parseUnsigned(u8, g_raw[2..], 16);
-        const b = try std.fmt.parseUnsigned(u8, b_raw[2..], 16);
+        const r = try channelFromSpec(spec_iter.next() orelse return error.InvalidColorSpec);
+        const g = try channelFromSpec(spec_iter.next() orelse return error.InvalidColorSpec);
+        const b = try channelFromSpec(spec_iter.next() orelse return error.InvalidColorSpec);
 
         return .{
             .rgb = [_]u8{ r, g, b },
         };
     }
 
+    /// Returns the top 8 bits of a channel of 1 to 4 hex digits
+    fn channelFromSpec(raw: []const u8) !u8 {
+        if (raw.len == 0 or raw.len > 4) return error.InvalidColorSpec;
+        const value = std.fmt.parseUnsigned(u16, raw, 16) catch return error.InvalidColorSpec;
+        return switch (raw.len) {
+            1 => @intCast(value * 0x11),
+            2 => @intCast(value),
+            3 => @intCast(value >> 4),
+            4 => @intCast(value >> 8),
+            else => unreachable,
+        };
+    }
+
     test "rgbFromSpec" {
-        const spec = "rgb:aaaa/bbbb/cccc";
-        const actual = try rgbFromSpec(spec);
-        switch (actual) {
-            .rgb => |rgb| {
-                try std.testing.expectEqual(0xAA, rgb[0]);
-                try std.testing.expectEqual(0xBB, rgb[1]);
-                try std.testing.expectEqual(0xCC, rgb[2]);
-            },
-            else => try std.testing.expect(false),
+        for ([_]struct { []const u8, [3]u8 }{
+            .{ "rgb:aaaa/bbbb/cccc", .{ 0xaa, 0xbb, 0xcc } },
+            .{ "rgb:8000/4000/ff00", .{ 0x80, 0x40, 0xff } },
+            .{ "rgb:fff/800/000", .{ 0xff, 0x80, 0x00 } },
+            .{ "rgb:ff/80/00", .{ 0xff, 0x80, 0x00 } },
+            .{ "rgb:f/8/0", .{ 0xff, 0x88, 0x00 } },
+        }) |case| {
+            try std.testing.expectEqual(Color{ .rgb = case[1] }, try rgbFromSpec(case[0]));
+        }
+        for ([_][]const u8{ "rgb:12345/0/0", "rgb:/0/0", "rgb:0/0", "rgb:g/0/0" }) |spec| {
+            try std.testing.expectError(error.InvalidColorSpec, rgbFromSpec(spec));
         }
     }
 };
