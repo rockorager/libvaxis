@@ -8,6 +8,7 @@ pub const decrqm_sgr_pixels = "\x1b[?1016$p";
 pub const decrqm_sync = "\x1b[?2026$p";
 pub const decrqm_unicode = "\x1b[?2027$p";
 pub const decrqm_color_scheme = "\x1b[?2031$p";
+pub const decrqm_clipboard = "\x1b[?5522$p";
 pub const csi_u_query = "\x1b[?u";
 pub const kitty_graphics_query = "\x1b_Gi=1,a=q\x1b\\";
 pub const sixel_geometry_query = "\x1b[?2;1;0S";
@@ -140,6 +141,10 @@ pub const osc7501_program_status = "\x1b]7501;state={s}"; // followed by :key=va
 pub const osc22_mouse_shape = "\x1b]22;{s}\x1b\\";
 pub const osc52_clipboard_copy = "\x1b]52;c;{s}\x1b\\";
 pub const osc52_clipboard_request = "\x1b]52;c;?\x1b\\";
+
+// kitty clipboard protocol
+pub const clipboard_paste_events_set = "\x1b[?5522h";
+pub const clipboard_paste_events_reset = "\x1b[?5522l";
 
 // Kitty graphics
 pub const kitty_graphics_clear = "\x1b_Ga=d\x1b\\";
