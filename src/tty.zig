@@ -611,7 +611,7 @@ pub const WindowsTty = struct {
         return null;
     }
 
-    /// Adds one UTF-16 unit to an open paste. A surrogate pair is added when
+    /// Adds one UTF-16 unit to an open paste or OSC. A surrogate pair is added when
     /// its second half arrives.
     fn pasteText(state: *EventState, parser: *Parser, unit: u16, paste_allocator: ?std.mem.Allocator) !?Event {
         const codepoint: u21 = if (state.utf16_half) pair: {
@@ -642,7 +642,8 @@ pub const WindowsTty = struct {
                         }
                         state.vt_buf[state.vt_idx] = @intCast(event.uChar.UnicodeChar);
                         state.vt_idx += 1;
-                        if (state.vt_idx <= 2) return null;
+                        // An open OSC may end with a two-byte ST.
+                        if (state.vt_idx <= 2 and parser.osc == null) return null;
                         const sequence = state.vt_buf[0..state.vt_idx];
                         if (isWin32InputPrefix(sequence)) return null;
                         if (std.mem.startsWith(u8, sequence, "\x1b[") and sequence[sequence.len - 1] == '_') {
@@ -654,7 +655,7 @@ pub const WindowsTty = struct {
                     }
                 }
 
-                if (event.wVirtualKeyCode == 0 and parser.paste != null and
+                if (event.wVirtualKeyCode == 0 and (parser.paste != null or parser.osc != null) and
                     state.ansi_idx == 0 and event.uChar.UnicodeChar != 27)
                 {
                     if (event.bKeyDown == .FALSE) return null;
@@ -701,7 +702,7 @@ pub const WindowsTty = struct {
                         state.ansi_key_up = event.uChar.UnicodeChar;
                         state.ansi_buf[state.ansi_idx] = @intCast(event.uChar.UnicodeChar);
                         state.ansi_idx += 1;
-                        if (state.ansi_idx <= 2) return null;
+                        if (state.ansi_idx <= 2 and parser.osc == null) return null;
                         return parseBuffered(parser, &state.ansi_buf, &state.ansi_idx, paste_allocator);
                     },
                     0x08 => Key.backspace,
@@ -1329,6 +1330,44 @@ test "Windows paste in VT input is one event" {
     };
     defer std.testing.allocator.free(text);
     try std.testing.expectEqualStrings("a\x1b[3~\u{11b}\u{1f600}\rb", text);
+}
+
+test "Windows OSC reply in VT input is one event" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const utf16 = std.unicode.utf8ToUtf16LeStringLiteral;
+    var input: WindowsInputTest = .{};
+    defer input.parser.deinit();
+    // The parser collects the reply once its start arrives; the rest must not
+    // become key presses, and the two-byte ST must end it.
+    try input.expectSequenceWith(utf16("\x1b]11;rgb:1111/2222/3333\x1b\\"), .{ .color_report = .{
+        .kind = .bg,
+        .value = .{ 0x11, 0x22, 0x33 },
+    } }, std.testing.allocator);
+    try std.testing.expect(input.parser.osc == null);
+}
+
+test "Windows OSC reply wrapped in win32-input-mode records is one event" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var input: WindowsInputTest = .{};
+    defer input.parser.deinit();
+    const reply = "\x1b]11;rgb:1111/2222/3333\x1b\\";
+    for (reply, 0..) |byte, i| {
+        for ([_]u1{ 1, 0 }) |down| {
+            var buffer: [64]u8 = undefined;
+            const sequence = try std.fmt.bufPrint(&buffer, "\x1b[0;0;{d};{d};0;1_", .{ byte, down });
+            var last: ?Event = null;
+            for (sequence) |unit| {
+                if (try input.feed(unit, std.testing.allocator)) |event| last = event;
+            }
+            // Only the last byte of the ST completes the reply.
+            const expected: ?Event = if (i == reply.len - 1 and down == 1) .{ .color_report = .{
+                .kind = .bg,
+                .value = .{ 0x11, 0x22, 0x33 },
+            } } else null;
+            try std.testing.expectEqualDeep(expected, last);
+        }
+    }
+    try std.testing.expect(input.parser.osc == null);
 }
 
 test "console errors distinguish interruption from permanent failures" {
