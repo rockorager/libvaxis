@@ -76,6 +76,7 @@ pub fn handleEvent(self: *Spinner, ctx: *vxfw.EventContext, event: vxfw.Event) A
             }
             // Update frame
             self.frame = if (self.frames.len == 0) 0 else (self.frame + 1) % self.frames.len;
+            ctx.redraw = true;
 
             // Update rearm
             try ctx.tick(self.interval_ms, self.widget());
@@ -137,14 +138,16 @@ test Spinner {
         .io = std.testing.io,
         .alloc = arena.allocator(),
         .cmds = .empty,
+        .redraw = false,
     };
 
     // The event loop handles the tick event and calls us back with a .tick event. If we should keep
     // running, we will add a new tick event
     try spinner_widget.handleEvent(&ctx, .tick);
 
-    // Receiving a .tick advances the frame
+    // Receiving a .tick advances the frame and asks for a redraw to show it
     try std.testing.expectEqual(1, spinner.frame);
+    try std.testing.expect(ctx.redraw);
 
     // Simulate a draw
     const surface = try spinner_widget.draw(.{
