@@ -226,7 +226,12 @@ pub fn parse(self: *Parser, input: []const u8, paste_allocator: ?std.mem.Allocat
     std.debug.assert(input.len > 0);
 
     if (self.paste != null) return self.parsePaste(input);
-    if (self.osc != null) return self.parseOscRest(input);
+    if (self.osc != null) {
+        const result = try self.parseOscRest(input);
+        // An ESC that is not ST ends the OSC; the sequence it begins is
+        // parsed below.
+        if (result.n != 0 or self.osc != null) return result;
+    }
 
     // We gate this for len > 1 so we can detect singular escape key presses
     if (input[0] == 0x1b and input.len > 1) {
@@ -372,8 +377,8 @@ fn parseOscRest(self: *Parser, input: []const u8) !Result {
         osc.bytes.deinit(osc.alloc);
         self.osc = null;
     }
+    try self.collectOsc(input[0..end]);
     if (osc.dropped) return .{ .event = null, .n = end };
-    try osc.bytes.appendSlice(osc.alloc, input[0..end]);
     const result = try parseOsc(osc.bytes.items, osc.alloc);
     return .{ .event = result.event, .n = end };
 }
@@ -1591,9 +1596,19 @@ test "parse: an osc spanning reads ends at a new escape or the limit" {
     try testing.expect(events[0].key_press.mods.alt);
     try testing.expect(parser.osc == null);
 
-    // A sequence past the limit is consumed without an event.
+    // So does one that starts the next read.
+    try testing.expectEqual(0, try parseAll(&parser, "\x1b]52;c;b3Nj", alloc, &events));
+    try testing.expectEqual(1, try parseAll(&parser, "\x1b[A", alloc, &events));
+    try testing.expectEqual(Key.up, events[0].key_press.codepoint);
+    try testing.expect(parser.osc == null);
+
+    // A sequence past the limit is consumed without an event, including when
+    // its last piece crosses it.
     try testing.expectEqual(0, try parseAll(&parser, "\x1b]52;c;b3NjNTIgcGFzdGU=", alloc, &events));
     try testing.expectEqual(0, try parseAll(&parser, "\x1b\\", alloc, &events));
+    try testing.expect(parser.osc == null);
+    try testing.expectEqual(0, try parseAll(&parser, "\x1b]52;c;b3Nj", alloc, &events));
+    try testing.expectEqual(0, try parseAll(&parser, "NTIg\x1b\\", alloc, &events));
     try testing.expect(parser.osc == null);
 }
 
