@@ -33,7 +33,10 @@ pub fn start(self: *Spinner) ?vxfw.Command {
 
 /// Reduce one from the spinner counter. The spinner will stop when it reaches 0. Thread safe
 pub fn stop(self: *Spinner) void {
-    self.count.store(self.count.load(.unordered) -| 1, .unordered);
+    var count = self.count.load(.monotonic);
+    while (count > 0) {
+        count = self.count.cmpxchgWeak(count, count - 1, .monotonic, .monotonic) orelse return;
+    }
 }
 
 pub fn wasSpinning(self: *Spinner) bool {
@@ -159,6 +162,22 @@ test Spinner {
     spinner.stop();
     try std.testing.expectEqual(1, spinner.count.load(.unordered));
     spinner.stop();
+    try std.testing.expectEqual(0, spinner.count.load(.unordered));
+
+    // Stops from many threads at once are all counted. The threads wait for go so they all
+    // stop at the same time instead of one after another as they are spawned.
+    const stops_per_thread = 8000;
+    var threads: [8]std.Thread = undefined;
+    var go: std.atomic.Value(bool) = .init(false);
+    spinner.count.store(threads.len * stops_per_thread, .unordered);
+    for (&threads) |*t| t.* = try std.Thread.spawn(.{}, struct {
+        fn run(sp: *Spinner, go_flag: *std.atomic.Value(bool)) void {
+            while (!go_flag.load(.acquire)) std.atomic.spinLoopHint();
+            for (0..stops_per_thread) |_| sp.stop();
+        }
+    }.run, .{ &spinner, &go });
+    go.store(true, .release);
+    for (threads) |t| t.join();
     try std.testing.expectEqual(0, spinner.count.load(.unordered));
 
     // A spinner can have its own frames and interval
