@@ -237,10 +237,8 @@ pub const SoftwrapIterator = struct {
             if (self.ctx.max.width) |max| {
                 if (cur_width + next_width > max) {
                     // Trim the word to see if it can fit on a line by itself
-                    const trimmed = std.mem.trimEnd(u8, word, " \t");
-                    const trimmed_bytes = word.len - trimmed.len;
-                    // The number of bytes we trimmed is equal to the reduction in length
-                    const trimmed_width = next_width - trimmed_bytes;
+                    const trimmed = std.mem.trimStart(u8, word, soft_breaks);
+                    const trimmed_width = self.ctx.stringWidth(trimmed);
                     if (trimmed_width > max) {
                         // Won't fit on line by itself, so fit as much on this line as we can
                         var iter = self.ctx.graphemeIterator(word);
@@ -342,6 +340,28 @@ test "SoftwrapIterator: soft breaks that fit" {
 
     const end = iter.next();
     try std.testing.expect(end == null);
+}
+
+test "SoftwrapIterator: a word that fills the width" {
+    vxfw.DrawContext.init(.unicode);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const ctx: vxfw.DrawContext = .{
+        .min = .{ .width = 0, .height = 0 },
+        .max = .{ .width = 2, .height = 10 },
+        .arena = arena.allocator(),
+        .cell_size = .{ .width = 10, .height = 20 },
+    };
+    var iter = SoftwrapIterator.init("ab cd", ctx);
+    try std.testing.expectEqualStrings("ab", iter.next().?.bytes);
+    try std.testing.expectEqualStrings("cd", iter.next().?.bytes);
+    try std.testing.expect(iter.next() == null);
+
+    var tabs = SoftwrapIterator.init("x\t\t\ta", ctx.withConstraints(ctx.min, .{ .width = 1, .height = 10 }));
+    try std.testing.expectEqualStrings("x", tabs.next().?.bytes);
+    try std.testing.expectEqualStrings("a", tabs.next().?.bytes);
+    try std.testing.expect(tabs.next() == null);
 }
 
 test "SoftwrapIterator: soft breaks that are longer than width" {
