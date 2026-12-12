@@ -66,6 +66,38 @@ pub fn main(init: std.process.Init) !void {
         try printResults(stdout, "dirty", iterations, dirty_ns, dirty_bytes);
     }
 
+    {
+        // A full screen of styled text that does not change, so each frame compares every cell.
+        const win = vx.window();
+        const text = "The quick brown fox jumps over the lazy dog. ";
+        var row: u16 = 0;
+        while (row < win.height) : (row += 1) {
+            var col: u16 = 0;
+            while (col < win.width) : (col += 1) {
+                const i = (@as(usize, row) * win.width + col) % text.len;
+                win.writeCell(col, row, .{
+                    .char = .{ .grapheme = text[i .. i + 1], .width = 1 },
+                    .style = .{
+                        .fg = .{ .rgb = .{ 0xc0, 0xc0, @intCast(row * 8) } },
+                        .bg = .{ .index = @intCast(col % 16) },
+                        .bold = col % 7 == 0,
+                    },
+                });
+            }
+        }
+        var buf: [1024]u8 = undefined;
+        var styled_writer: std.Io.Writer.Discarding = .init(&buf);
+        try vx.render(&styled_writer.writer);
+        styled_writer.count = 0;
+        var timer: std.Io.Timestamp = .now(io, .real);
+        var i: usize = 0;
+        while (i < iterations) : (i += 1) {
+            try vx.render(&styled_writer.writer);
+        }
+        const styled_ns = timer.untilNow(io, .real);
+        try printResults(stdout, "styled idle", iterations, styled_ns, styled_writer.fullCount());
+    }
+
     try stdout.flush();
 }
 
