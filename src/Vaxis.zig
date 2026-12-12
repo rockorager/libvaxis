@@ -122,11 +122,12 @@ state: struct {
     changed_default_fg: bool = false,
     changed_default_bg: bool = false,
     changed_cursor_color: bool = false,
+    changed_secondary_cursor_color: bool = false,
     /// Titles pushed with pushTitle and not yet popped.
     title_depth: u8 = 0,
     cursor: Cursor = .{},
-    cursor_secondary: []Cursor = &.{},
-    prev_cursor_secondary: []const Cursor = &.{},
+    /// Hash of the secondary cursors on the terminal, or 0 for none.
+    cursor_secondary_hash: u64 = 0,
 } = .{},
 
 /// Initialize Vaxis with runtime options
@@ -149,26 +150,6 @@ pub fn deinit(self: *Vaxis, alloc: ?std.mem.Allocator, tty: *std.Io.Writer) void
     self.resetState(tty) catch {};
 
     if (alloc) |a| {
-        // A render moves the screen's list into state, and a reset drops the
-        // screen reference while state keeps it. Either way an allocation can
-        // end up reachable from more than one of these snapshots, so free every
-        // distinct allocation once instead of assuming which pair aliases.
-        const snapshots = [_][]const Cursor{
-            self.state.prev_cursor_secondary,
-            self.state.cursor_secondary,
-            self.screen.cursor_secondary,
-        };
-        for (snapshots, 0..) |cursors, i| {
-            if (cursors.len == 0) continue;
-            var owned = true;
-            for (snapshots[0..i]) |earlier| {
-                if (earlier.len != 0 and earlier.ptr == cursors.ptr) {
-                    owned = false;
-                    break;
-                }
-            }
-            if (owned) a.free(cursors);
-        }
         self.screen.deinit(a);
         self.screen_last.deinit(a);
     }
@@ -196,6 +177,14 @@ pub fn resetState(self: *Vaxis, tty: *std.Io.Writer) !void {
     }
     if (self.state.clipboard_paste_events) {
         try self.setClipboardPasteEvents(tty, false);
+    }
+    if (self.state.cursor_secondary_hash != 0) {
+        try tty.writeAll(ctlseqs.reset_secondary_cursors);
+        self.state.cursor_secondary_hash = 0;
+    }
+    if (self.state.changed_secondary_cursor_color) {
+        try tty.writeAll(ctlseqs.secondary_cursors_color_reset);
+        self.state.changed_secondary_cursor_color = false;
     }
     if (self.state.alt_screen) {
         try tty.writeAll(ctlseqs.home);
@@ -256,9 +245,6 @@ pub fn resize(
         break :blk .{ .screen = screen, .screen_last = screen_last };
     };
 
-    // The new screen starts without secondary cursors, so release the old
-    // screen's list before it is replaced.
-    try self.resetAllTerminalSecondaryCursors(alloc);
     self.screen.deinit(alloc);
     self.screen_last.deinit(alloc);
     self.screen = replacements.screen;
@@ -299,6 +285,7 @@ pub fn enterAltScreen(self: *Vaxis, tty: *std.Io.Writer) !void {
     try tty.writeAll(ctlseqs.smcup);
     try tty.flush();
     self.state.alt_screen = true;
+    self.state.cursor_secondary_hash = 0;
 }
 
 /// exit the alternate screen. Does not flush the writer.
@@ -306,6 +293,7 @@ pub fn exitAltScreen(self: *Vaxis, tty: *std.Io.Writer) !void {
     try tty.writeAll(ctlseqs.rmcup);
     try tty.flush();
     self.state.alt_screen = false;
+    self.state.cursor_secondary_hash = 0;
 }
 
 /// write queries to the terminal to determine capabilities. Individual
@@ -510,8 +498,9 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
     const cursor_pos_changed = self.screen.cursor_vis and
         (self.screen.cursor.row != self.state.cursor.row or
             self.screen.cursor.col != self.state.cursor.col);
-    const cursor_secondary_changed = self.screen.cursor_vis and
-        !std.meta.eql(self.screen.cursor_secondary, self.state.cursor_secondary);
+    const cursor_secondary_hash = secondaryCursorHash(self.screen.cursor_secondary.items);
+    const cursor_secondary_changed = self.caps.multi_cursor and
+        cursor_secondary_hash != self.state.cursor_secondary_hash;
     const needs_render = self.refresh or
         cursor_vis_changed or
         cursor_shape_changed or
@@ -936,18 +925,11 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         self.state.cursor.row = cursor_pos.row;
         self.state.cursor.col = cursor_pos.col;
     }
-    if (self.screen.cursor_vis and self.caps.multi_cursor) {
-        try tty.print(ctlseqs.reset_secondary_cursors, .{});
-        for (self.screen.cursor_secondary) |cur|
-            try tty.print(ctlseqs.show_secondary_cursor, .{ cur.row + 1, cur.col + 1 });
-    }
-    // Track secondary cursors whenever the cursor is visible, even on a terminal
-    // that cannot draw them. Keeping the bookkeeping inside the capability gate
-    // meant the comparison never cleared once the lists differed, so every frame
-    // forced a render and an idle frame never went quiet.
     if (cursor_secondary_changed) {
-        self.state.prev_cursor_secondary = self.state.cursor_secondary;
-        self.state.cursor_secondary = self.screen.cursor_secondary;
+        try tty.writeAll(ctlseqs.reset_secondary_cursors);
+        for (self.screen.cursor_secondary.items) |cur|
+            try tty.print(ctlseqs.show_secondary_cursor, .{ @backingInt(cur.shape), cur.row + 1, cur.col + 1 });
+        self.state.cursor_secondary_hash = cursor_secondary_hash;
     }
     self.screen_last.cursor_vis = self.screen.cursor_vis;
     if (self.screen.mouse_shape != self.screen_last.mouse_shape) {
@@ -1504,32 +1486,25 @@ pub fn setTerminalCursorSecondaryColor(self: *Vaxis, tty: *std.Io.Writer, rgb: [
     if (self.caps.multi_cursor) {
         try tty.print(ctlseqs.secondary_cursors_rgb, .{ rgb[0], rgb[1], rgb[2] });
         try tty.flush();
-        self.state.changed_cursor_color = true;
+        self.state.changed_secondary_cursor_color = true;
     }
 }
 
-pub fn resetAllTerminalSecondaryCursors(self: *Vaxis, alloc: std.mem.Allocator) error{OutOfMemory}!void {
-    if (self.state.prev_cursor_secondary.ptr != self.state.cursor_secondary.ptr) {
-        alloc.free(self.state.prev_cursor_secondary);
-        self.state.prev_cursor_secondary = &.{};
-    }
-    if (self.screen.cursor_secondary.ptr != self.state.cursor_secondary.ptr)
-        alloc.free(self.screen.cursor_secondary);
-    self.screen.cursor_secondary = &.{};
+/// Removes every secondary cursor from the next frame
+pub fn resetAllTerminalSecondaryCursors(self: *Vaxis) void {
+    self.screen.cursor_secondary.clearRetainingCapacity();
 }
 
-pub fn addTerminalSecondaryCursor(self: *Vaxis, alloc: std.mem.Allocator, y: u16, x: u16) error{OutOfMemory}!void {
-    if (self.state.prev_cursor_secondary.ptr != self.state.cursor_secondary.ptr) {
-        alloc.free(self.state.prev_cursor_secondary);
-        self.state.prev_cursor_secondary = &.{};
-    }
-    var cursors: std.ArrayList(Screen.Cursor) = if (self.screen.cursor_secondary.ptr == self.state.cursor_secondary.ptr)
-        .fromOwnedSlice(try alloc.dupe(Cursor, self.screen.cursor_secondary))
-    else
-        .fromOwnedSlice(self.screen.cursor_secondary);
+/// Adds a secondary cursor to the next frame. `alloc` must be the allocator passed to `resize`.
+pub fn addTerminalSecondaryCursor(self: *Vaxis, alloc: std.mem.Allocator, cursor: Screen.SecondaryCursor) error{OutOfMemory}!void {
+    try self.screen.cursor_secondary.append(alloc, cursor);
+}
 
-    (try cursors.addOne(alloc)).* = .{ .row = y, .col = x };
-    self.screen.cursor_secondary = try cursors.toOwnedSlice(alloc);
+fn secondaryCursorHash(cursors: []const Screen.SecondaryCursor) u64 {
+    if (cursors.len == 0) return 0;
+    var hasher: std.hash.Wyhash = .init(0);
+    for (cursors) |cursor| std.hash.autoHash(&hasher, cursor);
+    return hasher.final() | 1;
 }
 
 /// Request the terminal cursor position. Add `cursor_position: vaxis.Screen.Cursor`
@@ -2328,7 +2303,7 @@ test "render: an unsupported secondary cursor still lets an idle frame go quiet"
     const win = vx.window();
     win.clear();
     win.showCursor(0, 0);
-    try vx.addTerminalSecondaryCursor(std.testing.allocator, 1, 1);
+    try vx.addTerminalSecondaryCursor(std.testing.allocator, .{ .row = 1, .col = 1 });
 
     var first_writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer first_writer.deinit();
@@ -2343,60 +2318,99 @@ test "render: an unsupported secondary cursor still lets an idle frame go quiet"
     try std.testing.expectEqual(@as(usize, 0), second_writer.written().len);
 }
 
-test "secondary cursors: reset then deinit releases the snapshot" {
-    // The testing allocator fails this test if any cursor snapshot leaks.
-    const io = std.testing.io;
-    var env_map = try std.testing.environ.createMap(std.testing.allocator);
-    defer env_map.deinit();
-    var vx = try Vaxis.init(io, std.testing.allocator, &env_map, .{});
-    var deinit_writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer deinit_writer.deinit();
-    defer vx.deinit(std.testing.allocator, &deinit_writer.writer);
-
-    var w: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer w.deinit();
-    try vx.enterAltScreen(&w.writer);
-    try vx.resize(std.testing.allocator, &w.writer, .{ .rows = 3, .cols = 3, .x_pixel = 0, .y_pixel = 0 });
-
-    try vx.addTerminalSecondaryCursor(std.testing.allocator, 1, 1);
-    vx.window().showCursor(0, 0);
-    try vx.render(&w.writer);
-
-    // The render moved the allocation into state.cursor_secondary. Resetting
-    // drops the screen reference, so deinit is the only owner left.
-    try vx.resetAllTerminalSecondaryCursors(std.testing.allocator);
-}
-
 test "secondary cursors: resize releases the replaced screen's cursors" {
-    // The testing allocator fails this test if any cursor snapshot leaks.
-    const io = std.testing.io;
+    // The testing allocator fails this test if a cursor list leaks.
     var env_map = try std.testing.environ.createMap(std.testing.allocator);
     defer env_map.deinit();
-    var vx = try Vaxis.init(io, std.testing.allocator, &env_map, .{});
-    var deinit_writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer deinit_writer.deinit();
-    defer vx.deinit(std.testing.allocator, &deinit_writer.writer);
-
+    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env_map, .{});
     var w: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer w.deinit();
-    try vx.enterAltScreen(&w.writer);
+    defer vx.deinit(std.testing.allocator, &w.writer);
+
     const size: Winsize = .{ .rows = 3, .cols = 3, .x_pixel = 0, .y_pixel = 0 };
     try vx.resize(std.testing.allocator, &w.writer, size);
+    try vx.addTerminalSecondaryCursor(std.testing.allocator, .{ .row = 1, .col = 1 });
+    try vx.resize(std.testing.allocator, &w.writer, size);
+    try std.testing.expectEqual(0, vx.screen.cursor_secondary.items.len);
+    try vx.addTerminalSecondaryCursor(std.testing.allocator, .{ .row = 2, .col = 2 });
+}
 
-    // Two rendered frames leave the older list in prev_cursor_secondary. The
-    // first frame after the resize must not overwrite it unreleased.
+fn testRenderSetup(vx: *Vaxis, w: *std.Io.Writer.Allocating) !void {
+    try vx.enterAltScreen(&w.writer);
+    try vx.resize(std.testing.allocator, &w.writer, .{ .rows = 3, .cols = 3, .x_pixel = 0, .y_pixel = 0 });
+    try vx.render(&w.writer);
+    w.clearRetainingCapacity();
+}
+
+test "secondary cursors: drawn and cleared while the main cursor is hidden" {
+    var env_map = try std.testing.environ.createMap(std.testing.allocator);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env_map, .{});
+    var w: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer w.deinit();
+    defer vx.deinit(std.testing.allocator, &w.writer);
+    vx.caps.multi_cursor = true;
+    try testRenderSetup(&vx, &w);
+
+    try vx.addTerminalSecondaryCursor(std.testing.allocator, .{ .row = 1, .col = 2, .shape = .underline });
+    try vx.addTerminalSecondaryCursor(std.testing.allocator, .{ .row = 2, .col = 0 });
+    try vx.render(&w.writer);
+    try std.testing.expect(std.mem.indexOf(u8, w.written(), "\x1b[>0;4 q\x1b[>3;2:2:3 q\x1b[>29;2:3:1 q") != null);
+    w.clearRetainingCapacity();
+
+    vx.resetAllTerminalSecondaryCursors();
+    try vx.render(&w.writer);
+    try std.testing.expect(std.mem.indexOf(u8, w.written(), "\x1b[>0;4 q") != null);
+    w.clearRetainingCapacity();
+
+    try vx.render(&w.writer);
+    try std.testing.expectEqualStrings("", w.written());
+}
+
+test "secondary cursors: the same cursors added again draw nothing" {
+    var env_map = try std.testing.environ.createMap(std.testing.allocator);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env_map, .{});
+    var w: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer w.deinit();
+    defer vx.deinit(std.testing.allocator, &w.writer);
+    vx.caps.multi_cursor = true;
+    try testRenderSetup(&vx, &w);
+
     for (0..2) |_| {
-        try vx.addTerminalSecondaryCursor(std.testing.allocator, 1, 1);
+        vx.resetAllTerminalSecondaryCursors();
+        try vx.addTerminalSecondaryCursor(std.testing.allocator, .{ .row = 1, .col = 1 });
         vx.window().showCursor(0, 0);
         try vx.render(&w.writer);
     }
-    try vx.resize(std.testing.allocator, &w.writer, size);
+    w.clearRetainingCapacity();
+    vx.resetAllTerminalSecondaryCursors();
+    try vx.addTerminalSecondaryCursor(std.testing.allocator, .{ .row = 1, .col = 1 });
+    try vx.render(&w.writer);
+    try std.testing.expectEqualStrings("", w.written());
+}
+
+test "resetState: clears secondary cursors and their color" {
+    var env_map = try std.testing.environ.createMap(std.testing.allocator);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env_map, .{});
+    var w: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer w.deinit();
+    defer vx.deinit(std.testing.allocator, &w.writer);
+    vx.caps.multi_cursor = true;
+    try testRenderSetup(&vx, &w);
+
+    try vx.setTerminalCursorSecondaryColor(&w.writer, .{ 1, 2, 3 });
+    try vx.addTerminalSecondaryCursor(std.testing.allocator, .{ .row = 1, .col = 1 });
     vx.window().showCursor(0, 0);
     try vx.render(&w.writer);
+    w.clearRetainingCapacity();
 
-    // A list that was never rendered is owned by the screen alone.
-    try vx.addTerminalSecondaryCursor(std.testing.allocator, 2, 2);
-    try vx.resize(std.testing.allocator, &w.writer, size);
+    try vx.resetState(&w.writer);
+    const out = w.written();
+    try std.testing.expect(std.mem.indexOf(u8, out, "\x1b[>0;4 q") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "\x1b[>40;0 q") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, ctlseqs.osc12_reset) == null);
 }
 
 test "methods take Vaxis by pointer" {
