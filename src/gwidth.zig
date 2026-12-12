@@ -49,6 +49,11 @@ fn eawToWidth(cp: u21, eaw: uucode.types.EastAsianWidth) i16 {
 
 /// returns the width of the provided string, as measured by the method chosen
 pub fn gwidth(str: []const u8, method: Method) u16 {
+    // Each printable ASCII byte is its own grapheme, one column wide, under every method.
+    for (str) |byte| {
+        if (byte < 0x20 or byte >= 0x7f) break;
+    } else return @intCast(@min(str.len, std.math.maxInt(u16)));
+
     switch (method) {
         .unicode => {
             var total: u16 = 0;
@@ -199,6 +204,15 @@ test "gwidth: base letter with combining mark" {
     // 'a' + combining acute accent (NFD form)
     // Should be width 1 (combining mark is zero-width)
     try testing.expectEqual(1, gwidth("á", .unicode));
+}
+
+test "gwidth: printable ASCII" {
+    for ([_]Method{ .unicode, .wcwidth, .no_zwj }) |method| {
+        try testing.expectEqual(0, gwidth("", method));
+        try testing.expectEqual(11, gwidth("hello world", method));
+        try testing.expectEqual(2, gwidth("a\tb", method));
+        try testing.expectEqual(2, gwidth("a\x7fb", method));
+    }
 }
 
 test "gwidth: long strings saturate without wrapping" {
