@@ -114,6 +114,7 @@ pub fn writeCell(
         log.warn("couldn't write uri_id: {t}", .{err});
     };
     self.buf[i].style = cell.style;
+    self.buf[i].scale = cell.scale;
     self.buf[i].default = cell.default;
 }
 
@@ -149,6 +150,7 @@ pub fn readCell(self: *InternalScreen, col: u16, row: u16) ?Cell {
             .params = cell.uri_id.items,
         },
         .default = cell.default,
+        .scale = cell.scale,
     };
 }
 

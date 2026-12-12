@@ -604,8 +604,28 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         // If cell is the same as our last frame, we don't need to do
         // anything
         const last = &self.screen_last.buf[i];
+        // A scaled cell that does not fit would wrap or scroll the screen, so it is drawn unscaled.
+        const scaled = self.caps.scaled_text and
+            !cell.scale.eql(.{}) and
+            col + @as(usize, cell.scale.scale) * w <= self.screen.width and
+            row + @as(usize, cell.scale.scale) <= self.screen.height;
+        if (scaled and !last.skip) {
+            // The terminal draws a scaled cell over the cells to its right and below. Hide those
+            // cells in every frame. Draw them again once nothing covers them.
+            const rows = cell.scale.scale;
+            const cols = @as(usize, cell.scale.scale) * w;
+            for (0..rows) |dy| {
+                for (0..cols) |dx| {
+                    if (dy == 0 and dx == 0) continue;
+                    const covered = &self.screen_last.buf[i + dy * self.screen_last.width + dx];
+                    covered.skip = true;
+                    covered.skipped = true;
+                }
+            }
+        }
         if ((!self.refresh and
             last.eql(cell) and
+            (!self.caps.scaled_text or last.scale.eql(cell.scale)) and
             !last.skipped and
             cell.image == null) or
             last.skip)
@@ -628,24 +648,6 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         }
         // Set this cell in the last frame
         self.screen_last.writeCell(col, row, cell.*);
-
-        // If we support scaled text, we set the flags now
-        if (self.caps.scaled_text and cell.scale.scale > 1) {
-            // The cell is scaled. Set appropriate skips. We only need to do this if the scale factor is
-            // > 1
-            assert(cell.char.width > 0);
-            const cols = cell.scale.scale * cell.char.width;
-            const rows = cell.scale.scale;
-            for (0..rows) |skipped_row| {
-                for (0..cols) |skipped_col| {
-                    if (skipped_row == 0 and skipped_col == 0) {
-                        continue;
-                    }
-                    const skipped_i = (@as(usize, @intCast(skipped_row + row)) * self.screen_last.width) + (skipped_col + col);
-                    self.screen_last.buf[skipped_i].skip = true;
-                }
-            }
-        }
 
         // reposition the cursor, if needed
         if (reposition) {
@@ -861,7 +863,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         }
 
         // scale
-        if (self.caps.scaled_text and !cell.scale.eql(.{})) {
+        if (scaled) {
             const scale = cell.scale;
             // We have a scaled cell.
             switch (cell.scale.denominator) {
@@ -2397,6 +2399,77 @@ test "secondary cursors: resize releases the replaced screen's cursors" {
     // A list that was never rendered is owned by the screen alone.
     try vx.addTerminalSecondaryCursor(std.testing.allocator, 2, 2);
     try vx.resize(std.testing.allocator, &w.writer, size);
+}
+
+fn testScaledTextSetup(vx: *Vaxis, w: *std.Io.Writer.Allocating) !void {
+    vx.caps.scaled_text = true;
+    try vx.enterAltScreen(&w.writer);
+    try vx.resize(std.testing.allocator, &w.writer, .{ .rows = 3, .cols = 3, .x_pixel = 0, .y_pixel = 0 });
+    try vx.render(&w.writer);
+    w.clearRetainingCapacity();
+}
+
+test "render: a cell that changes only its scale redraws" {
+    var env_map = try std.testing.environ.createMap(std.testing.allocator);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env_map, .{});
+    var w: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer w.deinit();
+    defer vx.deinit(std.testing.allocator, &w.writer);
+    try testScaledTextSetup(&vx, &w);
+
+    const win = vx.window();
+    win.writeCell(0, 0, .{ .char = .{ .grapheme = "A", .width = 1 } });
+    try vx.render(&w.writer);
+    w.clearRetainingCapacity();
+
+    win.writeCell(0, 0, .{ .char = .{ .grapheme = "A", .width = 1 }, .scale = .{ .scale = 2 } });
+    try vx.render(&w.writer);
+    try std.testing.expect(std.mem.indexOf(u8, w.written(), "\x1b]66;s=2:w=1;A\x1b\\") != null);
+}
+
+test "render: cells under a scaled cell stay hidden" {
+    var env_map = try std.testing.environ.createMap(std.testing.allocator);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env_map, .{});
+    var w: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer w.deinit();
+    defer vx.deinit(std.testing.allocator, &w.writer);
+    try testScaledTextSetup(&vx, &w);
+
+    const win = vx.window();
+    win.writeCell(0, 0, .{ .char = .{ .grapheme = "A", .width = 1 }, .scale = .{ .scale = 2 } });
+    try vx.render(&w.writer);
+    w.clearRetainingCapacity();
+
+    win.writeCell(1, 1, .{ .char = .{ .grapheme = "x", .width = 1 } });
+    try vx.render(&w.writer);
+    try std.testing.expectEqualStrings("", w.written());
+
+    // A normal cell erases the scaled cell, so the cells it covered are drawn again.
+    win.writeCell(0, 0, .{ .char = .{ .grapheme = "A", .width = 1 } });
+    try vx.render(&w.writer);
+    try std.testing.expect(std.mem.indexOf(u8, w.written(), "x") != null);
+}
+
+test "render: a scaled cell past the screen edge" {
+    var env_map = try std.testing.environ.createMap(std.testing.allocator);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env_map, .{});
+    var w: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer w.deinit();
+    defer vx.deinit(std.testing.allocator, &w.writer);
+    try testScaledTextSetup(&vx, &w);
+
+    const win = vx.window();
+    win.writeCell(2, 0, .{ .char = .{ .grapheme = "A", .width = 1 }, .scale = .{ .scale = 2 } });
+    win.writeCell(0, 1, .{ .char = .{ .grapheme = "x", .width = 1 } });
+    win.writeCell(2, 2, .{ .char = .{ .grapheme = "B", .width = 1 }, .scale = .{ .scale = 2 } });
+    try vx.render(&w.writer);
+    try std.testing.expect(std.mem.indexOf(u8, w.written(), "\x1b]66;") == null);
+    try std.testing.expect(std.mem.indexOf(u8, w.written(), "A") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w.written(), "B") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w.written(), "x") != null);
 }
 
 test "methods take Vaxis by pointer" {
