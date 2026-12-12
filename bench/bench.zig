@@ -11,13 +11,21 @@ fn parseIterations(allocator: std.mem.Allocator, args: std.process.Args) !usize 
     return 200;
 }
 
-fn printResults(writer: *std.Io.Writer, label: []const u8, iterations: usize, elapsed: std.Io.Duration, total_bytes: u64) !void {
+fn printResults(
+    writer: *std.Io.Writer,
+    label: []const u8,
+    iterations: usize,
+    elapsed: std.Io.Duration,
+    comptime fmt: []const u8,
+    args: anytype,
+) !void {
     const ns_per_frame = @divTrunc(elapsed.toNanoseconds(), iterations);
-    const bytes_per_frame = total_bytes / iterations;
-    try writer.print(
-        "{s}: frames={d} total_time={f} ns/frame={d} bytes={d} bytes/frame={d}\n",
-        .{ label, iterations, elapsed, ns_per_frame, total_bytes, bytes_per_frame },
-    );
+    try writer.print("{s}: frames={d} total_time={f} ns/frame={d} ", .{ label, iterations, elapsed, ns_per_frame });
+    try writer.print(fmt ++ "\n", args);
+}
+
+fn printRenderResults(writer: *std.Io.Writer, label: []const u8, iterations: usize, elapsed: std.Io.Duration, total_bytes: u64) !void {
+    try printResults(writer, label, iterations, elapsed, "bytes={d} bytes/frame={d}", .{ total_bytes, total_bytes / iterations });
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -49,7 +57,7 @@ pub fn main(init: std.process.Init) !void {
         }
         const idle_ns = timer.untilNow(io, .real);
         const idle_bytes = idle_writer.fullCount();
-        try printResults(stdout, "idle", iterations, idle_ns, idle_bytes);
+        try printRenderResults(stdout, "idle", iterations, idle_ns, idle_bytes);
     }
 
     {
@@ -63,7 +71,7 @@ pub fn main(init: std.process.Init) !void {
         }
         const dirty_ns = timer.untilNow(io, .real);
         const dirty_bytes = dirty_writer.fullCount();
-        try printResults(stdout, "dirty", iterations, dirty_ns, dirty_bytes);
+        try printRenderResults(stdout, "dirty", iterations, dirty_ns, dirty_bytes);
     }
 
     {
@@ -95,7 +103,40 @@ pub fn main(init: std.process.Init) !void {
             try vx.render(&styled_writer.writer);
         }
         const styled_ns = timer.untilNow(io, .real);
-        try printResults(stdout, "styled idle", iterations, styled_ns, styled_writer.fullCount());
+        try printRenderResults(stdout, "styled idle", iterations, styled_ns, styled_writer.fullCount());
+    }
+
+    {
+        // Wrap and draw a long text, as a scrolling transcript does for each visible item.
+        vaxis.vxfw.DrawContext.init(.unicode);
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(allocator);
+        for (0..200) |line| {
+            try text.print(allocator, "{d}: The quick brown fox jumps over the lazy dog, then naïve café owners say “héllo” to the fox. ", .{line});
+            if (line % 3 == 0) try text.appendSlice(allocator, "\n");
+        }
+        const spans = [_]vaxis.Segment{
+            .{ .text = text.items },
+            .{ .text = "and some bold text at the end", .style = .{ .bold = true } },
+        };
+        const rich: vaxis.vxfw.RichText = .{ .text = &spans };
+        var arena: std.heap.ArenaAllocator = .init(allocator);
+        defer arena.deinit();
+        var rows: usize = 0;
+        var timer: std.Io.Timestamp = .now(io, .real);
+        var i: usize = 0;
+        while (i < iterations) : (i += 1) {
+            _ = arena.reset(.retain_capacity);
+            const surface = try rich.draw(.{
+                .arena = arena.allocator(),
+                .min = .{},
+                .max = .{ .width = 80, .height = null },
+                .cell_size = .{ .width = 10, .height = 20 },
+            });
+            rows += surface.size.height;
+        }
+        const rich_ns = timer.untilNow(io, .real);
+        try printResults(stdout, "rich text", iterations, rich_ns, "text_bytes={d} rows/frame={d}", .{ text.items.len, rows / iterations });
     }
 
     try stdout.flush();
