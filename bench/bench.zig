@@ -137,6 +137,35 @@ pub fn main(init: std.process.Init) !void {
         }
         const rich_ns = timer.untilNow(io, .real);
         try printResults(stdout, "rich text", iterations, rich_ns, "text_bytes={d} rows/frame={d}", .{ text.items.len, rows / iterations });
+
+        // Wrap and draw the same text with vxfw.Text.
+        const plain: vaxis.vxfw.Text = .{ .text = text.items };
+        rows = 0;
+        timer = .now(io, .real);
+        i = 0;
+        while (i < iterations) : (i += 1) {
+            _ = arena.reset(.retain_capacity);
+            const surface = try plain.draw(.{
+                .arena = arena.allocator(),
+                .min = .{},
+                .max = .{ .width = 80, .height = null },
+                .cell_size = .{ .width = 10, .height = 20 },
+            });
+            rows += surface.size.height;
+        }
+        const text_ns = timer.untilNow(io, .real);
+        try printResults(stdout, "text", iterations, text_ns, "text_bytes={d} rows/frame={d}", .{ text.items.len, rows / iterations });
+
+        // Print a screen of the text with Window.print, wrapping at words.
+        const win = vx.window();
+        timer = .now(io, .real);
+        i = 0;
+        while (i < iterations) : (i += 1) {
+            win.clear();
+            _ = win.print(&spans, .{ .wrap = .word });
+        }
+        const print_ns = timer.untilNow(io, .real);
+        try printResults(stdout, "print", iterations, print_ns, "text_bytes={d} rows/frame={d}", .{ text.items.len, win.height });
     }
 
     try stdout.flush();
