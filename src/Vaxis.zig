@@ -1530,13 +1530,23 @@ pub fn queryCursorPosition(self: *Vaxis, tty: *std.Io.Writer) !void {
 /// reporting colors. It is always safe to try, but you may not receive a
 /// response.
 pub fn queryColor(_: *const Vaxis, tty: *std.Io.Writer, kind: Cell.Color.Kind) !void {
+    try writeColorQuery(tty, kind);
+    try tty.flush();
+}
+
+/// Requests a color report for each of `kinds`, with one flush. See queryColor.
+pub fn queryColors(_: *const Vaxis, tty: *std.Io.Writer, kinds: []const Cell.Color.Kind) !void {
+    for (kinds) |kind| try writeColorQuery(tty, kind);
+    try tty.flush();
+}
+
+fn writeColorQuery(tty: *std.Io.Writer, kind: Cell.Color.Kind) !void {
     switch (kind) {
         .fg => try tty.writeAll(ctlseqs.osc10_query),
         .bg => try tty.writeAll(ctlseqs.osc11_query),
         .cursor => try tty.writeAll(ctlseqs.osc12_query),
         .index => |idx| try tty.print(ctlseqs.osc4_query, .{idx}),
     }
-    try tty.flush();
 }
 
 /// Subscribe to color theme updates. A `color_scheme: Color.Scheme` tag must
@@ -2377,4 +2387,37 @@ test "methods take Vaxis by pointer" {
             return err;
         };
     }
+}
+
+test "queryColors: writes every query and flushes once" {
+    var env = try std.testing.environ.createMap(std.testing.allocator);
+    defer env.deinit();
+    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env, .{});
+    var sink: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer sink.deinit();
+    defer vx.deinit(std.testing.allocator, &sink.writer);
+
+    const Counting = struct {
+        drains: usize = 0,
+        out: *std.Io.Writer,
+        writer: std.Io.Writer,
+
+        fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+            const self: *@This() = @fieldParentPtr("writer", w);
+            self.drains += 1;
+            try self.out.writeAll(w.buffered());
+            w.end = 0;
+            return self.out.writeSplat(data, splat);
+        }
+    };
+    var buf: [1024]u8 = undefined;
+    var counting: Counting = .{ .out = &sink.writer, .writer = .{ .vtable = &.{ .drain = Counting.drain }, .buffer = &buf } };
+
+    const kinds = [_]Cell.Color.Kind{ .fg, .bg, .cursor, .{ .index = 1 }, .{ .index = 15 } };
+    try vx.queryColors(&counting.writer, &kinds);
+    try std.testing.expectEqual(1, counting.drains);
+    try std.testing.expectEqualStrings(
+        "\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]12;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;15;?\x1b\\",
+        sink.written(),
+    );
 }
