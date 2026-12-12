@@ -25,6 +25,7 @@ pub fn Loop(comptime T: type) type {
         // Queued key text must outlive the input task, including on failure.
         cache: GraphemeCache = .{},
         resize_handler_installed: bool = false,
+        paused: std.atomic.Value(bool) = .init(false),
 
         /// Initialize the event loop. This is an intrusive init so that we have
         /// a stable pointer to register signal callbacks with posix TTYs
@@ -72,15 +73,29 @@ pub fn Loop(comptime T: type) type {
         pub fn start(self: *Self) !void {
             if (self.thread) |_| return;
             if (builtin.os.tag == .windows and !builtin.is_test) try self.tty.resetInput();
+            self.paused.store(false, .release);
             self.queue.reopen();
             errdefer self.queue.close(error.Closed);
             self.thread = try self.io.concurrent(Self.ttyRun, .{self});
         }
 
+        /// Stops reading from the tty and leaves the queue open, so other threads
+        /// can still post events. Call `start` to read again.
+        pub fn pause(self: *Self) void {
+            if (self.thread == null) return;
+            self.paused.store(true, .release);
+            if (builtin.os.tag == .windows and !builtin.is_test) self.tty.interruptInput();
+            if (self.thread) |*thread| {
+                thread.cancel(self.io);
+                self.thread = null;
+            }
+        }
+
         /// stops reading from the tty.
         pub fn stop(self: *Self) void {
             // If we don't have a thread, we have nothing to stop
-            if (self.thread == null) return;
+            if (self.thread == null and !self.paused.load(.acquire)) return;
+            self.paused.store(false, .release);
             self.queue.close(error.Closed);
             if (builtin.os.tag == .windows and !builtin.is_test) self.tty.interruptInput();
 
@@ -137,6 +152,7 @@ pub fn Loop(comptime T: type) type {
         }
 
         fn inputFailed(self: *Self, err: anyerror) void {
+            if (err == error.Canceled and self.paused.load(.acquire)) return;
             if (err != error.Canceled and err != error.Closed and err != error.EndOfStream)
                 log.warn("input stopped: {s}", .{@errorName(err)});
             self.queue.close(if (err == error.Canceled) error.Closed else err);
@@ -523,6 +539,21 @@ test Loop {
     // Optionally enter the alternate screen
     try vx.enterAltScreen(tty.writer());
     try vx.queryTerminal(tty.writer(), .fromSeconds(1));
+
+    // Pausing stops the reader and keeps the queue open for other producers, even when the
+    // canceled reader reports its cancellation.
+    loop.pause();
+    try std.testing.expect(loop.thread == null);
+    loop.inputFailed(error.Canceled);
+    try loop.postEvent(.{ .foo = 1 });
+    try std.testing.expectEqual(Event{ .foo = 1 }, try loop.nextEvent());
+
+    // Start reads again, and stop after a pause closes the queue.
+    try loop.start();
+    try std.testing.expect(loop.thread != null);
+    loop.pause();
+    loop.stop();
+    try std.testing.expectError(error.Closed, loop.postEvent(.{ .foo = 2 }));
 }
 
 test "cursor queries deliver reports without interfering with capability probes" {
