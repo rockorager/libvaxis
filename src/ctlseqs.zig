@@ -130,6 +130,9 @@ pub const reverse_reset = "\x1b[27m";
 pub const invisible_reset = "\x1b[28m";
 pub const strikethrough_reset = "\x1b[29m";
 
+pub const title_push = "\x1b[22;2t";
+pub const title_pop = "\x1b[23;2t";
+
 // OSC sequences
 pub const osc2_set_title = "\x1b]2;{s}\x1b\\";
 pub const osc7 = "\x1b]7;{f}\x1b\\";
