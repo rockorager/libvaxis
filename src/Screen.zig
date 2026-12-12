@@ -2,13 +2,27 @@ const std = @import("std");
 const assert = std.debug.assert;
 
 const Cell = @import("Cell.zig");
-const Shape = @import("Mouse.zig").Shape;
+const MouseShape = @import("Mouse.zig").Shape;
 const Image = @import("Image.zig");
 const Winsize = @import("main.zig").Winsize;
 const Method = @import("gwidth.zig").Method;
 
 const Screen = @This();
 pub const Cursor = struct { row: u16 = 0, col: u16 = 0 };
+
+pub const SecondaryCursor = struct {
+    row: u16,
+    col: u16,
+    shape: Shape = .follow,
+
+    pub const Shape = enum(u8) {
+        block = 1,
+        beam = 2,
+        underline = 3,
+        /// The main cursor's shape
+        follow = 29,
+    };
+};
 
 width: u16 = 0,
 height: u16 = 0,
@@ -20,11 +34,11 @@ buf: []Cell = &.{},
 
 cursor: Cursor = .{},
 cursor_vis: bool = false,
-cursor_secondary: []Cursor = &.{},
+cursor_secondary: std.ArrayList(SecondaryCursor) = .empty,
 
 width_method: Method = .wcwidth,
 
-mouse_shape: Shape = .default,
+mouse_shape: MouseShape = .default,
 cursor_shape: Cell.CursorShape = .default,
 
 pub fn init(alloc: std.mem.Allocator, winsize: Winsize) std.mem.Allocator.Error!Screen {
@@ -44,6 +58,7 @@ pub fn init(alloc: std.mem.Allocator, winsize: Winsize) std.mem.Allocator.Error!
 
 pub fn deinit(self: *Screen, alloc: std.mem.Allocator) void {
     alloc.free(self.buf);
+    self.cursor_secondary.deinit(alloc);
 }
 
 /// writes a cell to a location. 0 indexed

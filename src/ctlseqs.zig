@@ -72,7 +72,8 @@ pub const cub = "\x1b[{d}D";
 // Multi Cursor
 pub const secondary_cursors_rgb = "\x1b[>40;2:{d}:{d}:{d} q";
 pub const reset_secondary_cursors = "\x1b[>0;4 q";
-pub const show_secondary_cursor = "\x1b[>29;2:{d}:{d} q";
+pub const show_secondary_cursor = "\x1b[>{d};2:{d}:{d} q";
+pub const secondary_cursors_color_reset = "\x1b[>40;0 q";
 
 // Erase
 pub const erase_below_cursor = "\x1b[J";
