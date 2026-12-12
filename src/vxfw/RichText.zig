@@ -38,7 +38,30 @@ pub fn draw(self: *const RichText, ctx: vxfw.DrawContext) Allocator.Error!vxfw.S
         };
     }
     var iter = try SoftwrapIterator.init(self.text, ctx);
-    const container_size = self.findContainerSize(&iter);
+
+    // Wrap once, keeping the lines that fit, then size the surface and draw them.
+    var lines: std.ArrayList(SoftwrapIterator.Line) = .empty;
+    var max_line_width: u16 = ctx.min.width;
+    while (!ctx.max.outsideHeight(@intCast(lines.items.len))) {
+        const line: SoftwrapIterator.Line = if (self.softwrap)
+            iter.next() orelse break
+        else line: {
+            const cells = iter.nextHardBreak() orelse break;
+            var w: u16 = 0;
+            for (cells) |cell| w +|= cell.char.width;
+            break :line .{ .width = w, .cells = cells };
+        };
+        try lines.append(ctx.arena, line);
+        max_line_width = @max(max_line_width, line.width);
+    }
+
+    const container_size: vxfw.Size = .{
+        .width = switch (self.width_basis) {
+            .longest_line => if (ctx.max.width) |max| @min(max, max_line_width) else max_line_width,
+            .parent => ctx.max.width.?,
+        },
+        .height = @max(@as(u16, @intCast(lines.items.len)), ctx.min.height),
+    };
 
     // Create a surface of target width and max height. We'll trim the result after drawing
     const surface = try vxfw.Surface.init(
@@ -49,93 +72,30 @@ pub fn draw(self: *const RichText, ctx: vxfw.DrawContext) Allocator.Error!vxfw.S
     const base: vaxis.Cell = .{ .style = self.base_style };
     @memset(surface.buffer, base);
 
-    var row: u16 = 0;
-    if (self.softwrap) {
-        while (iter.next()) |line| {
-            if (ctx.max.outsideHeight(row)) break;
-            defer row += 1;
-            var col: u16 = switch (self.text_align) {
-                .left => 0,
-                .center => (container_size.width - line.width) / 2,
-                .right => container_size.width - line.width,
-            };
-            for (line.cells) |cell| {
-                surface.writeCell(col, row, cell);
-                col += cell.char.width;
+    for (lines.items, 0..) |line, i| {
+        const row: u16 = @intCast(i);
+        var col: u16 = switch (self.text_align) {
+            .left => 0,
+            .center => (container_size.width -| line.width) / 2,
+            .right => container_size.width -| line.width,
+        };
+        for (line.cells) |cell| {
+            if (!self.softwrap and
+                col + cell.char.width >= container_size.width and
+                line.width > container_size.width and
+                self.overflow == .ellipsis)
+            {
+                surface.writeCell(col, row, .{
+                    .char = .{ .grapheme = "…", .width = 1 },
+                    .style = cell.style,
+                });
+                break;
             }
-        }
-    } else {
-        while (iter.nextHardBreak()) |line| {
-            if (ctx.max.outsideHeight(row)) break;
-            const line_width = blk: {
-                var w: u16 = 0;
-                for (line) |cell| {
-                    w +|= cell.char.width;
-                }
-                break :blk w;
-            };
-            defer row += 1;
-            var col: u16 = switch (self.text_align) {
-                .left => 0,
-                .center => (container_size.width -| line_width) / 2,
-                .right => container_size.width -| line_width,
-            };
-            for (line) |cell| {
-                if (col + cell.char.width >= container_size.width and
-                    line_width > container_size.width and
-                    self.overflow == .ellipsis)
-                {
-                    surface.writeCell(col, row, .{
-                        .char = .{ .grapheme = "…", .width = 1 },
-                        .style = cell.style,
-                    });
-                    col = container_size.width;
-                    continue;
-                } else {
-                    surface.writeCell(col, row, cell);
-                    col += @intCast(cell.char.width);
-                }
-            }
+            surface.writeCell(col, row, cell);
+            col += cell.char.width;
         }
     }
-    return surface.trimHeight(@max(row, ctx.min.height));
-}
-
-/// Finds the widest line within the viewable portion of ctx
-fn findContainerSize(self: RichText, iter: *SoftwrapIterator) vxfw.Size {
-    defer iter.reset();
-    var row: u16 = 0;
-    var max_width: u16 = iter.ctx.min.width;
-    if (self.softwrap) {
-        while (iter.next()) |line| {
-            if (iter.ctx.max.outsideHeight(row)) break;
-            defer row += 1;
-            max_width = @max(max_width, line.width);
-        }
-    } else {
-        while (iter.nextHardBreak()) |line| {
-            if (iter.ctx.max.outsideHeight(row)) break;
-            defer row += 1;
-            var w: u16 = 0;
-            for (line) |cell| {
-                w +|= cell.char.width;
-            }
-            max_width = @max(max_width, w);
-        }
-    }
-    const result_width = switch (self.width_basis) {
-        .longest_line => blk: {
-            if (iter.ctx.max.width) |max|
-                break :blk @min(max, max_width)
-            else
-                break :blk max_width;
-        },
-        .parent => blk: {
-            std.debug.assert(iter.ctx.max.width != null);
-            break :blk iter.ctx.max.width.?;
-        },
-    };
-    return .{ .width = result_width, .height = @max(row, iter.ctx.min.height) };
+    return surface.trimHeight(container_size.height);
 }
 
 pub const SoftwrapIterator = struct {
@@ -194,12 +154,6 @@ pub const SoftwrapIterator = struct {
             .text = list.items,
             .line = &.{},
         };
-    }
-
-    fn reset(self: *SoftwrapIterator) void {
-        self.index = 0;
-        self.hard_index = 0;
-        self.line = &.{};
     }
 
     fn deinit(self: *SoftwrapIterator) void {
@@ -422,4 +376,33 @@ test "long word wrapping" {
 
 test "refAllDecls" {
     std.testing.refAllDecls(@This());
+}
+
+test "graphemes after ASCII text keep their combining marks" {
+    var rich_text: RichText = .{
+        .text = &.{
+            .{ .text = "ae\u{301}b\tc\nd👍🏽e" },
+        },
+        .softwrap = false,
+    };
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    vxfw.DrawContext.init(.unicode);
+
+    const surface = try rich_text.widget().draw(.{
+        .arena = arena.allocator(),
+        .min = .{},
+        .max = .{ .width = 20, .height = 4 },
+        .cell_size = .{ .width = 10, .height = 20 },
+    });
+    try std.testing.expectEqual(@as(vxfw.Size, .{ .width = 12, .height = 2 }), surface.size);
+    const first = [_][]const u8{ "a", "e\u{301}", "b", " ", " ", " ", " ", " ", " ", " ", " ", "c" };
+    for (first, 0..) |grapheme, col| {
+        try std.testing.expectEqualStrings(grapheme, surface.readCell(@intCast(col), 0).char.grapheme);
+    }
+    try std.testing.expectEqualStrings("d", surface.readCell(0, 1).char.grapheme);
+    try std.testing.expectEqualStrings("👍🏽", surface.readCell(1, 1).char.grapheme);
+    try std.testing.expectEqual(2, surface.readCell(1, 1).char.width);
+    try std.testing.expectEqualStrings("e", surface.readCell(3, 1).char.grapheme);
 }
