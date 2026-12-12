@@ -388,6 +388,26 @@ pub const Surface = struct {
         };
     }
 
+    /// Draw directly into this surface's cells. A container without cells
+    /// yields an empty window. Cursor changes stay on the scratch screen.
+    /// Keep the buffer and scratch screen alive while using the window or
+    /// its children. Do not deinit the scratch screen or free its buffer.
+    pub fn window(self: Surface, screen: *vaxis.Screen, method: vaxis.gwidth.Method) vaxis.Window {
+        const count = @as(usize, self.size.width) * self.size.height;
+        assert(self.buffer.len == 0 or self.buffer.len == count);
+        const size: Size = if (self.buffer.len == count) self.size else .{};
+        screen.* = .{ .width = size.width, .height = size.height, .width_method = method, .buf = self.buffer };
+        return .{
+            .x_off = 0,
+            .y_off = 0,
+            .parent_x_off = 0,
+            .parent_y_off = 0,
+            .width = size.width,
+            .height = size.height,
+            .screen = screen,
+        };
+    }
+
     pub fn writeCell(self: Surface, col: u16, row: u16, cell: vaxis.Cell) void {
         if (self.size.width <= col) return;
         if (self.size.height <= row) return;
@@ -525,6 +545,36 @@ test "SubSurface: containsPoint" {
 
 test "refAllDecls" {
     std.testing.refAllDecls(@This());
+}
+
+test "Surface.window borrows cells and clips child writes" {
+    var cells: [6]vaxis.Cell = @splat(.{});
+    var surface: Surface = .{
+        .size = .{ .width = 3, .height = 2 },
+        .widget = undefined,
+        .buffer = &cells,
+        .children = &.{},
+    };
+    surface.writeCell(0, 0, .{ .char = .{ .grapheme = "a" } });
+    var screen: vaxis.Screen = undefined;
+    const win = surface.window(&screen, .unicode);
+    try testing.expectEqualStrings("a", win.readCell(0, 0).?.char.grapheme);
+    try testing.expectEqual(vaxis.gwidth.Method.unicode, win.screen.width_method);
+    const child = win.child(.{ .x_off = 1, .y_off = 1, .width = 1 });
+    child.writeCell(0, 0, .{ .char = .{ .grapheme = "b" } });
+    child.writeCell(1, 0, .{ .char = .{ .grapheme = "c" } });
+    try testing.expectEqualStrings("b", surface.readCell(1, 1).char.grapheme);
+    try testing.expectEqualDeep(vaxis.Cell{}, surface.readCell(2, 1));
+
+    surface.buffer = &.{};
+    const empty = surface.window(&screen, .wcwidth);
+    empty.writeCell(0, 0, .{});
+    try testing.expect(empty.readCell(0, 0) == null);
+
+    surface.size.height = 0;
+    const flat = surface.window(&screen, .unicode);
+    try testing.expectEqual(surface.size.width, flat.width);
+    try testing.expectEqual(0, flat.height);
 }
 
 test "Surface: satisfiesConstraints" {
