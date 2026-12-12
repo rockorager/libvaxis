@@ -207,11 +207,13 @@ pub const DrawContext = struct {
         DrawContext.width_method = method;
     }
 
-    pub fn stringWidth(_: DrawContext, str: []const u8) usize {
-        return vaxis.gwidth.gwidth(
-            str,
-            DrawContext.width_method,
-        );
+    /// The terminal width method used by stringWidth.
+    pub fn widthMethod(_: DrawContext) vaxis.gwidth.Method {
+        return DrawContext.width_method;
+    }
+
+    pub fn stringWidth(self: DrawContext, str: []const u8) usize {
+        return vaxis.gwidth.gwidth(str, self.widthMethod());
     }
 
     pub fn graphemeIterator(_: DrawContext, str: []const u8) vaxis.unicode.GraphemeIterator {
@@ -635,4 +637,16 @@ test "Surface: buffer over 65535 cells" {
     surf.writeCell(1, 39999, cell);
     try testing.expectEqualStrings("x", surf.readCell(1, 39999).char.grapheme);
     try testing.expectEqual(79998, surf.trimHeight(39999).buffer.len);
+}
+
+test "DrawContext keeps the terminal width method under child constraints" {
+    const ctx: DrawContext = .{ .arena = testing.allocator, .min = .{}, .max = .{}, .cell_size = .{} };
+    const previous = ctx.widthMethod();
+    defer DrawContext.init(previous);
+    for (std.enums.values(vaxis.gwidth.Method)) |method| {
+        DrawContext.init(method);
+        const child = ctx.withConstraints(.{}, .{ .width = 10 });
+        try testing.expectEqual(method, child.widthMethod());
+        try testing.expectEqual(@as(usize, vaxis.gwidth.gwidth("👩‍🚀", method)), child.stringWidth("👩‍🚀"));
+    }
 }
