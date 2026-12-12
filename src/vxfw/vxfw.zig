@@ -19,6 +19,7 @@ pub const FlexRow = @import("FlexRow.zig");
 pub const ListView = @import("ListView.zig");
 pub const Padding = @import("Padding.zig");
 pub const RichText = @import("RichText.zig");
+pub const ScaledText = @import("ScaledText.zig");
 pub const ScrollView = @import("ScrollView.zig");
 pub const ScrollBars = @import("ScrollBars.zig");
 pub const SizedBox = @import("SizedBox.zig");
@@ -200,6 +201,9 @@ pub const DrawContext = struct {
     // Size of a single cell, in pixels
     cell_size: Size,
 
+    /// Whether the terminal draws scaled text
+    scaled_text: bool = false,
+
     // Unicode stuff
     var width_method: vaxis.gwidth.Method = .unicode;
 
@@ -224,6 +228,7 @@ pub const DrawContext = struct {
             .min = min,
             .max = max,
             .cell_size = self.cell_size,
+            .scaled_text = self.scaled_text,
         };
     }
 };

@@ -242,6 +242,7 @@ fn doLayout(
             .width = if (vx.screen.width == 0) 0 else vx.screen.width_pix / vx.screen.width,
             .height = if (vx.screen.height == 0) 0 else vx.screen.height_pix / vx.screen.height,
         },
+        .scaled_text = vx.caps.scaled_text,
     };
     return widget.draw(draw_context);
 }
