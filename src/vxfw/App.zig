@@ -18,10 +18,45 @@ vx: vaxis.Vaxis,
 timers: std.ArrayList(vxfw.Tick),
 wants_focus: ?vxfw.Widget,
 
+/// A coalesced notification for one App.run consumer. Keep its address stable
+/// until run has returned and every notifying task has joined.
+pub const Wake = struct {
+    pending: std.atomic.Value(bool) = .init(false),
+    activity: std.Io.Event = .unset,
+
+    /// Publish work before notifying. Synchronize shared data separately.
+    /// Use the application's Io. Safe before, during and after run.
+    pub fn notify(self: *Wake, io: std.Io) void {
+        if (!self.pending.swap(true, .acq_rel)) self.activity.set(io);
+    }
+
+    fn wait(self: *Wake, loop: *EventLoop, timeout: std.Io.Timeout) !bool {
+        // Reset first so a concurrent notification is either visible in the
+        // pending bit or queue below, or leaves the event set for the wait.
+        self.activity.reset();
+        if (self.pending.swap(false, .acq_rel)) return true;
+        if (try loop.queue.readable()) return false;
+        self.activity.waitTimeout(loop.io, timeout) catch |err| switch (err) {
+            error.Timeout => {},
+            error.Canceled => return err,
+        };
+        return self.pending.swap(false, .acq_rel);
+    }
+};
+
 /// Runtime options
 pub const Options = struct {
-    /// Frames per second
+    /// Frames per second. With wake enabled this limits redraws only.
     framerate: u8 = 60,
+    /// Dispatch on input, timer deadlines and external notifications. The
+    /// callback runs on the app thread after input and before layout. Notifications
+    /// coalesce, so drain any pending work and set ctx.redraw if needed.
+    /// With no input, timers or redraws, the app sleeps until notified.
+    wake: ?struct {
+        signal: *Wake,
+        userdata: *anyopaque,
+        callback: *const fn (*anyopaque, *vxfw.EventContext) anyerror!void,
+    } = null,
 };
 
 /// Create an application. We require stable pointers to do the set up, so this will create an App
@@ -55,6 +90,7 @@ pub fn run(self: *App, widget: vxfw.Widget, opts: Options) anyerror!void {
     const vx = &self.vx;
 
     var loop: EventLoop = .init(self.io, tty, vx);
+    if (opts.wake) |wake| loop.queue.activity = &wake.signal.activity;
     try loop.start();
     defer loop.stop();
 
@@ -113,19 +149,32 @@ pub fn run(self: *App, widget: vxfw.Widget, opts: Options) anyerror!void {
     defer ctx.cmds.deinit(self.allocator);
 
     while (true) {
-        const now = std.Io.Timestamp.now(self.io, .awake);
-        const duration = now.durationTo(next_frame);
-        if (duration.nanoseconds <= 0) {
-            // Deadline exceeded. Schedule the next frame
-            next_frame = now.addDuration(tick);
-        } else {
-            // Sleep until the deadline
-            try self.io.sleep(duration, .awake);
-            next_frame = next_frame.addDuration(tick);
-        }
+        const notified = if (opts.wake) |wake|
+            try wake.signal.wait(&loop, self.waitTimeout(if (ctx.redraw) next_frame else null))
+        else blk: {
+            const now = std.Io.Timestamp.now(self.io, .awake);
+            const duration = now.durationTo(next_frame);
+            if (duration.nanoseconds <= 0) {
+                // Deadline exceeded. Schedule the next frame
+                next_frame = now.addDuration(tick);
+            } else {
+                // Sleep until the deadline
+                try self.io.sleep(duration, .awake);
+                next_frame = next_frame.addDuration(tick);
+            }
+            break :blk false;
+        };
 
         try self.checkTimers(&ctx);
         try self.dispatchEvents(&loop, &ctx, &mouse_handler, &focus_handler);
+
+        if (notified and !ctx.quit) {
+            const wake = opts.wake.?;
+            defer resetEventState(&ctx);
+            ctx.phase = .at_target;
+            try wake.callback(wake.userdata, &ctx);
+            try self.handleCommand(&ctx.cmds);
+        }
 
         // If we have a focus change, handle that event before we layout
         try self.updateFocus(&ctx, &focus_handler);
@@ -135,6 +184,11 @@ pub fn run(self: *App, widget: vxfw.Widget, opts: Options) anyerror!void {
 
         // Check if we need a redraw
         if (!ctx.redraw) continue;
+        if (opts.wake != null) {
+            const now = std.Io.Timestamp.now(self.io, .awake);
+            if (now.nanoseconds < next_frame.nanoseconds) continue;
+            next_frame = now.addDuration(tick);
+        }
         ctx.redraw = false;
         // Clear the arena.
         _ = arena.reset(.free_all);
@@ -318,6 +372,15 @@ fn handleCommand(self: *App, cmds: *vxfw.CommandList) Allocator.Error!void {
 fn resetEventState(ctx: *vxfw.EventContext) void {
     ctx.consume_event = false;
     ctx.phase = .capturing;
+}
+
+fn waitTimeout(self: *App, redraw_deadline: ?std.Io.Timestamp) std.Io.Timeout {
+    var deadline = redraw_deadline;
+    if (self.timers.getLastOrNull()) |timer| {
+        if (deadline == null or timer.deadline.nanoseconds < deadline.?.nanoseconds)
+            deadline = timer.deadline;
+    }
+    return if (deadline) |ts| .{ .deadline = .{ .raw = ts, .clock = .awake } } else .none;
 }
 
 fn checkTimers(self: *App, ctx: *vxfw.EventContext) anyerror!void {
@@ -1085,6 +1148,133 @@ test "App layout returns from zero width and zero height" {
         try std.testing.expectEqual(@as(usize, 1920), visible.buffer.len);
         try std.testing.expectEqual(vxfw.Size{ .width = 10, .height = 10 }, probe.cells);
     }
+}
+
+test "wakeable run coalesces notifications, services timers, and draws at the pending deadline" {
+    const testing = std.testing;
+    const Probe = struct {
+        threadlocal var current: ?*@This() = null;
+        signal: Wake = .{},
+        clock: std.Io.Timestamp = .zero,
+        initialized: bool = false,
+        callbacks: usize = 0,
+        draws: usize = 0,
+        ticks: usize = 0,
+        start_reader: std.Io.Event = .unset,
+        outcome: ?u8 = null,
+        io: std.Io,
+
+        fn widget(self: *@This()) Widget {
+            return .{ .userdata = self, .drawFn = draw, .eventHandler = event };
+        }
+
+        fn event(raw: *anyopaque, _: *vxfw.EventContext, ev: vxfw.Event) !void {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            switch (ev) {
+                .init => self.initialized = true,
+                .tick => {
+                    try testing.expectEqual(5, self.clock.toMilliseconds());
+                    self.ticks += 1;
+                },
+                else => {},
+            }
+        }
+
+        fn draw(raw: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            self.draws += 1;
+            if (self.draws == 1) self.signal.notify(self.io);
+            return vxfw.Surface.init(ctx.arena, self.widget(), ctx.max.size());
+        }
+
+        fn callback(raw: *anyopaque, ctx: *vxfw.EventContext) !void {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            try testing.expect(current == self and self.initialized);
+            try testing.expectEqual(.at_target, ctx.phase);
+            try testing.expect(!ctx.consume_event);
+            self.callbacks += 1;
+            switch (self.callbacks) {
+                1 => {
+                    try testing.expectEqual(0, self.draws);
+                    try ctx.tick(5, self.widget());
+                    ctx.consumeAndRedraw();
+                },
+                2 => {
+                    try testing.expectEqual(1, self.draws);
+                    ctx.redraw = true;
+                },
+                3 => {
+                    try testing.expectEqual(2, self.draws);
+                    try testing.expectEqual(1, self.ticks);
+                    try testing.expectEqual(20, self.clock.toMilliseconds());
+                    try testing.expectEqual(@as(?u8, 42), self.outcome);
+                    ctx.quit = true;
+                },
+                else => return error.UnexpectedWake,
+            }
+        }
+
+        fn reader(self: *@This()) void {
+            self.start_reader.waitUncancelable(testing.io);
+            self.outcome = 42;
+            self.signal.notify(self.io);
+        }
+
+        fn now(data: ?*anyopaque, clock: std.Io.Clock) std.Io.Timestamp {
+            if (current) |self| if (clock == .awake) return self.clock;
+            return testing.io.vtable.now(data, clock);
+        }
+
+        // Advance only the application wait. At idle, release a real reader
+        // exactly at the park boundary, independent of OS thread scheduling.
+        fn wait(data: ?*anyopaque, ptr: *const u32, expected: u32, timeout: std.Io.Timeout) std.Io.Cancelable!void {
+            if (current) |self| if (ptr == @as(*const u32, @ptrCast(&self.signal.activity))) {
+                switch (timeout) {
+                    .deadline => |deadline| {
+                        if (deadline.clock != .awake or deadline.raw.nanoseconds <= self.clock.nanoseconds)
+                            return error.Canceled;
+                        self.clock = deadline.raw;
+                    },
+                    .none => {
+                        if (self.draws != 2 or self.callbacks != 2 or self.ticks != 1) return error.Canceled;
+                        self.start_reader.set(testing.io);
+                        return testing.io.vtable.futexWait(data, ptr, expected, timeout);
+                    },
+                    .duration => return error.Canceled,
+                }
+                return;
+            };
+            return testing.io.vtable.futexWait(data, ptr, expected, timeout);
+        }
+    };
+    var vtable = testing.io.vtable.*;
+    vtable.now = Probe.now;
+    vtable.futexWait = Probe.wait;
+    var probe: Probe = .{ .io = .{ .vtable = &vtable, .userdata = testing.io.userdata } };
+    Probe.current = &probe;
+    defer Probe.current = null;
+    const worker = try std.Thread.spawn(.{}, Probe.reader, .{&probe});
+    defer {
+        probe.start_reader.set(testing.io);
+        worker.join();
+    }
+    var env = try testing.environ.createMap(testing.allocator);
+    defer env.deinit();
+    var buffer: [256]u8 = undefined;
+    {
+        var app = try App.init(probe.io, testing.allocator, &env, &buffer);
+        defer app.deinit();
+        app.vx.query_futex.store(1, .release);
+        probe.signal.notify(probe.io);
+        probe.signal.notify(probe.io);
+        try app.run(probe.widget(), .{ .framerate = 50, .wake = .{
+            .signal = &probe.signal,
+            .userdata = &probe,
+            .callback = Probe.callback,
+        } });
+    }
+    probe.signal.notify(probe.io);
+    try testing.expectEqual(3, probe.callbacks);
 }
 
 test {
