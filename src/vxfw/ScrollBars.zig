@@ -327,6 +327,46 @@ pub fn handleEvent(self: *ScrollBars, ctx: *vxfw.EventContext, event: vxfw.Event
                 // No need to redraw yet, but we must consume the event.
                 return ctx.consumeEvent();
             }
+
+            // 3. A click on a track outside the thumb moves one page toward the click, when the
+            // view can move that way.
+            if (mouse.type != .press or mouse.button != .left) return;
+            const scroll = &self.scroll_view.scroll;
+            // The view is as tall as the vertical bar, and one column narrower than the
+            // horizontal bar when the vertical bar is drawn.
+            const page_rows = self.last_frame_size.height -| @intFromBool(self.draw_horizontal_scrollbar);
+            const page_cols = self.last_frame_size.width -| @intFromBool(self.draw_vertical_scrollbar);
+
+            if (self.vertical_thumb_bottom_row > 0 and
+                mouse_col == self.last_frame_size.width -| 1 and
+                mouse_row < page_rows)
+            {
+                ctx.consumeEvent();
+                if (mouse_row < self.vertical_thumb_top_row) {
+                    if (scroll.top == 0 and scroll.vertical_offset == 0) return;
+                    scroll.pending_lines -|= @intCast(page_rows);
+                } else {
+                    if (!scroll.has_more_vertical) return;
+                    scroll.pending_lines +|= @intCast(page_rows);
+                }
+                ctx.redraw = true;
+                return;
+            }
+
+            if (self.horizontal_thumb_end_col > 0 and
+                mouse_row == self.last_frame_size.height -| 1)
+            {
+                ctx.consumeEvent();
+                const max_left = self.last_frame_max_content_width -| page_cols;
+                const new_left = if (mouse_col < self.horizontal_thumb_start_col)
+                    scroll.left -| page_cols
+                else
+                    @min(scroll.left +| page_cols, @max(max_left, scroll.left));
+                if (new_left == scroll.left) return;
+                scroll.left = new_left;
+                ctx.redraw = true;
+                return;
+            }
         },
         .mouse_leave => self.is_dragging_vertical_thumb = false,
         else => {},
@@ -335,6 +375,12 @@ pub fn handleEvent(self: *ScrollBars, ctx: *vxfw.EventContext, event: vxfw.Event
 
 pub fn draw(self: *ScrollBars, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
     var children: std.ArrayList(vxfw.SubSurface) = .empty;
+
+    // A scroll bar that is not drawn this frame has no thumb to hit.
+    self.vertical_thumb_top_row = 0;
+    self.vertical_thumb_bottom_row = 0;
+    self.horizontal_thumb_start_col = 0;
+    self.horizontal_thumb_end_col = 0;
 
     // 1. If we're not drawing the scrollbars we can just draw the ScrollView directly.
 
@@ -649,6 +695,86 @@ test ScrollBars {
     surface = try scroll_widget.draw(draw_ctx);
     const view = surface.children[0].surface;
     try std.testing.expectEqual(0, view.children[0].origin.row);
+    scroll_bars.is_dragging_vertical_thumb = false;
+
+    // A click on the track below the thumb moves one page down. The view is 3 rows tall, and the
+    // first item is 3 rows, so the next item is at the top.
+    scroll_bars.scroll_view.scroll = .{};
+    _ = try scroll_widget.draw(draw_ctx);
+    try std.testing.expectEqual(0, scroll_bars.vertical_thumb_top_row);
+    try std.testing.expectEqual(1, scroll_bars.vertical_thumb_bottom_row);
+    ctx.redraw = false;
+    try scroll_bars.handleEvent(&ctx, .{ .mouse = .{
+        .col = 2,
+        .row = 2,
+        .button = .left,
+        .type = .press,
+        .mods = .{},
+    } });
+    try std.testing.expect(ctx.redraw);
+    _ = try scroll_widget.draw(draw_ctx);
+    try std.testing.expectEqual(1, scroll_bars.scroll_view.scroll.top);
+    try std.testing.expectEqual(0, scroll_bars.scroll_view.scroll.vertical_offset);
+
+    // A click on the track above the thumb moves one page up.
+    scroll_bars.scroll_view.scroll = .{ .top = 3 };
+    _ = try scroll_widget.draw(draw_ctx);
+    const top_before = scroll_bars.scroll_view.scroll.top;
+    try std.testing.expect(scroll_bars.vertical_thumb_top_row > 0);
+    try scroll_bars.handleEvent(&ctx, .{ .mouse = .{
+        .col = 2,
+        .row = 0,
+        .button = .left,
+        .type = .press,
+        .mods = .{},
+    } });
+    _ = try scroll_widget.draw(draw_ctx);
+    try std.testing.expect(scroll_bars.scroll_view.scroll.top < top_before);
+
+    // A click on the horizontal track right of the thumb moves one page right.
+    scroll_bars.scroll_view.scroll = .{};
+    scroll_bars.estimated_content_width = 9;
+    _ = try scroll_widget.draw(draw_ctx);
+    try std.testing.expectEqual(0, scroll_bars.horizontal_thumb_start_col);
+    try std.testing.expect(scroll_bars.horizontal_thumb_end_col < 2);
+    try scroll_bars.handleEvent(&ctx, .{ .mouse = .{
+        .col = 2,
+        .row = 3,
+        .button = .left,
+        .type = .press,
+        .mods = .{},
+    } });
+    try std.testing.expectEqual(2, scroll_bars.scroll_view.scroll.left);
+
+    // A click left of the thumb moves one page back.
+    scroll_bars.scroll_view.scroll.left = 6;
+    _ = try scroll_widget.draw(draw_ctx);
+    try std.testing.expectEqual(2, scroll_bars.horizontal_thumb_start_col);
+    try scroll_bars.handleEvent(&ctx, .{ .mouse = .{
+        .col = 0,
+        .row = 3,
+        .button = .left,
+        .type = .press,
+        .mods = .{},
+    } });
+    try std.testing.expectEqual(4, scroll_bars.scroll_view.scroll.left);
+
+    // A bar that is not drawn takes no clicks, even where the last frame drew it.
+    scroll_bars.scroll_view.scroll = .{};
+    _ = try scroll_widget.draw(draw_ctx);
+    try std.testing.expect(scroll_bars.vertical_thumb_bottom_row > 0);
+    scroll_bars.draw_vertical_scrollbar = false;
+    _ = try scroll_widget.draw(draw_ctx);
+    ctx.redraw = false;
+    try scroll_bars.handleEvent(&ctx, .{ .mouse = .{
+        .col = 2,
+        .row = 2,
+        .button = .left,
+        .type = .press,
+        .mods = .{},
+    } });
+    try std.testing.expect(!ctx.redraw);
+    try std.testing.expectEqual(0, scroll_bars.scroll_view.scroll.pending_lines);
 }
 
 test "refAllDecls" {
