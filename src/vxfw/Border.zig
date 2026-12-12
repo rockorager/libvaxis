@@ -17,11 +17,21 @@ pub const BorderLabel = struct {
     },
 };
 
+pub const Sides = packed struct {
+    top: bool = true,
+    right: bool = true,
+    bottom: bool = true,
+    left: bool = true,
+};
+
 const Border = @This();
 
 child: vxfw.Widget,
 style: vaxis.Style = .{},
 labels: []const BorderLabel = &[_]BorderLabel{},
+/// The sides to draw. A side that is off takes no space. A corner draws only when both of its
+/// sides are on. A label draws only when its side is on.
+sides: Sides = .{},
 
 pub fn widget(self: *const Border) vxfw.Widget {
     return .{
@@ -39,10 +49,16 @@ fn typeErasedDrawFn(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw
 /// before drawing the child. If the size is unbounded, border will draw the child and then itself
 /// around the child's size
 pub fn draw(self: *const Border, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
-    const min_width: u16 = ctx.min.width -| 2;
-    const min_height: u16 = ctx.min.height -| 2;
-    const max_width: ?u16 = if (ctx.max.width) |width| width -| 2 else null;
-    const max_height: ?u16 = if (ctx.max.height) |height| height -| 2 else null;
+    const sides = self.sides;
+    const left: u16 = @intFromBool(sides.left);
+    const top: u16 = @intFromBool(sides.top);
+    const across: u16 = left + @intFromBool(sides.right);
+    const down: u16 = top + @intFromBool(sides.bottom);
+
+    const min_width: u16 = ctx.min.width -| across;
+    const min_height: u16 = ctx.min.height -| down;
+    const max_width: ?u16 = if (ctx.max.width) |width| width -| across else null;
+    const max_height: ?u16 = if (ctx.max.height) |height| height -| down else null;
 
     const child_ctx = ctx.withConstraints(
         .{ .width = min_width, .height = min_height },
@@ -52,34 +68,35 @@ pub fn draw(self: *const Border, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Sur
 
     const children = try ctx.arena.alloc(vxfw.SubSurface, 1);
     children[0] = .{
-        .origin = .{ .col = 1, .row = 1 },
+        .origin = .{ .col = left, .row = top },
         .z_index = 0,
         .surface = child,
     };
 
-    const size: vxfw.Size = .{ .width = child.size.width + 2, .height = child.size.height + 2 };
+    const size: vxfw.Size = .{ .width = child.size.width + across, .height = child.size.height + down };
 
     var surf = try vxfw.Surface.initWithChildren(ctx.arena, self.widget(), size, children);
 
     // Draw the border
     const right_edge = size.width -| 1;
     const bottom_edge = size.height -| 1;
-    surf.writeCell(0, 0, .{ .char = .{ .grapheme = "╭", .width = 1 }, .style = self.style });
-    surf.writeCell(right_edge, 0, .{ .char = .{ .grapheme = "╮", .width = 1 }, .style = self.style });
-    surf.writeCell(right_edge, bottom_edge, .{ .char = .{ .grapheme = "╯", .width = 1 }, .style = self.style });
-    surf.writeCell(0, bottom_edge, .{ .char = .{ .grapheme = "╰", .width = 1 }, .style = self.style });
 
-    var col: u16 = 1;
-    while (col < right_edge) : (col += 1) {
-        surf.writeCell(col, 0, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = self.style });
-        surf.writeCell(col, bottom_edge, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = self.style });
+    var col: u16 = 0;
+    while (col < size.width) : (col += 1) {
+        if (sides.top) surf.writeCell(col, 0, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = self.style });
+        if (sides.bottom) surf.writeCell(col, bottom_edge, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = self.style });
     }
 
-    var row: u16 = 1;
-    while (row < bottom_edge) : (row += 1) {
-        surf.writeCell(0, row, .{ .char = .{ .grapheme = "│", .width = 1 }, .style = self.style });
-        surf.writeCell(right_edge, row, .{ .char = .{ .grapheme = "│", .width = 1 }, .style = self.style });
+    var row: u16 = 0;
+    while (row < size.height) : (row += 1) {
+        if (sides.left) surf.writeCell(0, row, .{ .char = .{ .grapheme = "│", .width = 1 }, .style = self.style });
+        if (sides.right) surf.writeCell(right_edge, row, .{ .char = .{ .grapheme = "│", .width = 1 }, .style = self.style });
     }
+
+    if (sides.top and sides.left) surf.writeCell(0, 0, .{ .char = .{ .grapheme = "╭", .width = 1 }, .style = self.style });
+    if (sides.top and sides.right) surf.writeCell(right_edge, 0, .{ .char = .{ .grapheme = "╮", .width = 1 }, .style = self.style });
+    if (sides.bottom and sides.right) surf.writeCell(right_edge, bottom_edge, .{ .char = .{ .grapheme = "╯", .width = 1 }, .style = self.style });
+    if (sides.bottom and sides.left) surf.writeCell(0, bottom_edge, .{ .char = .{ .grapheme = "╰", .width = 1 }, .style = self.style });
 
     // Add border labels
     for (self.labels) |label| {
@@ -87,8 +104,8 @@ pub fn draw(self: *const Border, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Sur
         if (text_len == 0) continue;
 
         const text_row: u16 = switch (label.alignment) {
-            .top_left, .top_center, .top_right => 0,
-            .bottom_left, .bottom_center, .bottom_right => bottom_edge,
+            .top_left, .top_center, .top_right => if (sides.top) 0 else continue,
+            .bottom_left, .bottom_center, .bottom_right => if (sides.bottom) bottom_edge else continue,
         };
 
         var text_col: u16 = switch (label.alignment) {
@@ -141,6 +158,23 @@ test Border {
     // The child is 1x3
     try std.testing.expectEqual(3, child.surface.size.width);
     try std.testing.expectEqual(1, child.surface.size.height);
+
+    // With only the left side, the border is one column wide and as tall as the child
+    const left: Border = .{ .child = text.widget(), .sides = .{ .top = false, .right = false, .bottom = false } };
+    const left_surface = try left.draw(ctx);
+    try std.testing.expectEqual(4, left_surface.size.width);
+    try std.testing.expectEqual(1, left_surface.size.height);
+    try std.testing.expectEqual(vxfw.RelativePoint{ .col = 1, .row = 0 }, left_surface.children[0].origin);
+    try std.testing.expectEqualStrings("│", left_surface.readCell(0, 0).char.grapheme);
+
+    // Corners draw only where both of their sides are on
+    const top_bottom: Border = .{ .child = text.widget(), .sides = .{ .left = false, .right = false } };
+    const top_bottom_surface = try top_bottom.draw(ctx);
+    try std.testing.expectEqual(3, top_bottom_surface.size.width);
+    try std.testing.expectEqual(3, top_bottom_surface.size.height);
+    try std.testing.expectEqual(vxfw.RelativePoint{ .col = 0, .row = 1 }, top_bottom_surface.children[0].origin);
+    try std.testing.expectEqualStrings("─", top_bottom_surface.readCell(0, 0).char.grapheme);
+    try std.testing.expectEqualStrings("─", top_bottom_surface.readCell(2, 2).char.grapheme);
 }
 
 test "refAllDecls" {
