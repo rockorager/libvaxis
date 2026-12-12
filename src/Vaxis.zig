@@ -122,6 +122,8 @@ state: struct {
     changed_default_fg: bool = false,
     changed_default_bg: bool = false,
     changed_cursor_color: bool = false,
+    /// Titles pushed with pushTitle and not yet popped.
+    title_depth: u8 = 0,
     cursor: Cursor = .{},
     cursor_secondary: []Cursor = &.{},
     prev_cursor_secondary: []const Cursor = &.{},
@@ -226,6 +228,9 @@ pub fn resetState(self: *Vaxis, tty: *std.Io.Writer) !void {
     if (self.state.changed_cursor_color) {
         try tty.writeAll(ctlseqs.osc12_reset);
         self.state.changed_cursor_color = false;
+    }
+    while (self.state.title_depth > 0) : (self.state.title_depth -= 1) {
+        try tty.writeAll(ctlseqs.title_pop);
     }
 
     try tty.flush();
@@ -979,6 +984,23 @@ pub fn notify(_: *Vaxis, tty: *std.Io.Writer, title: ?[]const u8, body: []const 
         try tty.print(ctlseqs.osc9_notify, .{body});
 
     try tty.flush();
+}
+
+/// Saves the window title on the terminal's title stack. resetState pops every title still
+/// pushed.
+pub fn pushTitle(self: *Vaxis, tty: *std.Io.Writer) !void {
+    try tty.writeAll(ctlseqs.title_push);
+    try tty.flush();
+    self.state.title_depth +|= 1;
+}
+
+/// Restores the window title that pushTitle saved. With nothing pushed, it does nothing, so it
+/// never pops a title that another program saved.
+pub fn popTitle(self: *Vaxis, tty: *std.Io.Writer) !void {
+    if (self.state.title_depth == 0) return;
+    try tty.writeAll(ctlseqs.title_pop);
+    try tty.flush();
+    self.state.title_depth -|= 1;
 }
 
 /// sets the window title
@@ -2420,4 +2442,58 @@ test "queryColors: writes every query and flushes once" {
         "\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]12;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;15;?\x1b\\",
         sink.written(),
     );
+}
+
+test "pushTitle and popTitle: save and restore the window title" {
+    var env = try std.testing.environ.createMap(std.testing.allocator);
+    defer env.deinit();
+    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env, .{});
+    var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer writer.deinit();
+    defer vx.deinit(std.testing.allocator, &writer.writer);
+
+    // With nothing pushed, popTitle leaves the terminal's stack alone
+    try vx.popTitle(&writer.writer);
+    try std.testing.expectEqualStrings("", writer.written());
+
+    try vx.pushTitle(&writer.writer);
+    try std.testing.expectEqualStrings("\x1b[22;2t", writer.written());
+    try vx.popTitle(&writer.writer);
+    try std.testing.expectEqualStrings("\x1b[22;2t\x1b[23;2t", writer.written());
+
+    // resetState pops each title that is still pushed, and no more
+    writer.clearRetainingCapacity();
+    try vx.resetState(&writer.writer);
+    try std.testing.expectEqual(0, std.mem.count(u8, writer.written(), "\x1b[23;2t"));
+    try vx.pushTitle(&writer.writer);
+    try vx.pushTitle(&writer.writer);
+    try vx.popTitle(&writer.writer);
+    writer.clearRetainingCapacity();
+    try vx.resetState(&writer.writer);
+    try std.testing.expectEqual(1, std.mem.count(u8, writer.written(), "\x1b[23;2t"));
+    writer.clearRetainingCapacity();
+    try vx.resetState(&writer.writer);
+    try std.testing.expectEqual(0, std.mem.count(u8, writer.written(), "\x1b[23;2t"));
+
+    // resetState writes every pop and flushes once
+    const Counting = struct {
+        drains: usize = 0,
+        out: *std.Io.Writer,
+        writer: std.Io.Writer,
+
+        fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+            const self: *@This() = @fieldParentPtr("writer", w);
+            self.drains += 1;
+            try self.out.writeAll(w.buffered());
+            w.end = 0;
+            return self.out.writeSplat(data, splat);
+        }
+    };
+    var buf: [1024]u8 = undefined;
+    var counting: Counting = .{ .out = &writer.writer, .writer = .{ .vtable = &.{ .drain = Counting.drain }, .buffer = &buf } };
+    for (0..3) |_| try vx.pushTitle(&writer.writer);
+    writer.clearRetainingCapacity();
+    try vx.resetState(&counting.writer);
+    try std.testing.expectEqual(1, counting.drains);
+    try std.testing.expectEqual(3, std.mem.count(u8, writer.written(), "\x1b[23;2t"));
 }
