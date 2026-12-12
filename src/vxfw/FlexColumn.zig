@@ -40,11 +40,11 @@ pub fn draw(self: *const FlexColumn, ctx: vxfw.DrawContext) Allocator.Error!vxfw
 
     // Store the inherent size of each widget
     var first_pass_height: u16 = 0;
-    var total_flex: u16 = 0;
+    var total_flex: u32 = 0;
     for (self.children, 0..) |child, i| {
         const surf = try child.widget.draw(layout_ctx);
-        first_pass_height += surf.size.height;
-        total_flex += child.flex;
+        first_pass_height +|= surf.size.height;
+        total_flex +|= child.flex;
         size_list[i] = surf.size.height;
     }
 
@@ -56,24 +56,28 @@ pub fn draw(self: *const FlexColumn, ctx: vxfw.DrawContext) Allocator.Error!vxfw
 
     // Draw again, but with distributed heights
     var second_pass_height: u16 = 0;
-    var max_width: u16 = 0;
-    const remaining_space = ctx.max.height.? - first_pass_height;
+    var max_width = ctx.min.width;
+    const remaining_space: u32 = ctx.max.height.? -| first_pass_height;
     for (self.children, 1..) |child, i| {
         const inherent_height = size_list[i - 1];
-        const child_height = if (child.flex == 0)
-            inherent_height
+        const available = ctx.max.height.? - second_pass_height;
+        const child_height: u16 = if (child.flex == 0 or remaining_space == 0)
+            @min(inherent_height, available)
         else if (i == self.children.len)
-            // If we are the last one, we just get the remainder
-            ctx.max.height.? - second_pass_height
+            available
         else
-            inherent_height + (remaining_space * child.flex) / total_flex;
+            @intCast(inherent_height + (remaining_space * child.flex) / total_flex);
 
         // Create a context for the child
         const child_ctx = ctx.withConstraints(
             .{ .width = ctx.min.width, .height = child_height },
             .{ .width = ctx.max.width.?, .height = child_height },
         );
-        const surf = try child.widget.draw(child_ctx);
+        var surf = if (available == 0)
+            vxfw.Surface.empty(child.widget)
+        else
+            try child.widget.draw(child_ctx);
+        if (surf.size.height > child_height) surf = surf.trimHeight(child_height);
 
         try children.append(ctx.arena, .{
             .origin = .{ .col = 0, .row = second_pass_height },
@@ -84,7 +88,7 @@ pub fn draw(self: *const FlexColumn, ctx: vxfw.DrawContext) Allocator.Error!vxfw
         second_pass_height += surf.size.height;
     }
 
-    const size: vxfw.Size = .{ .width = max_width, .height = second_pass_height };
+    const size: vxfw.Size = .{ .width = max_width, .height = @max(ctx.min.height, second_pass_height) };
     return .{
         .size = size,
         .widget = self.widget(),
@@ -155,6 +159,98 @@ test FlexColumn {
 
     try std.testing.expectEqual(2 + 3 + 2, surface.children[3].surface.size.height);
     try std.testing.expectEqual(row, surface.children[3].origin.row);
+}
+
+test "FlexColumn fits natural children into a short viewport" {
+    const Text = @import("Text.zig");
+    const first: Text = .{ .text = "first\nsecond" };
+    const last: Text = .{ .text = "last" };
+    const column: FlexColumn = .{ .children = &.{
+        .{ .widget = first.widget(), .flex = 0 },
+        .{ .widget = last.widget(), .flex = 1 },
+    } };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    vxfw.DrawContext.init(.unicode);
+    const drawn = try column.widget().draw(.{
+        .arena = arena.allocator(),
+        .min = .{ .width = 6 },
+        .max = .{ .width = 10, .height = 1 },
+        .cell_size = .{},
+    });
+    try std.testing.expectEqual(vxfw.Size{ .width = 6, .height = 1 }, drawn.size);
+    try std.testing.expectEqual(0, drawn.children[0].origin.row);
+    try std.testing.expectEqual(1, drawn.children[0].surface.size.height);
+    try std.testing.expectEqualStrings("f", drawn.children[0].surface.buffer[0].char.grapheme);
+    try std.testing.expectEqual(1, drawn.children[1].origin.row);
+    try std.testing.expectEqual(0, drawn.children[1].surface.size.height);
+}
+
+test "FlexColumn crops tall surfaces and respects its minimum size" {
+    const Text = @import("Text.zig");
+    const Border = @import("Border.zig");
+    const text: Text = .{ .text = "inside" };
+    const border: Border = .{ .child = text.widget() };
+    const column: FlexColumn = .{ .children = &.{.{ .widget = border.widget(), .flex = 0 }} };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    vxfw.DrawContext.init(.unicode);
+    var ctx: vxfw.DrawContext = .{
+        .arena = arena.allocator(),
+        .min = .{ .width = 6, .height = 1 },
+        .max = .{ .width = 10, .height = 1 },
+        .cell_size = .{},
+    };
+    const cropped = try column.draw(ctx);
+    try std.testing.expectEqual(1, cropped.size.height);
+    const child = cropped.children[0].surface;
+    try std.testing.expectEqual(vxfw.Size{ .width = 6, .height = 1 }, child.size);
+    try std.testing.expectEqual(6, child.buffer.len);
+    try std.testing.expectEqualStrings("╭", child.readCell(0, 0).char.grapheme);
+
+    ctx.min = .{ .width = 9, .height = 4 };
+    ctx.max.height = 6;
+    const padded = try column.draw(ctx);
+    try std.testing.expectEqual(vxfw.Size{ .width = 9, .height = 4 }, padded.size);
+    try std.testing.expectEqual(3, padded.children[0].surface.size.height);
+}
+
+test "FlexColumn handles large natural heights and flex weights" {
+    const Text = @import("Text.zig");
+    const SizedBox = @import("SizedBox.zig");
+    const text: Text = .{ .text = "" };
+    const tall: SizedBox = .{ .child = text.widget(), .size = .{ .height = 256 } };
+    const short: SizedBox = .{ .child = text.widget(), .size = .{ .height = 1 } };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    vxfw.DrawContext.init(.unicode);
+    var ctx: vxfw.DrawContext = .{
+        .arena = arena.allocator(),
+        .min = .{},
+        .max = .{ .width = 0, .height = 513 },
+        .cell_size = .{},
+    };
+
+    var tall_items: [258]vxfw.FlexItem = undefined;
+    @memset(&tall_items, .{ .widget = tall.widget(), .flex = 255 });
+    const crowded: FlexColumn = .{ .children = &tall_items };
+    const cropped = try crowded.draw(ctx);
+    try std.testing.expectEqual(513, cropped.size.height);
+    try std.testing.expectEqual(512, cropped.children[2].origin.row);
+    try std.testing.expectEqual(1, cropped.children[2].surface.size.height);
+    try std.testing.expectEqual(513, cropped.children[3].origin.row);
+    try std.testing.expectEqual(0, cropped.children[3].surface.size.height);
+
+    var short_items: [259]vxfw.FlexItem = undefined;
+    @memset(&short_items, .{ .widget = short.widget(), .flex = 255 });
+    short_items[258].flex = 0;
+    const roomy: FlexColumn = .{ .children = &short_items };
+    ctx.max.height = 32_000;
+    const expanded = try roomy.draw(ctx);
+    try std.testing.expectEqual(124, expanded.children[0].surface.size.height);
+    try std.testing.expectEqual(31_992, expanded.children[258].origin.row);
+    try std.testing.expectEqual(1, expanded.children[258].surface.size.height);
+    try std.testing.expectEqual(31_993, expanded.size.height);
 }
 
 test "refAllDecls" {

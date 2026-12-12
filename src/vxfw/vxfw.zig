@@ -406,12 +406,14 @@ pub const Surface = struct {
     /// Creates a new surface of the same width, with the buffer trimmed to a given height
     pub fn trimHeight(self: Surface, height: u16) Surface {
         assert(height <= self.size.height);
-        return .{
-            .size = .{ .width = self.size.width, .height = height },
-            .widget = self.widget,
-            .buffer = self.buffer[0 .. @as(usize, self.size.width) * height],
-            .children = self.children,
-        };
+        var trimmed = self;
+        trimmed.size.height = height;
+        if (self.buffer.len != 0)
+            trimmed.buffer = self.buffer[0 .. @as(usize, self.size.width) * height];
+        if (self.cursor) |cursor| {
+            if (cursor.row >= height) trimmed.cursor = null;
+        }
+        return trimmed;
     }
 
     /// Walks the Surface tree to produce a list of all widgets that intersect Point. Point will
@@ -525,6 +527,15 @@ test "SubSurface: containsPoint" {
 
 test "refAllDecls" {
     std.testing.refAllDecls(@This());
+}
+
+test "trimHeight keeps visible cursors and supports surfaces without cells" {
+    var surface = Surface.empty(undefined);
+    surface.size = .{ .width = 2, .height = 3 };
+    surface.cursor = .{ .row = 1, .col = 0 };
+    try testing.expectEqual(surface.cursor, surface.trimHeight(2).cursor);
+    try testing.expectEqual(null, surface.trimHeight(1).cursor);
+    try testing.expectEqual(0, surface.trimHeight(1).buffer.len);
 }
 
 test "Surface: satisfiesConstraints" {
