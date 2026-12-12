@@ -258,12 +258,14 @@ fn render(
     win.clear();
     win.hideCursor();
     win.setCursorShape(.default);
+    vx.resetAllTerminalSecondaryCursors();
 
     const root_win = win.child(.{
         .width = surface.size.width,
         .height = surface.size.height,
     });
     surface.render(root_win, focused_widget);
+    try surface.renderSecondaryCursors(self.allocator, root_win);
 
     try vx.render(tty.writer());
 }

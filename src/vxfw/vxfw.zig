@@ -344,6 +344,9 @@ pub const Surface = struct {
     /// Cursor state
     cursor: ?CursorState = null,
 
+    /// Secondary cursors in local coordinates
+    secondary_cursors: []const vaxis.Screen.SecondaryCursor = &.{},
+
     /// Contents of this surface. Must be len == 0 or  len == size.width * size.height
     buffer: []vaxis.Cell,
 
@@ -455,16 +458,17 @@ pub const Surface = struct {
         if (self.children.len > 1)
             std.sort.insertion(SubSurface, self.children, {}, SubSurface.lessThan);
 
-        // for each child, we make a window and render to it
-        for (self.children) |child| {
-            const child_win = win.child(.{
-                .x_off = @intCast(child.origin.col),
-                .y_off = @intCast(child.origin.row),
-                .width = @intCast(child.surface.size.width),
-                .height = @intCast(child.surface.size.height),
-            });
-            child.surface.render(child_win, focused);
-        }
+        for (self.children) |child|
+            child.surface.render(child.window(win), focused);
+    }
+
+    /// Adds the secondary cursors of this surface and its children to the window's screen.
+    /// `alloc` must be the allocator passed to `Vaxis.resize`.
+    pub fn renderSecondaryCursors(self: Surface, alloc: Allocator, win: vaxis.Window) Allocator.Error!void {
+        for (self.secondary_cursors) |cursor|
+            try win.showSecondaryCursor(alloc, cursor.col, cursor.row, cursor.shape);
+        for (self.children) |child|
+            try child.surface.renderSecondaryCursors(alloc, child.window(win));
     }
 
     /// Returns true if the surface satisfies a set of constraints
@@ -494,6 +498,15 @@ pub const SubSurface = struct {
             point.row >= self.origin.row and
             point.col < (self.origin.col + self.surface.size.width) and
             point.row < (self.origin.row + self.surface.size.height);
+    }
+
+    fn window(self: SubSurface, parent: vaxis.Window) vaxis.Window {
+        return parent.child(.{
+            .x_off = @intCast(self.origin.col),
+            .y_off = @intCast(self.origin.row),
+            .width = @intCast(self.surface.size.width),
+            .height = @intCast(self.surface.size.height),
+        });
     }
 };
 
@@ -609,6 +622,38 @@ test "Surface: render draws children in z-index order" {
     const root: Surface = .{ .size = size, .widget = undefined, .buffer = &.{}, .children = &children };
     root.render(vx.window(), .{ .userdata = undefined, .drawFn = undefined });
     try testing.expectEqualStrings("a", vx.window().readCell(0, 0).?.char.grapheme);
+}
+
+test "Surface: secondary cursors in screen coordinates" {
+    var env_map = try std.testing.environ.createMap(testing.allocator);
+    defer env_map.deinit();
+    var vx = try vaxis.init(testing.io, testing.allocator, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer writer.deinit();
+    defer vx.deinit(testing.allocator, &writer.writer);
+    try vx.resize(testing.allocator, &writer.writer, .{ .rows = 4, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+
+    const cursors = [_]vaxis.Screen.SecondaryCursor{
+        .{ .row = 0, .col = 1, .shape = .beam },
+        .{ .row = 2, .col = 0 },
+    };
+    var children = [_]SubSurface{.{
+        .origin = .{ .row = 1, .col = 2 },
+        .surface = .{
+            .size = .{ .width = 2, .height = 2 },
+            .widget = undefined,
+            .buffer = &.{},
+            .children = &.{},
+            .secondary_cursors = &cursors,
+        },
+    }};
+    const root: Surface = .{ .size = .{ .width = 4, .height = 4 }, .widget = undefined, .buffer = &.{}, .children = &children };
+    try root.renderSecondaryCursors(testing.allocator, vx.window());
+    try testing.expectEqualSlices(
+        vaxis.Screen.SecondaryCursor,
+        &.{.{ .row = 1, .col = 3, .shape = .beam }},
+        vx.screen.cursor_secondary.items,
+    );
 }
 
 test "EventContext: commands with an implicit redraw" {
