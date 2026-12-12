@@ -395,6 +395,7 @@ pub const Surface = struct {
 
     /// Draw directly into this surface's cells. A container without cells
     /// yields an empty window. Cursor changes stay on the scratch screen.
+    /// To show secondary cursors, set `secondary_cursors` instead.
     /// Keep the buffer and scratch screen alive while using the window or
     /// its children. Do not deinit the scratch screen or free its buffer.
     pub fn window(self: Surface, screen: *vaxis.Screen, method: vaxis.gwidth.Method) vaxis.Window {
