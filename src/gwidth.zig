@@ -10,6 +10,42 @@ pub const Method = enum {
     no_zwj,
 };
 
+/// Traverses the longest single-line prefix that fits in a cell budget.
+/// Zero-width graphemes are included, even when the budget is exhausted.
+/// Invalid UTF-8 follows the same replacement and byte-consumption rules as
+/// the Unicode grapheme iterator; returned slices borrow the original bytes.
+/// A cluster containing a raw CR or LF is excluded, even in malformed input.
+pub const FittingIterator = struct {
+    text: []const u8,
+    method: Method,
+    remaining: usize,
+    inner: uucode.grapheme.Iterator(uucode.utf8.Iterator),
+    stopped: bool = false,
+
+    pub const Item = struct { text: []const u8, width: usize };
+
+    pub fn init(text: []const u8, limit: usize, method: Method) FittingIterator {
+        return .{ .text = text, .method = method, .remaining = limit, .inner = uucode.grapheme.utf8Iterator(text) };
+    }
+
+    pub fn next(self: *FittingIterator) ?Item {
+        if (self.stopped) return null;
+        const cluster = self.inner.nextGrapheme() orelse return null;
+        const text = self.text[cluster.start..cluster.end];
+        if (std.mem.indexOfAny(u8, text, "\r\n") != null) {
+            self.stopped = true;
+            return null;
+        }
+        const width = wideWidth(text, self.method);
+        if (width > self.remaining) {
+            self.stopped = true;
+            return null;
+        }
+        self.remaining -= width;
+        return .{ .text = text, .width = width };
+    }
+};
+
 /// Calculate width from east asian width property and Unicode properties
 fn eawToWidth(cp: u21, eaw: uucode.types.EastAsianWidth) i16 {
     // Based on wcwidth implementation
@@ -49,14 +85,18 @@ fn eawToWidth(cp: u21, eaw: uucode.types.EastAsianWidth) i16 {
 
 /// returns the width of the provided string, as measured by the method chosen
 pub fn gwidth(str: []const u8, method: Method) u16 {
+    return @intCast(@min(wideWidth(str, method), std.math.maxInt(u16)));
+}
+
+fn wideWidth(str: []const u8, method: Method) usize {
     // Each printable ASCII byte is its own grapheme, one column wide, under every method.
     for (str) |byte| {
         if (byte < 0x20 or byte >= 0x7f) break;
-    } else return @intCast(@min(str.len, std.math.maxInt(u16)));
+    } else return str.len;
 
     switch (method) {
         .unicode => {
-            var total: u16 = 0;
+            var total: usize = 0;
             var grapheme_iter = uucode.grapheme.utf8Iterator(str);
 
             while (grapheme_iter.nextGrapheme()) |g| {
@@ -108,13 +148,13 @@ pub fn gwidth(str: []const u8, method: Method) u16 {
                     width = @max(2, width);
                 }
 
-                total +|= @max(0, width);
+                total +|= @intCast(@max(0, width));
             }
 
             return total;
         },
         .wcwidth => {
-            var total: u16 = 0;
+            var total: usize = 0;
             var iter = uucode.utf8.Iterator.init(str);
             while (iter.next()) |cp| {
                 const w: i16 = switch (cp) {
@@ -131,9 +171,9 @@ pub fn gwidth(str: []const u8, method: Method) u16 {
         },
         .no_zwj => {
             var iter = std.mem.splitSequence(u8, str, "\u{200D}");
-            var result: u16 = 0;
+            var result: usize = 0;
             while (iter.next()) |s| {
-                result +|= gwidth(s, .unicode);
+                result +|= wideWidth(s, .unicode);
             }
             return result;
         },
@@ -232,4 +272,58 @@ test "gwidth: long strings saturate without wrapping" {
 
 test {
     std.testing.refAllDecls(@This());
+}
+
+test "fitting iterator preserves whole graphemes and stops at a line end" {
+    for ([_]Method{ .unicode, .wcwidth, .no_zwj }) |method| {
+        const cases = [_]struct { text: []const u8, limit: usize, want: []const u8 }{
+            .{ .text = "a界b", .limit = 2, .want = "a" },
+            .{ .text = "a界b", .limit = 3, .want = "a界" },
+            .{ .text = "\u{200b}a", .limit = 0, .want = "\u{200b}" },
+            .{ .text = "a\u{200b}b", .limit = 1, .want = "a\u{200b}" },
+            .{ .text = "a\r\nb", .limit = 20, .want = "a" },
+            .{ .text = "a\nb", .limit = 20, .want = "a" },
+            .{ .text = "a\xc2\nb", .limit = 20, .want = "a" },
+            .{ .text = "a\xc2", .limit = 2, .want = "a\xc2" },
+            .{ .text = "\xff\xcc\x81x", .limit = 1, .want = "\xff\xcc\x81" },
+        };
+        for (cases) |case| {
+            var iter = FittingIterator.init(case.text, case.limit, method);
+            var len: usize = 0;
+            var cells: usize = 0;
+            while (iter.next()) |part| {
+                len += part.text.len;
+                cells += part.width;
+            }
+            try testing.expectEqualStrings(case.want, case.text[0..len]);
+            try testing.expect(cells <= case.limit);
+            try testing.expectEqual(@as(?FittingIterator.Item, null), iter.next());
+        }
+        const emoji = "👩‍🚀";
+        const width = gwidth(emoji, method);
+        var too_small = FittingIterator.init(emoji ++ "x", width - 1, method);
+        try testing.expectEqual(@as(?FittingIterator.Item, null), too_small.next());
+        var exact = FittingIterator.init(emoji ++ "x", width, method);
+        const item = exact.next().?;
+        try testing.expectEqualStrings(emoji, item.text);
+        try testing.expectEqual(@as(usize, width), item.width);
+        try testing.expectEqual(@as(?FittingIterator.Item, null), exact.next());
+    }
+}
+
+test "fitting counts a single cluster beyond the public width saturation" {
+    const repeat = 32_768;
+    const piece = "👩‍";
+    const text = try testing.allocator.alloc(u8, repeat * piece.len + "👩".len);
+    defer testing.allocator.free(text);
+    for (0..repeat) |i| @memcpy(text[i * piece.len ..][0..piece.len], piece);
+    @memcpy(text[repeat * piece.len ..], "👩");
+    for ([_]Method{ .wcwidth, .no_zwj }) |method| {
+        var short = FittingIterator.init(text, 65_535, method);
+        try testing.expectEqual(@as(?FittingIterator.Item, null), short.next());
+        var exact = FittingIterator.init(text, 65_538, method);
+        try testing.expectEqual(@as(usize, 65_538), exact.next().?.width);
+        try testing.expectEqual(@as(?FittingIterator.Item, null), exact.next());
+        try testing.expectEqual(@as(u16, 65_535), gwidth(text, method));
+    }
 }
