@@ -29,12 +29,23 @@ pub const InternalCell = struct {
         // fastpath when both cells are default
         if (self.default and cell.default) return true;
 
-        return std.mem.eql(u8, self.char.items, cell.char.grapheme) and
+        return eqlBytes(self.char.items, cell.char.grapheme) and
             Style.eql(self.style, cell.style) and
-            std.mem.eql(u8, self.uri.items, cell.link.uri) and
-            std.mem.eql(u8, self.uri_id.items, cell.link.params);
+            eqlBytes(self.uri.items, cell.link.uri) and
+            eqlBytes(self.uri_id.items, cell.link.params);
     }
 };
+
+/// Render compares every cell on every frame. Most graphemes are one byte, and most cells have no
+/// link, so those cases skip the call to `std.mem.eql`.
+inline fn eqlBytes(a: []const u8, b: []const u8) bool {
+    if (a.len != b.len) return false;
+    return switch (a.len) {
+        0 => true,
+        1 => a[0] == b[0],
+        else => std.mem.eql(u8, a, b),
+    };
+}
 
 arena: *std.heap.ArenaAllocator,
 width: u16 = 0,
