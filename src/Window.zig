@@ -252,6 +252,27 @@ pub fn showCursor(self: Window, col: u16, row: u16) void {
     self.screen.cursor.col = @intCast(col + self.x_off);
 }
 
+/// Adds a secondary cursor at the given coordinates, 0 indexed. `alloc` must be the allocator
+/// passed to `Vaxis.resize`.
+pub fn showSecondaryCursor(
+    self: Window,
+    alloc: std.mem.Allocator,
+    col: u16,
+    row: u16,
+    shape: Screen.SecondaryCursor.Shape,
+) std.mem.Allocator.Error!void {
+    if (self.x_off + col < 0 or
+        self.y_off + row < 0 or
+        row >= self.height or
+        col >= self.width)
+        return;
+    try self.screen.cursor_secondary.append(alloc, .{
+        .row = @intCast(row + self.y_off),
+        .col = @intCast(col + self.x_off),
+        .shape = shape,
+    });
+}
+
 pub fn setCursorShape(self: Window, shape: Cell.CursorShape) void {
     self.screen.cursor_shape = shape;
 }
