@@ -73,10 +73,13 @@ pub fn draw(self: *const FlexColumn, ctx: vxfw.DrawContext) Allocator.Error!vxfw
             .{ .width = ctx.min.width, .height = child_height },
             .{ .width = ctx.max.width.?, .height = child_height },
         );
-        var surf = if (available == 0)
-            vxfw.Surface.empty(child.widget)
+        var surf = try child.widget.draw(if (available == 0)
+            ctx.withConstraints(
+                .{ .width = ctx.min.width, .height = 0 },
+                .{ .width = ctx.max.width.?, .height = null },
+            )
         else
-            try child.widget.draw(child_ctx);
+            child_ctx);
         if (surf.size.height > child_height) surf = surf.trimHeight(child_height);
 
         try children.append(ctx.arena, .{

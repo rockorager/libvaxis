@@ -682,6 +682,32 @@ test "a focus request made while handling focus_in is applied" {
     try testing.expectEqual(@as(?Widget, null), app.wants_focus);
 }
 
+test "FocusHandler: a FlexColumn child below the last row keeps focus" {
+    const top: vxfw.Text = .{ .text = "top" };
+    const inner: vxfw.Text = .{ .text = "inner" };
+    const border: vxfw.Border = .{ .child = inner.widget() };
+    const column: vxfw.FlexColumn = .{ .children = &.{
+        .{ .widget = top.widget(), .flex = 0 },
+        .{ .widget = border.widget(), .flex = 0 },
+    } };
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    vxfw.DrawContext.init(.unicode);
+    const surface = try column.draw(.{
+        .arena = arena.allocator(),
+        .min = .{},
+        .max = .{ .width = 10, .height = 1 },
+        .cell_size = .{},
+    });
+
+    var handler = FocusHandler.init(std.testing.allocator, column.widget());
+    defer handler.deinit(std.testing.allocator);
+    handler.focused_widget = inner.widget();
+    try handler.update(std.testing.allocator, surface);
+    try std.testing.expect(handler.focused_widget.eql(inner.widget()));
+}
+
 test "FocusHandler: removed focus falls back to root without calling the removed widget" {
     const testing = std.testing;
     const Record = struct {
