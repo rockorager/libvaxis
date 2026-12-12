@@ -607,10 +607,15 @@ const FocusHandler = struct {
         assert(widget.eventHandler != null);
         if (self.focused_widget.eql(widget)) return;
 
+        defer resetEventState(ctx);
         ctx.phase = .at_target;
+        ctx.consume_event = false;
         try self.focused_widget.handleEvent(ctx, .focus_out);
         self.focused_widget = widget;
+        ctx.phase = .at_target;
+        ctx.consume_event = false;
         try self.focused_widget.handleEvent(ctx, .focus_in);
+        ctx.redraw = true;
     }
 
     fn handleEvent(self: *FocusHandler, ctx: *vxfw.EventContext, event: vxfw.Event) anyerror!void {
@@ -653,6 +658,9 @@ test "a focus request made while handling focus_in is applied" {
         // A container hands the focus it receives to its child.
         fn handle(raw: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.Event) anyerror!void {
             const self: *@This() = @ptrCast(@alignCast(raw));
+            try std.testing.expectEqual(vxfw.EventContext.Phase.at_target, ctx.phase);
+            try std.testing.expect(!ctx.consume_event);
+            ctx.consumeEvent();
             if (event == .focus_in) if (self.child) |child| try ctx.requestFocus(child.widget());
         }
 
@@ -676,9 +684,16 @@ test "a focus request made while handling focus_in is applied" {
     var ctx: vxfw.EventContext = .{ .io = testing.io, .alloc = testing.allocator, .cmds = .empty };
     defer ctx.cmds.deinit(testing.allocator);
 
+    ctx.redraw = false;
     app.wants_focus = screen.widget();
     try app.updateFocus(&ctx, &focus);
+    try testing.expect(ctx.redraw);
+    try testing.expect(!ctx.consume_event);
     try testing.expect(focus.focused_widget.eql(leaf.widget()));
+    ctx.redraw = false;
+    app.wants_focus = leaf.widget();
+    try app.updateFocus(&ctx, &focus);
+    try testing.expect(!ctx.redraw);
     try testing.expectEqual(@as(?Widget, null), app.wants_focus);
 }
 
