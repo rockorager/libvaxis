@@ -1842,10 +1842,15 @@ pub fn prettyPrint(self: *Vaxis, tty: *std.Io.Writer) !void {
 }
 
 /// Set the terminal's current working directory
-pub fn setTerminalWorkingDirectory(_: *Vaxis, tty: *std.Io.Writer, path: []const u8, hostname_: ?[]const u8) !void {
+pub fn setTerminalWorkingDirectory(
+    self: *Vaxis,
+    tty: *std.Io.Writer,
+    path: []const u8,
+    hostname_: ?[]const u8,
+) !void {
     if (path.len == 0 or path[0] != '/')
         return error.InvalidAbsolutePath;
-    const hostname = hostname_ orelse "localhost";
+    const hostname = hostname_ orelse self.env_map.get("HOSTNAME") orelse "localhost";
 
     const uri: std.Uri = .{
         .scheme = "file",
