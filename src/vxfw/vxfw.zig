@@ -590,8 +590,12 @@ test "Surface.window borrows cells and clips child writes" {
     surface.writeCell(0, 0, .{ .char = .{ .grapheme = "a" } });
     var screen: vaxis.Screen = undefined;
 
-    DrawContext.init(.unicode);
     const ctx: DrawContext = .{ .arena = testing.allocator, .min = .{}, .max = .{}, .cell_size = .{} };
+
+    const previous = ctx.widthMethod();
+    defer DrawContext.init(previous);
+
+    DrawContext.init(.unicode);
     const win = surface.window(ctx, &screen);
     try testing.expectEqualStrings("a", win.readCell(0, 0).?.char.grapheme);
     try testing.expectEqual(vaxis.gwidth.Method.unicode, win.screen.width_method);
