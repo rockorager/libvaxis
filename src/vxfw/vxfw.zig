@@ -398,11 +398,16 @@ pub const Surface = struct {
     /// To show secondary cursors, set `secondary_cursors` instead.
     /// Keep the buffer and scratch screen alive while using the window or
     /// its children. Do not deinit the scratch screen or free its buffer.
-    pub fn window(self: Surface, screen: *vaxis.Screen, method: vaxis.gwidth.Method) vaxis.Window {
+    pub fn window(self: Surface, ctx: DrawContext, screen: *vaxis.Screen) vaxis.Window {
         const count = @as(usize, self.size.width) * self.size.height;
         assert(self.buffer.len == 0 or self.buffer.len == count);
         const size: Size = if (self.buffer.len == count) self.size else .{};
-        screen.* = .{ .width = size.width, .height = size.height, .width_method = method, .buf = self.buffer };
+        screen.* = .{
+            .width = size.width,
+            .height = size.height,
+            .width_method = ctx.widthMethod(),
+            .buf = self.buffer,
+        };
         return .{
             .x_off = 0,
             .y_off = 0,
@@ -584,7 +589,10 @@ test "Surface.window borrows cells and clips child writes" {
     };
     surface.writeCell(0, 0, .{ .char = .{ .grapheme = "a" } });
     var screen: vaxis.Screen = undefined;
-    const win = surface.window(&screen, .unicode);
+
+    DrawContext.init(.unicode);
+    const ctx: DrawContext = .{ .arena = testing.allocator, .min = .{}, .max = .{}, .cell_size = .{} };
+    const win = surface.window(ctx, &screen);
     try testing.expectEqualStrings("a", win.readCell(0, 0).?.char.grapheme);
     try testing.expectEqual(vaxis.gwidth.Method.unicode, win.screen.width_method);
     const child = win.child(.{ .x_off = 1, .y_off = 1, .width = 1 });
@@ -594,12 +602,15 @@ test "Surface.window borrows cells and clips child writes" {
     try testing.expectEqualDeep(vaxis.Cell{}, surface.readCell(2, 1));
 
     surface.buffer = &.{};
-    const empty = surface.window(&screen, .wcwidth);
+
+    DrawContext.init(.wcwidth);
+    const empty = surface.window(ctx, &screen);
     empty.writeCell(0, 0, .{});
     try testing.expect(empty.readCell(0, 0) == null);
 
     surface.size.height = 0;
-    const flat = surface.window(&screen, .unicode);
+    DrawContext.init(.unicode);
+    const flat = surface.window(ctx, &screen);
     try testing.expectEqual(surface.size.width, flat.width);
     try testing.expectEqual(0, flat.height);
 }
