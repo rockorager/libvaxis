@@ -10,12 +10,22 @@ pub const Method = enum {
     no_zwj,
 };
 
+/// Return the longest whole-grapheme prefix that fits on one line and its
+/// width in cells. The slice borrows from text. See ClipIterator for the
+/// handling of zero-width graphemes, line breaks and invalid UTF-8.
+pub fn truncate(text: []const u8, limit: usize, method: Method) ClipIterator.Item {
+    var iter = ClipIterator.init(text, limit, method);
+    var end: usize = 0;
+    while (iter.next()) |part| end += part.text.len;
+    return .{ .text = text[0..end], .width = limit - iter.remaining };
+}
+
 /// Traverses the longest single-line prefix that fits in a cell budget.
 /// Zero-width graphemes are included, even when the budget is exhausted.
 /// Invalid UTF-8 follows the same replacement and byte-consumption rules as
 /// the Unicode grapheme iterator; returned slices borrow the original bytes.
 /// A cluster containing a raw CR or LF is excluded, even in malformed input.
-pub const FittingIterator = struct {
+pub const ClipIterator = struct {
     text: []const u8,
     method: Method,
     remaining: usize,
@@ -24,11 +34,11 @@ pub const FittingIterator = struct {
 
     pub const Item = struct { text: []const u8, width: usize };
 
-    pub fn init(text: []const u8, limit: usize, method: Method) FittingIterator {
+    pub fn init(text: []const u8, limit: usize, method: Method) ClipIterator {
         return .{ .text = text, .method = method, .remaining = limit, .inner = uucode.grapheme.utf8Iterator(text) };
     }
 
-    pub fn next(self: *FittingIterator) ?Item {
+    pub fn next(self: *ClipIterator) ?Item {
         if (self.stopped) return null;
         const cluster = self.inner.nextGrapheme() orelse return null;
         const text = self.text[cluster.start..cluster.end];
@@ -274,9 +284,12 @@ test {
     std.testing.refAllDecls(@This());
 }
 
-test "fitting iterator preserves whole graphemes and stops at a line end" {
+test "truncate and ClipIterator preserve whole graphemes and stop at a line end" {
     for ([_]Method{ .unicode, .wcwidth, .no_zwj }) |method| {
         const cases = [_]struct { text: []const u8, limit: usize, want: []const u8 }{
+            .{ .text = "", .limit = 0, .want = "" },
+            .{ .text = "abc", .limit = 0, .want = "" },
+            .{ .text = "abc", .limit = 10, .want = "abc" },
             .{ .text = "a界b", .limit = 2, .want = "a" },
             .{ .text = "a界b", .limit = 3, .want = "a界" },
             .{ .text = "\u{200b}a", .limit = 0, .want = "\u{200b}" },
@@ -288,30 +301,38 @@ test "fitting iterator preserves whole graphemes and stops at a line end" {
             .{ .text = "\xff\xcc\x81x", .limit = 1, .want = "\xff\xcc\x81" },
         };
         for (cases) |case| {
-            var iter = FittingIterator.init(case.text, case.limit, method);
+            var iter = ClipIterator.init(case.text, case.limit, method);
             var len: usize = 0;
             var cells: usize = 0;
             while (iter.next()) |part| {
                 len += part.text.len;
                 cells += part.width;
             }
-            try testing.expectEqualStrings(case.want, case.text[0..len]);
+            const clipped = truncate(case.text, case.limit, method);
+            try testing.expectEqualStrings(case.want, clipped.text);
+            try testing.expectEqualStrings(clipped.text, case.text[0..len]);
+            try testing.expectEqual(cells, clipped.width);
+            if (len != 0) try testing.expect(clipped.text.ptr == case.text.ptr);
             try testing.expect(cells <= case.limit);
-            try testing.expectEqual(@as(?FittingIterator.Item, null), iter.next());
+            try testing.expectEqual(@as(?ClipIterator.Item, null), iter.next());
         }
         const emoji = "👩‍🚀";
         const width = gwidth(emoji, method);
-        var too_small = FittingIterator.init(emoji ++ "x", width - 1, method);
-        try testing.expectEqual(@as(?FittingIterator.Item, null), too_small.next());
-        var exact = FittingIterator.init(emoji ++ "x", width, method);
+        try testing.expectEqualStrings("", truncate(emoji ++ "x", width - 1, method).text);
+        const clipped = truncate(emoji ++ "x", width, method);
+        try testing.expectEqualStrings(emoji, clipped.text);
+        try testing.expectEqual(@as(usize, width), clipped.width);
+        var too_small = ClipIterator.init(emoji ++ "x", width - 1, method);
+        try testing.expectEqual(@as(?ClipIterator.Item, null), too_small.next());
+        var exact = ClipIterator.init(emoji ++ "x", width, method);
         const item = exact.next().?;
         try testing.expectEqualStrings(emoji, item.text);
         try testing.expectEqual(@as(usize, width), item.width);
-        try testing.expectEqual(@as(?FittingIterator.Item, null), exact.next());
+        try testing.expectEqual(@as(?ClipIterator.Item, null), exact.next());
     }
 }
 
-test "fitting counts a single cluster beyond the public width saturation" {
+test "truncate and ClipIterator count a single cluster beyond the public width saturation" {
     const repeat = 32_768;
     const piece = "👩‍";
     const text = try testing.allocator.alloc(u8, repeat * piece.len + "👩".len);
@@ -319,11 +340,13 @@ test "fitting counts a single cluster beyond the public width saturation" {
     for (0..repeat) |i| @memcpy(text[i * piece.len ..][0..piece.len], piece);
     @memcpy(text[repeat * piece.len ..], "👩");
     for ([_]Method{ .wcwidth, .no_zwj }) |method| {
-        var short = FittingIterator.init(text, 65_535, method);
-        try testing.expectEqual(@as(?FittingIterator.Item, null), short.next());
-        var exact = FittingIterator.init(text, 65_538, method);
+        try testing.expectEqualStrings("", truncate(text, 65_535, method).text);
+        try testing.expectEqual(@as(usize, 65_538), truncate(text, 65_538, method).width);
+        var short = ClipIterator.init(text, 65_535, method);
+        try testing.expectEqual(@as(?ClipIterator.Item, null), short.next());
+        var exact = ClipIterator.init(text, 65_538, method);
         try testing.expectEqual(@as(usize, 65_538), exact.next().?.width);
-        try testing.expectEqual(@as(?FittingIterator.Item, null), exact.next());
+        try testing.expectEqual(@as(?ClipIterator.Item, null), exact.next());
         try testing.expectEqual(@as(u16, 65_535), gwidth(text, method));
     }
 }
