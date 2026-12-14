@@ -31,15 +31,10 @@ pub const Placement = struct {
     /// Set in each cell of an image drawn with Unicode placeholders
     placeholder: ?struct { row: u16, col: u16 } = null,
 
-    /// The placement id of the virtual placement behind placeholder cells.
-    /// Each size gets its own, so one image can show at several sizes. Bit
-    /// 23 keeps these ids apart from the renderer's per-cell placement ids,
-    /// and the id still fits in the 24-bit underline color.
+    /// The placement id of the virtual placement behind placeholder cells
     pub fn virtualId(self: Placement) u32 {
-        const size = self.options.size orelse return 1 << 23;
-        const rows: u32 = size.rows orelse 0;
-        const cols: u32 = size.cols orelse 0;
-        return 1 << 23 | (rows & 0x3fff) << 9 | (cols & 0x1ff);
+        const size = self.options.size orelse return placeholderId(0, 0);
+        return placeholderId(size.rows orelse 0, size.cols orelse 0);
     }
 };
 
@@ -231,6 +226,14 @@ fn drawPlaceholder(self: Image, win: Window, opts: DrawOptions) !void {
             });
         }
     }
+}
+
+/// The placement id of an image drawn with Unicode placeholders at this
+/// size. Each size gets its own, so one image can show at several sizes. Bit
+/// 23 keeps these ids apart from the renderer's per-cell placement ids, and
+/// the id still fits in the 24-bit underline color.
+pub fn placeholderId(rows: u16, cols: u16) u32 {
+    return 1 << 23 | (@as(u32, rows) & 0x3fff) << 9 | (cols & 0x1ff);
 }
 
 const placeholder_char = std.fmt.comptimePrint("{u}", .{kitty.placeholder});

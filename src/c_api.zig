@@ -326,6 +326,16 @@ pub const CImageDelete = extern struct {
     z: i32,
     free_data: bool,
 };
+pub const CPlaceRelative = extern struct {
+    parent_id: u32,
+    parent_placement_id: u32,
+    placement_id: u32,
+    col_offset: i32,
+    row_offset: i32,
+    rows: u16,
+    cols: u16,
+    z_index: i32,
+};
 pub const CEnvVar = extern struct { key: CString, value: CString };
 pub const CTerminalOptions = extern struct {
     scrollback_size: u16,
@@ -677,6 +687,9 @@ pub fn image_new_with_allocator(custom: ?*const CAllocator, id: u32, width: u16,
     handle.* = .{ .allocator = .init(custom), .image = Image.init(id, width, height) };
     result.* = handle;
     return .ok;
+}
+pub fn image_placeholder_id(rows: u16, cols: u16) callconv(.c) u32 {
+    return Image.placeholderId(rows, cols);
 }
 pub fn image_free(image: ?*CImage) callconv(.c) void {
     if (image) |i| i.allocator.get().destroy(i);
@@ -1382,6 +1395,21 @@ pub fn runtime_delete_images(runtime: ?*CRuntime, del: ?*const CImageDelete) cal
     return .ok;
 }
 
+pub fn runtime_place_relative(runtime: ?*CRuntime, image: ?*const CImage, opts: ?*const CPlaceRelative) callconv(.c) Result {
+    const r = runtime orelse return .err_invalid;
+    const i = image orelse return .err_invalid;
+    const o = opts orelse return .err_invalid;
+    r.vx.?.placeRelative(r.tty.tty.?.writer(), i.image, .{
+        .parent = .{ .image_id = o.parent_id, .placement_id = nonZero(o.parent_placement_id) },
+        .placement_id = nonZero(o.placement_id),
+        .col_offset = o.col_offset,
+        .row_offset = o.row_offset,
+        .size = .{ .rows = nonZero(o.rows), .cols = nonZero(o.cols) },
+        .z_index = if (o.z_index == 0) null else o.z_index,
+    }) catch return .err_io;
+    return .ok;
+}
+
 fn deleteTarget(d: CImageDelete) ?Vaxis.DeleteTarget {
     const Tag = std.meta.Tag(Vaxis.DeleteTarget);
     if (d.target < 0 or d.target > @backingInt(Tag.z_index)) return null;
@@ -1932,6 +1960,11 @@ test "c api: conformance with vaxis.h" {
     try testing.expectEqual(1, c.VAXIS_ANIMATION_STOP);
     try testing.expectEqual(2, c.VAXIS_ANIMATION_WAIT);
     try testing.expectEqual(3, c.VAXIS_ANIMATION_LOOP);
+
+    try testing.expectEqual(@sizeOf(c.vaxis_place_relative), @sizeOf(CPlaceRelative));
+    inline for (@typeInfo(CPlaceRelative).@"struct".field_names) |name| {
+        try testing.expectEqual(@offsetOf(c.vaxis_place_relative, name), @offsetOf(CPlaceRelative, name));
+    }
 
     // program status fields, states, and kinds (offset by KIND_NONE = 0)
     inline for (@typeInfo(CProgramStatus).@"struct".field_names) |name| {
