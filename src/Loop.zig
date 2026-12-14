@@ -794,6 +794,9 @@ test "Windows reader recovers, resets retries, and reports failure after queued 
             loop.runWindows(self) catch |err| loop.inputFailed(err);
         }
     };
+    const log_level = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = log_level;
     var env = try testing.environ.createMap(testing.allocator);
     defer env.deinit();
     var tty = try Tty.init(testing.io, &.{});
