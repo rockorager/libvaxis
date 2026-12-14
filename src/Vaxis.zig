@@ -23,6 +23,7 @@ const clipboard = @import("clipboard.zig");
 
 const ctlseqs = @import("ctlseqs.zig");
 const gwidth = @import("gwidth.zig");
+const kitty = @import("graphics/kitty.zig");
 
 const assert = std.debug.assert;
 
@@ -659,38 +660,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
             }
         }
 
-        if (cell.image) |img| {
-            try tty.print(
-                ctlseqs.kitty_graphics_preamble,
-                .{img.img_id},
-            );
-            if (img.options.pixel_offset) |offset| {
-                try tty.print(
-                    ",X={d},Y={d}",
-                    .{ offset.x, offset.y },
-                );
-            }
-            if (img.options.clip_region) |clip| {
-                if (clip.x) |x|
-                    try tty.print(",x={d}", .{x});
-                if (clip.y) |y|
-                    try tty.print(",y={d}", .{y});
-                if (clip.width) |width|
-                    try tty.print(",w={d}", .{width});
-                if (clip.height) |height|
-                    try tty.print(",h={d}", .{height});
-            }
-            if (img.options.size) |size| {
-                if (size.rows) |rows|
-                    try tty.print(",r={d}", .{rows});
-                if (size.cols) |cols|
-                    try tty.print(",c={d}", .{cols});
-            }
-            if (img.options.z_index) |z| {
-                try tty.print(",z={d}", .{z});
-            }
-            try tty.writeAll(ctlseqs.kitty_graphics_closing);
-        }
+        if (cell.image) |img| try writePlacement(tty, img);
 
         // something is different, so let's loop through everything and
         // find out what
@@ -1207,32 +1177,23 @@ pub fn transmitLocalImagePath(
     const encoded = base64Encoder.encode(buf, payload);
     defer allocator.free(buf);
 
-    const medium_char: u8 = switch (medium) {
-        .file => 'f',
-        .temp_file => 't',
-        .shared_mem => 's',
+    const cmd: kitty.Command = .{
+        .op = .{
+            .transmit = .{
+                .format = graphicsFormat(format),
+                .medium = switch (medium) {
+                    .file => .file,
+                    .temp_file => .temp_file,
+                    .shared_mem => .shared_memory,
+                },
+                // A PNG's size comes from its header
+                .width = if (format == .png) null else width,
+                .height = if (format == .png) null else height,
+            },
+        },
+        .image_id = id,
     };
-
-    switch (format) {
-        .rgb => {
-            try tty.print(
-                "\x1b_Gf=24,s={d},v={d},i={d},t={c};{s}\x1b\\",
-                .{ width, height, id, medium_char, encoded },
-            );
-        },
-        .rgba => {
-            try tty.print(
-                "\x1b_Gf=32,s={d},v={d},i={d},t={c};{s}\x1b\\",
-                .{ width, height, id, medium_char, encoded },
-            );
-        },
-        .png => {
-            try tty.print(
-                "\x1b_Gf=100,i={d},t={c};{s}\x1b\\",
-                .{ id, medium_char, encoded },
-            );
-        },
-    }
+    try cmd.write(tty, encoded);
 
     try tty.flush();
     return .{
@@ -1256,42 +1217,11 @@ pub fn transmitPreEncodedImage(
     defer self.next_img_id += 1;
     const id = self.next_img_id;
 
-    const fmt: u8 = switch (format) {
-        .rgb => 24,
-        .rgba => 32,
-        .png => 100,
+    const cmd: kitty.Command = .{
+        .op = .{ .transmit = .{ .format = graphicsFormat(format), .width = width, .height = height } },
+        .image_id = id,
     };
-
-    if (bytes.len <= 4096) {
-        try tty.print(
-            "\x1b_Gf={d},s={d},v={d},i={d};{s}\x1b\\",
-            .{
-                fmt,
-                width,
-                height,
-                id,
-                bytes,
-            },
-        );
-    } else {
-        var n: usize = 4096;
-
-        try tty.print(
-            "\x1b_Gf={d},s={d},v={d},i={d},m=1;{s}\x1b\\",
-            .{ fmt, width, height, id, bytes[0..n] },
-        );
-        while (n < bytes.len) : (n += 4096) {
-            const end: usize = @min(n + 4096, bytes.len);
-            const m: u2 = if (end == bytes.len) 0 else 1;
-            try tty.print(
-                "\x1b_Gm={d};{s}\x1b\\",
-                .{
-                    m,
-                    bytes[n..end],
-                },
-            );
-        }
-    }
+    try cmd.writeChunked(tty, bytes);
 
     try tty.flush();
     return .{
@@ -1360,9 +1290,48 @@ pub fn loadImage(
     return self.transmitImage(alloc, tty, bytes, @intCast(width), @intCast(height), .png);
 }
 
+fn graphicsFormat(format: Image.TransmitFormat) kitty.Format {
+    return switch (format) {
+        .rgb => .rgb,
+        .rgba => .rgba,
+        .png => .png,
+    };
+}
+
+fn writePlacement(tty: *std.Io.Writer, img: Image.Placement) std.Io.Writer.Error!void {
+    const opts = img.options;
+    const offset = opts.pixel_offset;
+    const clip = opts.clip_region orelse @as(@TypeOf(opts.clip_region.?), .{});
+    const size = opts.size orelse @as(@TypeOf(opts.size.?), .{});
+    const cmd: kitty.Command = .{
+        .op = .{ .place = .{
+            .offset_x = widen(if (offset) |o| o.x else null),
+            .offset_y = widen(if (offset) |o| o.y else null),
+            .source_x = widen(clip.x),
+            .source_y = widen(clip.y),
+            .source_width = widen(clip.width),
+            .source_height = widen(clip.height),
+            .rows = widen(size.rows),
+            .columns = widen(size.cols),
+            .z_index = opts.z_index,
+            .cursor = .stay,
+        } },
+        .image_id = img.img_id,
+    };
+    try cmd.write(tty, null);
+}
+
+fn widen(value: ?u16) ?u32 {
+    return if (value) |v| v else null;
+}
+
 /// deletes an image from the terminal's memory
 pub fn freeImage(_: *const Vaxis, tty: *std.Io.Writer, id: u32) void {
-    tty.print("\x1b_Ga=d,d=I,i={d};\x1b\\", .{id}) catch |err| {
+    const cmd: kitty.Command = .{
+        .op = .{ .delete = .{ .target = .image, .free = true } },
+        .image_id = id,
+    };
+    cmd.write(tty, "") catch |err| {
         log.err("couldn't delete image {d}: {}", .{ id, err });
         return;
     };
@@ -1642,38 +1611,7 @@ pub fn prettyPrint(self: *Vaxis, tty: *std.Io.Writer) !void {
             }
         }
 
-        if (cell.image) |img| {
-            try tty.print(
-                ctlseqs.kitty_graphics_preamble,
-                .{img.img_id},
-            );
-            if (img.options.pixel_offset) |offset| {
-                try tty.print(
-                    ",X={d},Y={d}",
-                    .{ offset.x, offset.y },
-                );
-            }
-            if (img.options.clip_region) |clip| {
-                if (clip.x) |x|
-                    try tty.print(",x={d}", .{x});
-                if (clip.y) |y|
-                    try tty.print(",y={d}", .{y});
-                if (clip.width) |width|
-                    try tty.print(",w={d}", .{width});
-                if (clip.height) |height|
-                    try tty.print(",h={d}", .{height});
-            }
-            if (img.options.size) |size| {
-                if (size.rows) |rows|
-                    try tty.print(",r={d}", .{rows});
-                if (size.cols) |cols|
-                    try tty.print(",c={d}", .{cols});
-            }
-            if (img.options.z_index) |z| {
-                try tty.print(",z={d}", .{z});
-            }
-            try tty.writeAll(ctlseqs.kitty_graphics_closing);
-        }
+        if (cell.image) |img| try writePlacement(tty, img);
 
         // something is different, so let's loop through everything and
         // find out what
@@ -2073,6 +2011,60 @@ test "transmitPreEncodedImage: a payload of exactly one chunk ends the transfer"
     const payload: [4096]u8 = @splat('A');
     _ = try vx.transmitPreEncodedImage(&writer.writer, &payload, 32, 24, .rgba);
     try std.testing.expectEqualStrings("\x1b_Gf=32,s=32,v=24,i=1;" ++ payload ++ "\x1b\\", writer.written());
+}
+
+test "image commands: transmit, place and free" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.caps.kitty_graphics = true;
+
+    _ = try vx.transmitLocalImagePath(alloc, &writer.writer, "/tmp/x.png", 3, 2, .file, .rgb);
+    _ = try vx.transmitLocalImagePath(alloc, &writer.writer, "/tmp/x.png", 3, 2, .temp_file, .rgba);
+    _ = try vx.transmitLocalImagePath(alloc, &writer.writer, "/tmp/x.png", 3, 2, .shared_mem, .png);
+    try std.testing.expectEqualStrings(
+        "\x1b_Gf=24,s=3,v=2,i=1,t=f;L3RtcC94LnBuZw==\x1b\\" ++
+            "\x1b_Gf=32,s=3,v=2,i=2,t=t;L3RtcC94LnBuZw==\x1b\\" ++
+            "\x1b_Gf=100,i=3,t=s;L3RtcC94LnBuZw==\x1b\\",
+        writer.written(),
+    );
+    writer.clearRetainingCapacity();
+
+    const payload: [5000]u8 = @splat('A');
+    _ = try vx.transmitPreEncodedImage(&writer.writer, &payload, 1, 1, .rgba);
+    try std.testing.expectEqualStrings(
+        "\x1b_Gf=32,s=1,v=1,i=4,m=1;" ++ payload[0..4096] ++ "\x1b\\" ++
+            "\x1b_Gm=0;" ++ payload[4096..] ++ "\x1b\\",
+        writer.written(),
+    );
+    writer.clearRetainingCapacity();
+
+    vx.freeImage(&writer.writer, 9);
+    try std.testing.expectEqualStrings("\x1b_Ga=d,d=I,i=9;\x1b\\", writer.written());
+    writer.clearRetainingCapacity();
+
+    try vx.resize(alloc, &writer.writer, .{ .rows = 2, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    writer.clearRetainingCapacity();
+    const placement: Image.Placement = .{ .img_id = 5, .options = .{
+        .pixel_offset = .{ .x = 1, .y = 2 },
+        .clip_region = .{ .x = 3, .y = 4, .width = 5, .height = 6 },
+        .size = .{ .rows = 7, .cols = 8 },
+        .z_index = -1,
+    } };
+    vx.window().writeCell(1, 0, .{ .image = placement });
+    const placed = "\x1b_Ga=p,i=5,X=1,Y=2,x=3,y=4,w=5,h=6,r=7,c=8,z=-1,C=1\x1b\\";
+
+    try vx.render(&writer.writer);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1b_Ga=d\x1b\\") != null);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), placed) != null);
+    writer.clearRetainingCapacity();
+
+    try vx.prettyPrint(&writer.writer);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), placed) != null);
 }
 
 fn testResizeAllocationFailures(allocator: std.mem.Allocator) !void {

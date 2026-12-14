@@ -152,8 +152,6 @@ pub const clipboard_paste_events_reset = "\x1b[?5522l";
 
 // Kitty graphics
 pub const kitty_graphics_clear = "\x1b_Ga=d\x1b\\";
-pub const kitty_graphics_preamble = "\x1b_Ga=p,i={d}";
-pub const kitty_graphics_closing = ",C=1\x1b\\";
 
 // Color control sequences
 pub const osc4_query = "\x1b]4;{d};?\x1b\\"; // color index {d}
