@@ -27,6 +27,7 @@ const checks = [_]harness.Check{
     .{ .name = "free", .run = free },
     .{ .name = "render_is_quiet", .run = renderIsQuiet },
     .{ .name = "render_shows_image", .run = renderShowsImage },
+    .{ .name = "render_moves_image", .run = renderMovesImage },
 };
 
 const no_graphics: Result = .{ .skip = "no kitty graphics" };
@@ -158,6 +159,27 @@ fn renderShowsImage(h: *Harness) !Result {
     try img.draw(h.vx.window().child(.{ .width = 8, .height = 4 }), .{});
     const seen = try h.confirm("Is there a red square in the top-left corner? [y/n]");
     return if (seen) .pass else .{ .fail = "no red square" };
+}
+
+fn renderMovesImage(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics) return no_graphics;
+    const img = try transmitSquare(h);
+    defer h.vx.freeImage(h.writer(), img.id);
+    const win = h.vx.window();
+    const square: vaxis.Window.ChildOptions = .{ .width = 8, .height = 4 };
+    var right = square;
+    right.x_off = 20;
+    var below = square;
+    below.y_off = 6;
+
+    try img.draw(win.child(square), .{});
+    try img.draw(win.child(right), .{});
+    try h.vx.render(h.writer());
+    win.clear();
+    try img.draw(win.child(square), .{});
+    try img.draw(win.child(below), .{});
+    const seen = try h.confirm("Two red squares, one at the top left and one a few rows below it, and none to their right? [y/n]");
+    return if (seen) .pass else .{ .fail = "wrong squares after a move" };
 }
 
 fn transmitSquare(h: *Harness) !vaxis.Image {
