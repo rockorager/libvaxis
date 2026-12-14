@@ -262,6 +262,19 @@ const CWindow = struct { allocator: *AllocatorState, window: Window, strings: *G
 const CTextInput = struct { allocator: AllocatorState, input: TextInput, snapshot: ?[]u8 = null };
 const CImage = struct { allocator: AllocatorState, image: Image };
 pub const CImageDrawOptions = extern struct { scale: c_int, z_index: i32, has_z_index: bool };
+pub const CTransmit = extern struct {
+    source: i32,
+    data: ?[*]const u8,
+    length: usize,
+    size: u32,
+    offset: u32,
+    format: i32,
+    width: u16,
+    height: u16,
+    compress: bool,
+    transient: bool,
+    quiet: u8,
+};
 pub const CImageDelete = extern struct {
     target: i32,
     id: u32,
@@ -1141,6 +1154,76 @@ pub fn runtime_transmit_image_base64(runtime: ?*CRuntime, data: ?[*]const u8, le
     out.?.* = handle;
     return .ok;
 }
+pub fn runtime_transmit(runtime: ?*CRuntime, transmit: ?*const CTransmit, out: ?*?*CImage) callconv(.c) Result {
+    const r = runtime orelse return .err_invalid;
+    const t = transmit orelse return .err_invalid;
+    const args = transmitArgs(t.*) orelse return .err_invalid;
+    const allocator = r.allocator.get();
+    const handle = prepareImage(r, out) catch |err| return if (err == error.OutOfMemory) .err_oom else .err_invalid;
+    const img = r.vx.?.transmit(allocator, r.tty.tty.?.writer(), args.source, args.opts) catch |err| {
+        allocator.destroy(handle);
+        return switch (err) {
+            error.OutOfMemory => .err_oom,
+            error.InvalidImageSize, error.CompressionNeedsBytes, error.ImageTooLarge => .err_invalid,
+            error.NoGraphicsCapability => .err_state,
+            else => .err_io,
+        };
+    };
+    handle.* = .{ .allocator = r.allocator, .image = img };
+    out.?.* = handle;
+    return .ok;
+}
+
+fn transmitArgs(t: CTransmit) ?struct { source: Vaxis.TransmitSource, opts: Vaxis.TransmitOptions } {
+    const data = sliceFrom(t.data, t.length) orelse return null;
+    if (t.format < 0 or t.format > 2 or t.quiet > 2) return null;
+    const region: Vaxis.TransmitSource.Region = .{
+        .path = data,
+        .size = if (t.size == 0) null else t.size,
+        .offset = if (t.offset == 0) null else t.offset,
+    };
+    const Tag = std.meta.Tag(Vaxis.TransmitSource);
+    if (t.source < 0 or t.source > @backingInt(Tag.shared_memory)) return null;
+    return .{
+        .source = switch (@as(Tag, @fromBackingInt(@intCast(t.source)))) {
+            .bytes => .{ .bytes = data },
+            .base64 => .{ .base64 = data },
+            .file => .{ .file = region },
+            .temp_file => .{ .temp_file = region },
+            .shared_memory => .{ .shared_memory = region },
+        },
+        .opts = .{
+            .format = @fromBackingInt(@intCast(t.format)),
+            .width = t.width,
+            .height = t.height,
+            .compress = t.compress,
+            .transient = t.transient,
+            .quiet = @fromBackingInt(@intCast(t.quiet)),
+        },
+    };
+}
+
+test "transmitArgs" {
+    const path = "/tmp/x";
+    const base: CTransmit = .{ .source = 2, .data = path, .length = path.len, .size = 10, .offset = 0, .format = 1, .width = 3, .height = 2, .compress = false, .transient = true, .quiet = 1 };
+    const args = transmitArgs(base).?;
+    try testing.expectEqualDeep(Vaxis.TransmitSource{ .file = .{ .path = path, .size = 10 } }, args.source);
+    try testing.expectEqualDeep(Vaxis.TransmitOptions{ .format = .rgba, .width = 3, .height = 2, .transient = true }, args.opts);
+    var t = base;
+    t.source = 0;
+    try testing.expectEqualDeep(Vaxis.TransmitSource{ .bytes = path }, transmitArgs(t).?.source);
+    t.source = 5;
+    try testing.expectEqual(null, transmitArgs(t));
+    t = base;
+    t.format = 3;
+    try testing.expectEqual(null, transmitArgs(t));
+    t = base;
+    t.quiet = 2;
+    try testing.expectEqual(kitty.Quiet.all, transmitArgs(t).?.opts.quiet);
+    t.quiet = 3;
+    try testing.expectEqual(null, transmitArgs(t));
+}
+
 pub fn runtime_free_transmitted_image(runtime: ?*CRuntime, id: u32) callconv(.c) void {
     if (runtime) |r| r.vx.?.freeImage(r.tty.tty.?.writer(), id);
 }
@@ -1642,6 +1725,25 @@ test "c api: conformance with vaxis.h" {
             asInt(@field(c, "VAXIS_GRAPHICS_" ++ comptimeUpper(name))),
             value,
         );
+    }
+
+    inline for (@typeInfo(vaxis.Image.TransmitFormat).@"enum".field_names, @typeInfo(vaxis.Image.TransmitFormat).@"enum".field_values) |name, value| {
+        try testing.expectEqual(
+            asInt(@field(c, "VAXIS_IMAGE_" ++ comptimeUpper(name))),
+            value,
+        );
+    }
+
+    const SourceTag = std.meta.Tag(Vaxis.TransmitSource);
+    inline for (@typeInfo(SourceTag).@"enum".field_names, @typeInfo(SourceTag).@"enum".field_values) |name, value| {
+        try testing.expectEqual(
+            asInt(@field(c, "VAXIS_TRANSMIT_" ++ comptimeUpper(name))),
+            value,
+        );
+    }
+    try testing.expectEqual(@sizeOf(c.vaxis_transmit), @sizeOf(CTransmit));
+    inline for (@typeInfo(CTransmit).@"struct".field_names) |name| {
+        try testing.expectEqual(@offsetOf(c.vaxis_transmit, name), @offsetOf(CTransmit, name));
     }
 
     const DeleteTag = std.meta.Tag(Vaxis.DeleteTarget);

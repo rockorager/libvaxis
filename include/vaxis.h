@@ -518,6 +518,36 @@ vaxis_result vaxis_runtime_transmit_image_base64(vaxis_runtime *runtime,
 void vaxis_runtime_free_transmitted_image(vaxis_runtime *runtime,
                                           uint32_t image_id);
 
+/* Where vaxis_runtime_transmit reads image data from */
+#define VAXIS_TRANSMIT_BYTES 0  /* pixels or a PNG file in `data` */
+#define VAXIS_TRANSMIT_BASE64 1 /* the same, already base64-encoded */
+#define VAXIS_TRANSMIT_FILE 2   /* a file at the path in `data` */
+#define VAXIS_TRANSMIT_TEMP_FILE 3 /* a file the terminal deletes after reading;
+                                    * its path must contain
+                                    * "tty-graphics-protocol" */
+#define VAXIS_TRANSMIT_SHARED_MEMORY 4 /* a POSIX shared memory object */
+/* `format` is a vaxis_image_format. `size` and `offset` select part of a file
+ * or shared memory object, and 0 means none. `compress` sends BYTES
+ * zlib-compressed. `transient` tells the terminal the image is shown
+ * briefly. `quiet` is 0 for every reply, 1 for errors only (the default
+ * elsewhere), and 2 for none. */
+typedef struct {
+  int32_t source;
+  const uint8_t *data;
+  size_t length;
+  uint32_t size;
+  uint32_t offset;
+  int32_t format;
+  uint16_t width;
+  uint16_t height;
+  bool compress;
+  bool transient;
+  uint8_t quiet;
+} vaxis_transmit;
+vaxis_result vaxis_runtime_transmit(vaxis_runtime *runtime,
+                                    const vaxis_transmit *transmit,
+                                    vaxis_image **image);
+
 /* Which placements vaxis_runtime_delete_images deletes */
 #define VAXIS_DELETE_VISIBLE 0  /* every placement on screen */
 #define VAXIS_DELETE_IMAGE 1    /* image `id`, or one placement */
