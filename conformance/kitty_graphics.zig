@@ -29,6 +29,7 @@ const checks = [_]harness.Check{
     .{ .name = "transmit_compressed_png", .run = transmitCompressedPng },
     .{ .name = "transmit_region", .run = transmitRegion },
     .{ .name = "transmit_transient", .run = transmitTransient },
+    .{ .name = "transmit_number", .run = transmitNumber },
     .{ .name = "free", .run = free },
     .{ .name = "render_is_quiet", .run = renderIsQuiet },
     .{ .name = "render_shows_image", .run = renderShowsImage },
@@ -198,6 +199,18 @@ fn transmitTransient(h: *Harness) !Result {
     const img = try h.vx.transmit(h.arena, h.writer(), .{ .bytes = &pixels }, .{ .format = .rgba, .width = 4, .height = 4, .transient = true });
     defer h.vx.freeImage(h.writer(), img.id);
     return expectReplies(h, &.{});
+}
+
+fn transmitNumber(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics) return no_graphics;
+    const pixels: [4 * 4 * 4]u8 = @splat(0x80);
+    var img = try h.vx.transmit(h.arena, h.writer(), .{ .bytes = &pixels }, .{ .format = .rgba, .width = 4, .height = 4, .number = 13 });
+    const replies = try graphicsReplies(h);
+    for (replies) |reply| _ = img.resolve(reply);
+    if (img.id == 0) return .{ .fail = try std.fmt.allocPrint(h.arena, "want a reply with I=13, got {f}", .{fmtReplies(replies)}) };
+    h.vx.freeImage(h.writer(), img.id);
+    if (replies.len != 1) return .{ .fail = try std.fmt.allocPrint(h.arena, "want one reply, got {f}", .{fmtReplies(replies)}) };
+    return .pass;
 }
 
 fn free(h: *Harness) !Result {

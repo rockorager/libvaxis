@@ -277,6 +277,7 @@ pub const CTransmit = extern struct {
     compress: bool,
     transient: bool,
     quiet: u8,
+    number: u32,
 };
 pub const CImageDelete = extern struct {
     target: i32,
@@ -645,6 +646,11 @@ pub fn image_free(image: ?*CImage) callconv(.c) void {
 }
 pub fn image_id(image: ?*const CImage) callconv(.c) u32 {
     return if (image) |i| i.image.imageId() else 0;
+}
+pub fn image_resolve(image: ?*CImage, event: ?*const CEvent) callconv(.c) bool {
+    const i = image orelse return false;
+    const reply = graphicsReplyOf(event) orelse return false;
+    return i.image.resolve(reply.*);
 }
 pub fn image_draw(image: ?*const CImage, window: ?*CWindow, opts: CImageDrawOptions) callconv(.c) Result {
     const i = image orelse return .err_invalid;
@@ -1203,13 +1209,14 @@ fn transmitArgs(t: CTransmit) ?struct { source: Vaxis.TransmitSource, opts: Vaxi
             .compress = t.compress,
             .transient = t.transient,
             .quiet = @fromBackingInt(@intCast(t.quiet)),
+            .number = if (t.number == 0) null else t.number,
         },
     };
 }
 
 test "transmitArgs" {
     const path = "/tmp/x";
-    const base: CTransmit = .{ .source = 2, .data = path, .length = path.len, .size = 10, .offset = 0, .format = 1, .width = 3, .height = 2, .compress = false, .transient = true, .quiet = 1 };
+    const base: CTransmit = .{ .source = 2, .data = path, .length = path.len, .size = 10, .offset = 0, .format = 1, .width = 3, .height = 2, .compress = false, .transient = true, .quiet = 1, .number = 0 };
     const args = transmitArgs(base).?;
     try testing.expectEqualDeep(Vaxis.TransmitSource{ .file = .{ .path = path, .size = 10 } }, args.source);
     try testing.expectEqualDeep(Vaxis.TransmitOptions{ .format = .rgba, .width = 3, .height = 2, .transient = true }, args.opts);
@@ -1226,6 +1233,20 @@ test "transmitArgs" {
     try testing.expectEqual(kitty.Quiet.all, transmitArgs(t).?.opts.quiet);
     t.quiet = 3;
     try testing.expectEqual(null, transmitArgs(t));
+    t = base;
+    try testing.expectEqual(null, transmitArgs(t).?.opts.number);
+    t.number = 7;
+    try testing.expectEqual(7, transmitArgs(t).?.opts.number);
+}
+
+test "image_resolve" {
+    var image: CImage = .{ .allocator = undefined, .image = .{ .id = 0, .number = 7, .width = 1, .height = 1 } };
+    var event: CEvent = .{ .type = .graphics_reply, .graphics_reply = .{ .image_id = 9, .image_number = 8 } };
+    try testing.expect(!image_resolve(&image, &event));
+    event.graphics_reply.image_number = 7;
+    try testing.expect(image_resolve(&image, &event));
+    try testing.expectEqual(9, image_id(&image));
+    try testing.expect(!image_resolve(&image, null));
 }
 
 pub fn runtime_free_transmitted_image(runtime: ?*CRuntime, id: u32) callconv(.c) void {

@@ -3,6 +3,7 @@ const fmt = std.fmt;
 const math = std.math;
 
 const Window = @import("Window.zig");
+const kitty = @import("graphics/kitty.zig");
 
 const Image = @This();
 
@@ -73,7 +74,10 @@ pub const DrawOptions = struct {
 };
 
 /// unique identifier for this image. This will be managed by the screen.
+/// 0 while the terminal has not yet replied with the id for `number`.
 id: u32,
+/// The image number (I) sent with the image, or 0 for none
+number: u32 = 0,
 
 /// width in pixels
 width: u16,
@@ -90,7 +94,18 @@ pub fn imageId(self: Image) u32 {
     return self.id;
 }
 
+/// Takes the image's id from the terminal's reply to its number. Returns
+/// whether the reply was that reply.
+pub fn resolve(self: *Image, reply: kitty.Status) bool {
+    if (self.id != 0 or self.number == 0) return false;
+    if (reply.image_number != self.number or reply.err != null) return false;
+    self.id = reply.image_id;
+    return true;
+}
+
+/// Draws nothing while the id is 0, as for an image waiting for its id
 pub fn draw(self: Image, win: Window, opts: DrawOptions) !void {
+    if (self.id == 0) return;
     var p_opts = opts;
     switch (opts.scale) {
         .none => {},
@@ -195,4 +210,15 @@ pub fn cellSize(self: Image, win: Window) !CellSize {
 
 test {
     std.testing.refAllDecls(@This());
+}
+
+test "resolve takes the id from the reply to its number" {
+    var img: Image = .{ .id = 0, .number = 7, .width = 1, .height = 1 };
+    try std.testing.expect(!img.resolve(.{ .image_id = 99, .image_number = 8 }));
+    try std.testing.expect(!img.resolve(.{ .image_id = 99, .image_number = 7, .err = .invalid }));
+    try std.testing.expectEqual(0, img.id);
+    try std.testing.expect(img.resolve(.{ .image_id = 99, .image_number = 7 }));
+    try std.testing.expectEqual(99, img.id);
+    try std.testing.expect(!img.resolve(.{ .image_id = 100, .image_number = 7 }));
+    try std.testing.expectEqual(99, img.id);
 }
