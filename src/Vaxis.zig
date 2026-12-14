@@ -1262,7 +1262,7 @@ pub fn transmitPreEncodedImage(
         .png => 100,
     };
 
-    if (bytes.len < 4096) {
+    if (bytes.len <= 4096) {
         try tty.print(
             "\x1b_Gf={d},s={d},v={d},i={d};{s}\x1b\\",
             .{
@@ -2058,6 +2058,21 @@ test "loadImage: sends a PNG as it is, sized from its header" {
     try std.testing.expectEqualStrings(expected, writer.written());
 
     try std.testing.expectError(error.UnsupportedImageFormat, vx.loadImage(alloc, &writer.writer, .{ .mem = "GIF89a" ++ @as([18]u8, @splat(0)) }));
+}
+
+test "transmitPreEncodedImage: a payload of exactly one chunk ends the transfer" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.caps.kitty_graphics = true;
+
+    const payload: [4096]u8 = @splat('A');
+    _ = try vx.transmitPreEncodedImage(&writer.writer, &payload, 32, 24, .rgba);
+    try std.testing.expectEqualStrings("\x1b_Gf=32,s=32,v=24,i=1;" ++ payload ++ "\x1b\\", writer.written());
 }
 
 fn testResizeAllocationFailures(allocator: std.mem.Allocator) !void {
