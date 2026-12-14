@@ -18,6 +18,8 @@ comptime {
 
 pub const Result = union(enum) {
     pass,
+    /// A pass with something to report
+    note: []const u8,
     fail: []const u8,
     skip: []const u8,
 };
@@ -133,6 +135,10 @@ pub fn run(init: std.process.Init, checks: []const Check) !u8 {
             passed += 1;
             try w.print("PASS {s}\n", .{o.name});
         },
+        .note => |msg| {
+            passed += 1;
+            try w.print("PASS {s}: {s}\n", .{ o.name, msg });
+        },
         .fail => |msg| {
             failed += 1;
             try w.print("FAIL {s}: {s}\n", .{ o.name, msg });
@@ -194,6 +200,7 @@ fn runChecks(init: std.process.Init, checks: []const Check, opts: Options, ident
         };
         try outcomes.append(persistent, .{ .name = check.name, .result = switch (result) {
             .pass => .pass,
+            .note => |msg| .{ .note = try persistent.dupe(u8, msg) },
             .fail => |msg| .{ .fail = try persistent.dupe(u8, msg) },
             .skip => |msg| .{ .skip = try persistent.dupe(u8, msg) },
         } });

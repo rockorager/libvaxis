@@ -716,6 +716,10 @@ inline fn parseApc(input: []const u8) Result {
                 .event = if (reply.result == .ok) .cap_kitty_graphics else null,
                 .n = sequence.len,
             };
+            if (reply.image_id == ctlseqs.kitty_graphics_feature_query_id) {
+                const features = kitty.Features.fromReply(reply.keys) orelse return .{ .event = null, .n = sequence.len };
+                return .{ .event = .{ .cap_kitty_graphics_features = features }, .n = sequence.len };
+            }
             return .{ .event = .{ .graphics_reply = reply.status() }, .n = sequence.len };
         },
         else => return .{
@@ -2701,6 +2705,9 @@ test "parse: graphics replies" {
         .{ "\x1b_Gi=9;EBOGUS\x1b\\", .{ .graphics_reply = .{ .image_id = 9, .err = .unknown } } },
         .{ "\x1b_Gi=4294967295;OK\x1b\\", .cap_kitty_graphics },
         .{ "\x1b_Gi=4294967295;EINVAL:bad\x1b\\", null },
+        .{ "\x1b_Gi=4294967294,e=T,C=1,U=1;OK\x1b\\", .{ .cap_kitty_graphics_features = .{ .placeholders = true } } },
+        .{ "\x1b_Gi=4294967294;EINVAL:bad\x1b\\", null },
+        .{ "\x1b_Gi=4294967294;OK\x1b\\", null },
         .{ "\x1b_Gi=7\x1b\\", null },
         .{ "\x1b_Gi=x;OK\x1b\\", null },
     };

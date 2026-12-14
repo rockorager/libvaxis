@@ -233,6 +233,56 @@ pub const Delete = struct {
     }
 };
 
+/// Protocol features a terminal may lack, learned from feature query replies.
+/// Features from before kitty 0.28 (p, q, I and C=1) have no flag: vaxis
+/// relies on them whenever the terminal has graphics.
+pub const Features = packed struct(u8) {
+    /// U=1: virtual placements shown through Unicode placeholders
+    placeholders: bool = false,
+    /// P: placements relative to another placement
+    relative: bool = false,
+    /// a=f and a=a
+    animation: bool = false,
+    /// a=c
+    compose: bool = false,
+    /// d=r and d=R
+    delete_range: bool = false,
+    /// o=z
+    compression: bool = false,
+    /// f=8, and in kitty f=16 with it
+    indexed: bool = false,
+    /// N=1
+    transient_hint: bool = false,
+
+    /// Reads the features a feature query reply confirms from its keys, or
+    /// null when the reply has no e key and so answers no feature query
+    pub fn fromReply(keys: []const u8) ?Features {
+        var action: ?u8 = null;
+        var features: Features = .{};
+        var it = std.mem.splitScalar(u8, keys, ',');
+        while (it.next()) |pair| {
+            if (pair.len < 3 or pair[1] != '=') continue;
+            const value = pair[2..];
+            switch (pair[0]) {
+                'e' => action = value[0],
+                'U' => features.placeholders = true,
+                'P' => features.relative = true,
+                'd' => features.delete_range = std.mem.eql(u8, value, "r"),
+                'o' => features.compression = true,
+                'f' => features.indexed = std.mem.eql(u8, value, "8"),
+                'N' => features.transient_hint = true,
+                else => {},
+            }
+        }
+        switch (action orelse return null) {
+            'f' => features.animation = true,
+            'c' => features.compose = true,
+            else => {},
+        }
+        return features;
+    }
+};
+
 /// a=q: checks support without storing anything. With `feature` set, the
 /// terminal replies with the keys it supports for that action.
 pub const Query = struct {
@@ -687,6 +737,24 @@ test "write: transmit and place" {
         .image_id = 1,
         .quiet = .ok,
     }, "AA==");
+}
+
+test "Features.fromReply" {
+    const cases = [_]struct { []const u8, ?Features }{
+        .{ "i=31,e=T,C=1,U=1", .{ .placeholders = true } },
+        .{ "i=31,e=T,C=1", .{} },
+        .{ "i=31,e=p,P=1", .{ .relative = true } },
+        .{ "i=31,e=f", .{ .animation = true } },
+        .{ "i=31,e=c", .{ .compose = true } },
+        .{ "i=31,e=d,d=r", .{ .delete_range = true } },
+        .{ "i=31,e=t,o=z,f=8,N=1", .{ .compression = true, .indexed = true, .transient_hint = true } },
+        .{ "i=31,e=t,f=16", .{} },
+        .{ "i=31", null },
+    };
+    for (cases) |case| {
+        const keys, const expected = case;
+        try std.testing.expectEqual(expected, Features.fromReply(keys));
+    }
 }
 
 test "write: query" {

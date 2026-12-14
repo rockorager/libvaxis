@@ -15,6 +15,8 @@ pub const csi_u_query = "\x1b[?u";
 /// The capability query's image id. Its reply is not a graphics_reply
 /// event, so apps must not use this id.
 pub const kitty_graphics_query_id: u32 = std.math.maxInt(u32);
+/// The image id of every kitty graphics feature query. Apps must not use it.
+pub const kitty_graphics_feature_query_id: u32 = kitty_graphics_query_id - 1;
 /// The spec's query: a 1x1 RGB image. A query with no image data gets
 /// EINVAL.
 pub const kitty_graphics_query = std.fmt.comptimePrint(

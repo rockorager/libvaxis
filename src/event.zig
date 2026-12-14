@@ -35,6 +35,8 @@ pub const Event = union(enum) {
     // these are delivered as discovered terminal capabilities
     cap_kitty_keyboard,
     cap_kitty_graphics,
+    /// Features confirmed by one kitty graphics feature query reply
+    cap_kitty_graphics_features: kitty.Features,
     cap_rgb,
     cap_sgr_pixels,
     cap_unicode,
