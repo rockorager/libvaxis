@@ -34,6 +34,8 @@ const checks = [_]harness.Check{
     .{ .name = "render_is_quiet", .run = renderIsQuiet },
     .{ .name = "render_shows_image", .run = renderShowsImage },
     .{ .name = "render_moves_image", .run = renderMovesImage },
+    .{ .name = "placeholder_shows_image", .run = placeholderShowsImage },
+    .{ .name = "placeholder_clips_image", .run = placeholderClipsImage },
     .{ .name = "delete_keeps_data", .run = deleteKeepsData },
     .{ .name = "delete_range", .run = deleteRange },
     .{ .name = "delete_selectors", .run = deleteSelectors },
@@ -241,6 +243,28 @@ fn renderShowsImage(h: *Harness) !Result {
     try img.draw(h.vx.window().child(.{ .width = 8, .height = 4 }), .{});
     const seen = try h.confirm("Is there a red square in the top-left corner? [y/n]");
     return if (seen) .pass else .{ .fail = "no red square" };
+}
+
+fn placeholderShowsImage(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics_features.placeholders) return .{ .skip = "no placeholders" };
+    const img = try transmitSquare(h);
+    defer h.vx.freeImage(h.writer(), img.id);
+    try img.draw(h.vx.window(), .{ .placeholder = true, .size = .{ .rows = 4, .cols = 8 } });
+    const seen = try h.confirm("Is there a red square in the top-left corner? [y/n]");
+    return if (seen) .pass else .{ .fail = "no red square" };
+}
+
+fn placeholderClipsImage(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics_features.placeholders) return .{ .skip = "no placeholders" };
+    var pixels: [32 * 32 * 4]u8 = undefined;
+    // Red only in the left quarter, so scaling blurs the red edge inside
+    // the hidden half
+    for (0..32 * 32) |i| pixels[i * 4 ..][0..4].* = if (i % 32 < 8) .{ 0xff, 0, 0, 0xff } else .{ 0, 0, 0xff, 0xff };
+    const img = try h.vx.transmitImage(h.arena, h.writer(), &pixels, 32, 32, .rgba);
+    defer h.vx.freeImage(h.writer(), img.id);
+    try img.draw(h.vx.window().child(.{ .x_off = -4 }), .{ .placeholder = true, .size = .{ .rows = 4, .cols = 8 } });
+    const seen = try h.confirm("Is there a blue rectangle in the top-left corner, with no red? [y/n]");
+    return if (seen) .pass else .{ .fail = "the left half was not hidden" };
 }
 
 fn renderMovesImage(h: *Harness) !Result {

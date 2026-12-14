@@ -264,7 +264,7 @@ const CScreen = struct { allocator: AllocatorState, screen: Screen, strings: Gra
 const CWindow = struct { allocator: *AllocatorState, window: Window, strings: *GraphemeStore };
 const CTextInput = struct { allocator: AllocatorState, input: TextInput, snapshot: ?[]u8 = null };
 const CImage = struct { allocator: AllocatorState, image: Image };
-pub const CImageDrawOptions = extern struct { scale: c_int, z_index: i32, has_z_index: bool };
+pub const CImageDrawOptions = extern struct { scale: c_int, z_index: i32, has_z_index: bool, placeholder: bool };
 pub const CTransmit = extern struct {
     source: i32,
     data: ?[*]const u8,
@@ -656,7 +656,11 @@ pub fn image_draw(image: ?*const CImage, window: ?*CWindow, opts: CImageDrawOpti
     const i = image orelse return .err_invalid;
     const w = window orelse return .err_invalid;
     if (opts.scale < 0 or opts.scale > 3) return .err_invalid;
-    i.image.draw(w.window, .{ .scale = @fromBackingInt(@intCast(opts.scale)), .z_index = if (opts.has_z_index) opts.z_index else null }) catch return .err_range;
+    i.image.draw(w.window, .{
+        .scale = @fromBackingInt(@intCast(opts.scale)),
+        .z_index = if (opts.has_z_index) opts.z_index else null,
+        .placeholder = opts.placeholder,
+    }) catch return .err_range;
     return .ok;
 }
 pub fn image_cell_size(image: ?*const CImage, window: ?*const CWindow, cols: ?*u16, rows: ?*u16) callconv(.c) Result {

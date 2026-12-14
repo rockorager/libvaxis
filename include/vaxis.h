@@ -380,7 +380,15 @@ typedef enum VAXIS_ENUM_TYPED {
   VAXIS_IMAGE_SHARED_MEMORY = 2,
   VAXIS_IMAGE_MEDIUM_MAX_VALUE = VAXIS_ENUM_MAX_VALUE,
 } vaxis_image_medium;
-typedef struct { int32_t scale; int32_t z_index; bool has_z_index; } vaxis_image_draw_options;
+/* placeholder draws with Unicode placeholders: text cells the terminal shows
+ * as the image, which scroll and clip with the text. Check the
+ * VAXIS_GRAPHICS_FEATURE_PLACEHOLDERS capability first. */
+typedef struct {
+  int32_t scale;
+  int32_t z_index;
+  bool has_z_index;
+  bool placeholder;
+} vaxis_image_draw_options;
 /* An image value represents an already-transmitted Kitty image. Runtime
  * transmission functions assign the id; this constructor supports renderers
  * which perform transmission themselves. */

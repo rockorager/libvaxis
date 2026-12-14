@@ -30,6 +30,8 @@ pub const InternalCell = struct {
     image_options: u64 = 0,
     /// The terminal may have deleted this cell's placement
     image_stale: bool = false,
+    /// The cell is a Unicode placeholder, with no placement of its own
+    image_virtual: bool = false,
 
     pub fn eql(self: *const InternalCell, cell: *const Cell) bool {
         const image_id = if (cell.image) |img| img.img_id else 0;
@@ -49,6 +51,7 @@ pub const InternalCell = struct {
 fn optionsHash(img: Image.Placement) u64 {
     var hasher: std.hash.Wyhash = .init(0);
     std.hash.autoHash(&hasher, img.options);
+    std.hash.autoHash(&hasher, img.placeholder);
     return hasher.final();
 }
 
@@ -134,6 +137,7 @@ pub fn writeCell(
     self.buf[i].image_id = if (cell.image) |img| img.img_id else 0;
     self.buf[i].image_options = if (cell.image) |img| optionsHash(img) else 0;
     self.buf[i].image_stale = false;
+    self.buf[i].image_virtual = if (cell.image) |img| img.placeholder != null else false;
 }
 
 /// Replaces a cached cell string. The list grows to a power of two, not by
