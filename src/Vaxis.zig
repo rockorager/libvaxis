@@ -1170,10 +1170,7 @@ pub fn transmitLocalImagePath(
 
     const id = self.next_img_id;
 
-    const size = base64Encoder.calcSize(payload.len);
-    if (size >= 4096) return error.PathTooLong;
-
-    const buf = try allocator.alloc(u8, size);
+    const buf = try allocator.alloc(u8, base64Encoder.calcSize(payload.len));
     const encoded = base64Encoder.encode(buf, payload);
     defer allocator.free(buf);
 
@@ -1193,7 +1190,7 @@ pub fn transmitLocalImagePath(
         },
         .image_id = id,
     };
-    try cmd.write(tty, encoded);
+    try cmd.writeChunked(tty, encoded);
 
     try tty.flush();
     return .{
@@ -2065,6 +2062,35 @@ test "image commands: transmit, place and free" {
 
     try vx.prettyPrint(&writer.writer);
     try std.testing.expect(std.mem.indexOf(u8, writer.written(), placed) != null);
+}
+
+test "transmitLocalImagePath: sends a long path in chunks" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.caps.kitty_graphics = true;
+
+    var encoded: [base64Encoder.calcSize(4000)]u8 = undefined;
+    const path: [4000]u8 = @splat('a');
+
+    // 3072 bytes encode to exactly one chunk
+    const one = base64Encoder.encode(encoded[0..4096], path[0..3072]);
+    _ = try vx.transmitLocalImagePath(alloc, &writer.writer, path[0..3072], 1, 1, .file, .rgba);
+    try std.testing.expectEqualStrings("\x1b_Gf=32,s=1,v=1,i=1,t=f;", writer.written()[0..24]);
+    try std.testing.expectEqualStrings(one, writer.written()[24 .. writer.written().len - 2]);
+    try std.testing.expectEqualStrings("\x1b\\", writer.written()[writer.written().len - 2 ..]);
+    writer.clearRetainingCapacity();
+
+    const two = base64Encoder.encode(&encoded, &path);
+    _ = try vx.transmitLocalImagePath(alloc, &writer.writer, &path, 1, 1, .file, .rgba);
+    var expected: std.Io.Writer.Allocating = .init(alloc);
+    defer expected.deinit();
+    try expected.writer.print("\x1b_Gf=32,s=1,v=1,i=2,t=f,m=1;{s}\x1b\\\x1b_Gm=0;{s}\x1b\\", .{ two[0..4096], two[4096..] });
+    try std.testing.expectEqualStrings(expected.written(), writer.written());
 }
 
 fn testResizeAllocationFailures(allocator: std.mem.Allocator) !void {
