@@ -24,6 +24,10 @@ const checks = [_]harness.Check{
     .{ .name = "transmit_file", .run = transmitFile },
     .{ .name = "transmit_temp_file", .run = transmitTempFile },
     .{ .name = "transmit_corrupt_png", .run = transmitCorruptPng },
+    .{ .name = "transmit_compressed", .run = transmitCompressed },
+    .{ .name = "transmit_compressed_png", .run = transmitCompressedPng },
+    .{ .name = "transmit_region", .run = transmitRegion },
+    .{ .name = "transmit_transient", .run = transmitTransient },
     .{ .name = "free", .run = free },
     .{ .name = "render_is_quiet", .run = renderIsQuiet },
     .{ .name = "render_shows_image", .run = renderShowsImage },
@@ -132,6 +136,54 @@ fn transmitCorruptPng(h: *Harness) !Result {
     const replies = try graphicsReplies(h);
     if (replies.len == 1 and replies[0].image_id == img.id and replies[0].err != null) return .pass;
     return .{ .fail = try std.fmt.allocPrint(h.arena, "want one error for i={d}, got {f}", .{ img.id, fmtReplies(replies) }) };
+}
+
+fn transmitCompressed(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics) return no_graphics;
+    const pixels: [64 * 64 * 4]u8 = @splat(0x80);
+    const img = try h.vx.transmit(h.arena, h.writer(), .{ .bytes = &pixels }, .{ .format = .rgba, .width = 64, .height = 64, .compress = true });
+    defer h.vx.freeImage(h.writer(), img.id);
+    return expectReplies(h, &.{});
+}
+
+fn transmitCompressedPng(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics) return no_graphics;
+    const img = try h.vx.transmit(h.arena, h.writer(), .{ .bytes = png }, .{ .format = .png, .width = 0, .height = 0, .compress = true });
+    defer h.vx.freeImage(h.writer(), img.id);
+    return expectReplies(h, &.{});
+}
+
+/// Sends the pixels from the middle of a file, then asks for 4 bytes too few
+fn transmitRegion(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics) return no_graphics;
+    // A temporary file, since some terminals refuse plain files
+    const path = "/tmp/vaxis-conformance-region-tty-graphics-protocol.bin";
+    const padding: [16]u8 = @splat(0xff);
+    const pixels: [4 * 4 * 4]u8 = @splat(0x80);
+    const data = padding ++ pixels ++ padding;
+    defer std.Io.Dir.deleteFileAbsolute(h.io, path) catch {};
+    const opts: vaxis.Vaxis.TransmitOptions = .{ .format = .rgba, .width = 4, .height = 4 };
+
+    try std.Io.Dir.cwd().writeFile(h.io, .{ .sub_path = path, .data = &data });
+    const whole = try h.vx.transmit(h.arena, h.writer(), .{ .temp_file = .{ .path = path, .size = pixels.len, .offset = padding.len } }, opts);
+    defer h.vx.freeImage(h.writer(), whole.id);
+    const result = try expectReplies(h, &.{});
+    if (result != .pass) return result;
+
+    try std.Io.Dir.cwd().writeFile(h.io, .{ .sub_path = path, .data = &data });
+    const short = try h.vx.transmit(h.arena, h.writer(), .{ .temp_file = .{ .path = path, .size = pixels.len - 4, .offset = padding.len } }, opts);
+    defer h.vx.freeImage(h.writer(), short.id);
+    const replies = try graphicsReplies(h);
+    if (replies.len == 1 and replies[0].image_id == short.id and replies[0].err != null) return .pass;
+    return .{ .fail = try std.fmt.allocPrint(h.arena, "want one error for a short read of i={d}, got {f}", .{ short.id, fmtReplies(replies) }) };
+}
+
+fn transmitTransient(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics) return no_graphics;
+    const pixels: [4 * 4 * 4]u8 = @splat(0x80);
+    const img = try h.vx.transmit(h.arena, h.writer(), .{ .bytes = &pixels }, .{ .format = .rgba, .width = 4, .height = 4, .transient = true });
+    defer h.vx.freeImage(h.writer(), img.id);
+    return expectReplies(h, &.{});
 }
 
 fn free(h: *Harness) !Result {

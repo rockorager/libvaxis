@@ -1172,7 +1172,127 @@ pub fn translateMouse(self: *const Vaxis, mouse: Mouse) Mouse {
     return result;
 }
 
-/// Transmit an image using the local filesystem. Allocates only for base64 encoding
+/// Where `transmit` reads image data from
+pub const TransmitSource = union(enum) {
+    /// Pixels or a PNG file, sent in the escape codes
+    bytes: []const u8,
+    /// Pixels or a PNG file, already base64-encoded
+    base64: []const u8,
+    /// A file the terminal reads
+    file: Region,
+    /// A file the terminal reads and then deletes. Its path must contain
+    /// "tty-graphics-protocol".
+    temp_file: Region,
+    /// A POSIX shared memory object the terminal reads and then unlinks
+    shared_memory: Region,
+
+    pub const Region = struct {
+        path: []const u8,
+        /// Bytes to read, or all of it
+        size: ?u32 = null,
+        /// Where to start reading
+        offset: ?u32 = null,
+    };
+};
+
+pub const TransmitOptions = struct {
+    format: Image.TransmitFormat,
+    /// Pixel size. The terminal reads a PNG's size from its header.
+    width: u16,
+    height: u16,
+    /// Compress `bytes` with zlib before sending
+    compress: bool = false,
+    /// Tell the terminal the image is shown briefly
+    transient: bool = false,
+    /// Which replies the terminal sends. Errors arrive as `graphics_reply`
+    /// events.
+    quiet: kitty.Quiet = .ok,
+};
+
+/// Transmit an image. For `.rgb` and `.rgba`, the data is `width` by `height`
+/// pixels with no padding between rows. The terminal decodes the image; vaxis
+/// does not. Allocates for base64 encoding and compression.
+pub fn transmit(
+    self: *Vaxis,
+    alloc: std.mem.Allocator,
+    tty: *std.Io.Writer,
+    source: TransmitSource,
+    opts: TransmitOptions,
+) !Image {
+    if (!self.caps.kitty_graphics) return error.NoGraphicsCapability;
+    if (opts.compress and source != .bytes) return error.CompressionNeedsBytes;
+
+    var t = transmission(opts);
+    const raw: []const u8 = switch (source) {
+        .base64 => |encoded| return self.sendTransmission(tty, t, encoded, opts),
+        .bytes => |bytes| blk: {
+            if (opts.format != .png) {
+                const bytes_per_pixel: usize = if (opts.format == .rgb) 3 else 4;
+                if (bytes.len != @as(usize, opts.width) * opts.height * bytes_per_pixel) return error.InvalidImageSize;
+            }
+            break :blk bytes;
+        },
+        .file, .temp_file, .shared_memory => |region| blk: {
+            t.medium = switch (source) {
+                .file => .file,
+                .temp_file => .temp_file,
+                .shared_memory => .shared_memory,
+                .bytes, .base64 => unreachable,
+            };
+            t.size = region.size;
+            t.offset = region.offset;
+            break :blk region.path;
+        },
+    };
+
+    var compressed: std.Io.Writer.Allocating = .init(alloc);
+    defer compressed.deinit();
+    const data = if (opts.compress) blk: {
+        t.compression = .zlib;
+        if (opts.format == .png) t.size = std.math.cast(u32, raw.len) orelse return error.ImageTooLarge;
+        const history = try alloc.alloc(u8, std.compress.flate.max_window_len);
+        defer alloc.free(history);
+        // The compressor writes its header before the writer can grow
+        try compressed.ensureUnusedCapacity(64);
+        // Too large for the stack
+        const zlib = try alloc.create(std.compress.flate.Compress);
+        defer alloc.destroy(zlib);
+        zlib.* = try .init(&compressed.writer, history, .zlib, .default);
+        try zlib.writer.writeAll(raw);
+        try zlib.finish();
+        break :blk compressed.written();
+    } else raw;
+
+    const encoded = try alloc.alloc(u8, base64Encoder.calcSize(data.len));
+    defer alloc.free(encoded);
+    _ = base64Encoder.encode(encoded, data);
+    return self.sendTransmission(tty, t, encoded, opts);
+}
+
+fn transmission(opts: TransmitOptions) kitty.Transmission {
+    return .{
+        .format = graphicsFormat(opts.format),
+        // A PNG's size comes from its header
+        .width = if (opts.format == .png) null else opts.width,
+        .height = if (opts.format == .png) null else opts.height,
+        .hints = .{ .transient = opts.transient },
+    };
+}
+
+fn sendTransmission(self: *Vaxis, tty: *std.Io.Writer, t: kitty.Transmission, encoded: []const u8, opts: TransmitOptions) !Image {
+    defer self.next_img_id += 1;
+    const id = self.next_img_id;
+    const cmd: kitty.Command = .{
+        .op = .{ .transmit = t },
+        .image_id = id,
+        .quiet = opts.quiet,
+    };
+    try cmd.writeChunked(tty, encoded);
+    try tty.flush();
+    return .{ .id = id, .width = opts.width, .height = opts.height };
+}
+
+/// Transmit an image using the local filesystem. Deprecated: use `transmit`.
 pub fn transmitLocalImagePath(
     self: *Vaxis,
     allocator: std.mem.Allocator,
@@ -1183,44 +1303,17 @@ pub fn transmitLocalImagePath(
     medium: Image.TransmitMedium,
     format: Image.TransmitFormat,
 ) !Image {
-    if (!self.caps.kitty_graphics) return error.NoGraphicsCapability;
-
-    defer self.next_img_id += 1;
-
-    const id = self.next_img_id;
-
-    const buf = try allocator.alloc(u8, base64Encoder.calcSize(payload.len));
-    const encoded = base64Encoder.encode(buf, payload);
-    defer allocator.free(buf);
-
-    const cmd: kitty.Command = .{
-        .op = .{
-            .transmit = .{
-                .format = graphicsFormat(format),
-                .medium = switch (medium) {
-                    .file => .file,
-                    .temp_file => .temp_file,
-                    .shared_mem => .shared_memory,
-                },
-                // A PNG's size comes from its header
-                .width = if (format == .png) null else width,
-                .height = if (format == .png) null else height,
-            },
-        },
-        .image_id = id,
-        .quiet = .ok,
+    const region: TransmitSource.Region = .{ .path = payload };
+    const source: TransmitSource = switch (medium) {
+        .file => .{ .file = region },
+        .temp_file => .{ .temp_file = region },
+        .shared_mem => .{ .shared_memory = region },
     };
-    try cmd.writeChunked(tty, encoded);
-
-    try tty.flush();
-    return .{
-        .id = id,
-        .width = width,
-        .height = height,
-    };
+    return self.transmit(allocator, tty, source, .{ .format = format, .width = width, .height = height });
 }
 
-/// Transmit an image which has been pre-base64 encoded
+/// Transmit an image which has been pre-base64 encoded. Deprecated: use
+/// `transmit`.
 pub fn transmitPreEncodedImage(
     self: *Vaxis,
     tty: *std.Io.Writer,
@@ -1230,28 +1323,13 @@ pub fn transmitPreEncodedImage(
     format: Image.TransmitFormat,
 ) !Image {
     if (!self.caps.kitty_graphics) return error.NoGraphicsCapability;
-
-    defer self.next_img_id += 1;
-    const id = self.next_img_id;
-
-    const cmd: kitty.Command = .{
-        .op = .{ .transmit = .{ .format = graphicsFormat(format), .width = width, .height = height } },
-        .image_id = id,
-        .quiet = .ok,
-    };
-    try cmd.writeChunked(tty, bytes);
-
-    try tty.flush();
-    return .{
-        .id = id,
-        .width = width,
-        .height = height,
-    };
+    const opts: TransmitOptions = .{ .format = format, .width = width, .height = height };
+    return self.sendTransmission(tty, transmission(opts), bytes, opts);
 }
 
 /// Transmit an image: for `.png`, `bytes` is a PNG file, and for `.rgb` and
 /// `.rgba` it is `width` by `height` pixels with no padding between rows.
-/// The terminal decodes the image; vaxis does not.
+/// Deprecated: use `transmit`.
 pub fn transmitImage(
     self: *Vaxis,
     alloc: std.mem.Allocator,
@@ -1261,21 +1339,7 @@ pub fn transmitImage(
     height: u16,
     format: Image.TransmitFormat,
 ) !Image {
-    if (!self.caps.kitty_graphics) return error.NoGraphicsCapability;
-
-    switch (format) {
-        .rgb, .rgba => {
-            const bytes_per_pixel: usize = if (format == .rgb) 3 else 4;
-            if (bytes.len != @as(usize, width) * height * bytes_per_pixel) return error.InvalidImageSize;
-        },
-        .png => {},
-    }
-
-    const encoded = try alloc.alloc(u8, base64Encoder.calcSize(bytes.len));
-    defer alloc.free(encoded);
-    _ = base64Encoder.encode(encoded, bytes);
-
-    return self.transmitPreEncodedImage(tty, encoded, width, height, format);
+    return self.transmit(alloc, tty, .{ .bytes = bytes }, .{ .format = format, .width = width, .height = height });
 }
 
 /// Transmit a PNG file. The terminal decodes it; vaxis reads only its size
@@ -1305,7 +1369,7 @@ pub fn loadImage(
     const height = std.mem.readInt(u32, bytes[20..24], .big);
     if (width > std.math.maxInt(u16) or height > std.math.maxInt(u16)) return error.ImageTooLarge;
 
-    return self.transmitImage(alloc, tty, bytes, @intCast(width), @intCast(height), .png);
+    return self.transmit(alloc, tty, .{ .bytes = bytes }, .{ .format = .png, .width = @intCast(width), .height = @intCast(height) });
 }
 
 fn graphicsFormat(format: Image.TransmitFormat) kitty.Format {
@@ -2094,11 +2158,72 @@ test "loadImage: sends a PNG as it is, sized from its header" {
         var b64: [base64Encoder.calcSize(png.len)]u8 = undefined;
         _ = base64Encoder.encode(&b64, png);
         const encoded = b64;
-        break :blk "\x1b_Gf=100,s=3,v=2,i=1,q=1;" ++ encoded ++ "\x1b\\";
+        break :blk "\x1b_Gf=100,i=1,q=1;" ++ encoded ++ "\x1b\\";
     };
     try std.testing.expectEqualStrings(expected, writer.written());
 
     try std.testing.expectError(error.UnsupportedImageFormat, vx.loadImage(alloc, &writer.writer, .{ .mem = "GIF89a" ++ @as([18]u8, @splat(0)) }));
+}
+
+test "transmit: sources and options" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.caps.kitty_graphics = true;
+
+    _ = try vx.transmit(alloc, &writer.writer, .{ .file = .{ .path = "/tmp/x.png", .size = 10, .offset = 20 } }, .{ .format = .rgb, .width = 3, .height = 2 });
+    try std.testing.expectEqualStrings("\x1b_Gf=24,s=3,v=2,S=10,O=20,i=1,t=f,q=1;L3RtcC94LnBuZw==\x1b\\", writer.written());
+    writer.clearRetainingCapacity();
+
+    _ = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .transient = true });
+    try std.testing.expectEqualStrings("\x1b_Gf=24,s=1,v=1,i=2,N=1,q=1;AAAA\x1b\\", writer.written());
+    writer.clearRetainingCapacity();
+
+    _ = try vx.transmit(alloc, &writer.writer, .{ .temp_file = .{ .path = "/tmp/x.png" } }, .{ .format = .png, .width = 1, .height = 1, .quiet = .all });
+    _ = try vx.transmit(alloc, &writer.writer, .{ .shared_memory = .{ .path = "/tmp/x.png", .offset = 4 } }, .{ .format = .rgba, .width = 1, .height = 1, .quiet = .none });
+    _ = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .png, .width = 1, .height = 1 });
+    try std.testing.expectEqualStrings(
+        "\x1b_Gf=100,i=3,t=t,q=2;L3RtcC94LnBuZw==\x1b\\" ++
+            "\x1b_Gf=32,s=1,v=1,O=4,i=4,t=s,q=0;L3RtcC94LnBuZw==\x1b\\" ++
+            "\x1b_Gf=100,i=5,q=1;AAAA\x1b\\",
+        writer.written(),
+    );
+    writer.clearRetainingCapacity();
+
+    try std.testing.expectError(error.CompressionNeedsBytes, vx.transmit(alloc, &writer.writer, .{ .file = .{ .path = "/tmp/x" } }, .{ .format = .rgb, .width = 1, .height = 1, .compress = true }));
+    try std.testing.expectError(error.InvalidImageSize, vx.transmit(alloc, &writer.writer, .{ .bytes = "abc" }, .{ .format = .rgba, .width = 1, .height = 1 }));
+    try std.testing.expectError(error.CompressionNeedsBytes, vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .compress = true }));
+
+    const pixels: [64 * 64 * 4]u8 = @splat(0x7f);
+    _ = try vx.transmit(alloc, &writer.writer, .{ .bytes = &pixels }, .{ .format = .rgba, .width = 64, .height = 64, .compress = true });
+    try expectCompressed(alloc, writer.written(), "f=32,s=64,v=64,o=z,i=6,q=1", &pixels);
+    writer.clearRetainingCapacity();
+
+    const png = "\x89PNG\r\n\x1a\n" ++ "not really a png";
+    _ = try vx.transmit(alloc, &writer.writer, .{ .bytes = png }, .{ .format = .png, .width = 1, .height = 1, .compress = true });
+    try expectCompressed(alloc, writer.written(), std.fmt.comptimePrint("f=100,S={d},o=z,i=7,q=1", .{png.len}), png);
+}
+
+/// Checks that `written` is one transmit command with `keys`, whose payload
+/// decompresses to `want`
+fn expectCompressed(alloc: std.mem.Allocator, written: []const u8, keys: []const u8, want: []const u8) !void {
+    const header_end = std.mem.indexOfScalar(u8, written, ';').?;
+    try std.testing.expectEqualStrings(keys, written[3..header_end]);
+    try std.testing.expect(std.mem.endsWith(u8, written, "\x1b\\"));
+    const encoded = written[header_end + 1 .. written.len - 2];
+    const compressed = try alloc.alloc(u8, try std.base64.standard.Decoder.calcSizeForSlice(encoded));
+    defer alloc.free(compressed);
+    try std.base64.standard.Decoder.decode(compressed, encoded);
+    var input: std.Io.Reader = .fixed(compressed);
+    var history: [std.compress.flate.max_window_len]u8 = undefined;
+    var decompress: std.compress.flate.Decompress = .init(&input, .zlib, &history);
+    const got = try decompress.reader.allocRemaining(alloc, .unlimited);
+    defer alloc.free(got);
+    try std.testing.expectEqualSlices(u8, want, got);
 }
 
 test "transmitPreEncodedImage: a payload of exactly one chunk ends the transfer" {
