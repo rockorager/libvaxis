@@ -181,6 +181,34 @@ pub fn build(b: *std.Build) void {
     bench_run.addPassthruArgs();
     bench_step.dependOn(&bench_run.step);
 
+    // Conformance suites check vaxis against the terminal they run in
+    const Suite = enum { kitty_graphics };
+    var suites: std.EnumMap(Suite, *std.Build.Module) = .init(.{});
+    inline for (comptime std.enums.values(Suite)) |suite| {
+        const mod = b.createModule(.{
+            .root_source_file = b.path(b.fmt("conformance/{t}.zig", .{suite})),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "vaxis", .module = vaxis_mod },
+            },
+        });
+        mod.addAnonymousImport("vaxis.png", .{ .root_source_file = b.path("examples/vaxis.png") });
+        suites.put(suite, mod);
+    }
+    const suite_option = b.option(Suite, "suite", "Conformance suite to run (default: kitty_graphics)") orelse .kitty_graphics;
+    const conformance_step = b.step("conformance", "Run a conformance suite in this terminal");
+    const conformance = b.addExecutable(.{
+        .name = b.fmt("conformance-{t}", .{suite_option}),
+        .root_module = suites.get(suite_option) orelse unreachable,
+        .use_llvm = use_llvm,
+    });
+    if (target.result.os.tag != .windows)
+        b.getInstallStep().dependOn(&b.addInstallArtifact(conformance, .{}).step);
+    const conformance_run = b.addRunArtifact(conformance);
+    conformance_run.addPassthruArgs();
+    conformance_step.dependOn(&conformance_run.step);
+
     // Tests
     const tests_step = b.step("test", "Run tests");
 
@@ -206,6 +234,17 @@ pub fn build(b: *std.Build) void {
         });
         const r = b.addRunArtifact(e);
         tests_step.dependOn(&r.step);
+    }
+
+    var suite_it = suites.iterator();
+    while (suite_it.next()) |v| {
+        if (target.result.os.tag == .windows) break;
+        const exe = b.addExecutable(.{
+            .name = b.fmt("conformance-{t}", .{v.key}),
+            .root_module = v.value.*,
+            .use_llvm = use_llvm,
+        });
+        tests_step.dependOn(&exe.step);
     }
 
     const tests_run = b.addRunArtifact(tests);
