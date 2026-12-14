@@ -1657,6 +1657,50 @@ fn widen(value: ?u16) ?u32 {
     return if (value) |v| v else null;
 }
 
+pub const RelativeOptions = struct {
+    /// The placement to place relative to. Use `Image.placeholderId` for a
+    /// placement drawn with Unicode placeholders.
+    parent: struct { image_id: u32, placement_id: ?u32 = null },
+    /// The new placement's id, to delete it on its own later
+    placement_id: ?u32 = null,
+    /// Cells right of the parent's top-left cell. Negative moves left.
+    col_offset: i32 = 0,
+    /// Cells below the parent's top-left cell. Negative moves up.
+    row_offset: i32 = 0,
+    size: ?struct { rows: ?u16 = null, cols: ?u16 = null } = null,
+    z_index: ?i32 = null,
+};
+
+/// Places an image relative to another placement. The terminal moves it with
+/// its parent and deletes it with its parent, so the renderer doesn't track
+/// it. A parent drawn without placeholders is deleted when it moves, on a
+/// refresh or resize, and by deleteImages. Place this one again after
+/// that. Errors such as ENOPARENT come back as graphics replies. Places
+/// nothing while the image's id is 0. Check
+/// caps.kitty_graphics_features.relative first.
+pub fn placeRelative(_: *Vaxis, tty: *std.Io.Writer, img: Image, opts: RelativeOptions) std.Io.Writer.Error!void {
+    if (img.id == 0) return;
+    const size = opts.size orelse @as(@TypeOf(opts.size.?), .{});
+    const cmd: kitty.Command = .{
+        .op = .{ .place = .{
+            .rows = widen(size.rows),
+            .columns = widen(size.cols),
+            .z_index = opts.z_index,
+            .parent = .{
+                .image_id = opts.parent.image_id,
+                .placement_id = opts.parent.placement_id,
+                .columns = opts.col_offset,
+                .rows = opts.row_offset,
+            },
+        } },
+        .image_id = img.id,
+        .placement_id = opts.placement_id,
+        .quiet = .ok,
+    };
+    try cmd.write(tty, null);
+    try tty.flush();
+}
+
 /// Placements to delete with `deleteImages`. Cells are 0-based.
 pub const DeleteTarget = union(enum) {
     /// Every placement on screen
@@ -2836,6 +2880,35 @@ test "addFrame, animate and composeFrames: send animation commands" {
 
     vx.caps.kitty_graphics = false;
     try std.testing.expectError(error.NoGraphicsCapability, vx.animate(&writer.writer, img, .{ .state = .stop }));
+}
+
+test "placeRelative: places an image relative to another placement" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+
+    const img: Image = .init(5, 10, 10);
+    try vx.placeRelative(&writer.writer, img, .{ .parent = .{ .image_id = 7, .placement_id = 8 } });
+    try std.testing.expectEqualStrings("\x1b_Ga=p,i=5,P=7,Q=8,q=1\x1b\\", writer.written());
+    writer.clearRetainingCapacity();
+
+    try vx.placeRelative(&writer.writer, img, .{
+        .parent = .{ .image_id = 7, .placement_id = Image.placeholderId(2, 3) },
+        .placement_id = 9,
+        .col_offset = -1,
+        .row_offset = 2,
+        .size = .{ .rows = 1, .cols = 1 },
+        .z_index = 4,
+    });
+    try std.testing.expectEqualStrings("\x1b_Ga=p,i=5,p=9,r=1,c=1,z=4,P=7,Q=8389635,H=-1,V=2,q=1\x1b\\", writer.written());
+    writer.clearRetainingCapacity();
+
+    try vx.placeRelative(&writer.writer, .{ .id = 0, .number = 3, .width = 1, .height = 1 }, .{ .parent = .{ .image_id = 7 } });
+    try std.testing.expectEqualStrings("", writer.written());
 }
 
 test "deleteImages: sends cells 1-based" {

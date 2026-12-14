@@ -677,6 +677,27 @@ vaxis_result vaxis_runtime_compose_frames(vaxis_runtime *runtime,
                                           const vaxis_image *image,
                                           const vaxis_composition *composition);
 
+/* Place an image relative to another placement. The terminal moves and
+ * deletes it with its parent. Offsets are in cells, negative left and up.
+ * Zero leaves out parent_placement_id, placement_id, rows, cols and z_index.
+ * Errors come back as graphics replies. Check
+ * VAXIS_GRAPHICS_FEATURE_RELATIVE first. */
+typedef struct {
+  uint32_t parent_id;
+  uint32_t parent_placement_id;
+  uint32_t placement_id;
+  int32_t col_offset;
+  int32_t row_offset;
+  uint16_t rows;
+  uint16_t cols;
+  int32_t z_index;
+} vaxis_place_relative;
+vaxis_result vaxis_runtime_place_relative(vaxis_runtime *runtime,
+                                          const vaxis_image *image,
+                                          const vaxis_place_relative *opts);
+/* The placement id of an image drawn with placeholders at this size */
+uint32_t vaxis_image_placeholder_id(uint16_t rows, uint16_t cols);
+
 /* An opaque parsed event, owned by the parser that produced it and valid
  * until the next parse call. Read it through the accessors below. */
 /* Create a parser. Returns NULL on allocation failure. */

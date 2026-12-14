@@ -45,6 +45,11 @@ const checks = [_]harness.Check{
     .{ .name = "animation_plays", .run = animationPlays },
     .{ .name = "animation_stops", .run = animationStops },
     .{ .name = "compose_shows_rect", .run = composeShowsRect },
+    .{ .name = "relative_no_parent", .run = relativeNoParent },
+    .{ .name = "relative_cycle", .run = relativeCycle },
+    .{ .name = "relative_depth", .run = relativeDepth },
+    .{ .name = "relative_virtual_child", .run = relativeVirtualChild },
+    .{ .name = "relative_follows_placeholder", .run = relativeFollowsPlaceholder },
     .{ .name = "delete_keeps_data", .run = deleteKeepsData },
     .{ .name = "delete_range", .run = deleteRange },
     .{ .name = "delete_selectors", .run = deleteSelectors },
@@ -468,6 +473,106 @@ fn composeShowsRect(h: *Harness) !Result {
     try img.draw(h.vx.window().child(.{ .width = 8, .height = 4 }), .{});
     const seen = try h.confirm("Is the square's left half blue and its right half red? [y/n]");
     return if (seen) .pass else .{ .fail = "the copied rectangle is not shown" };
+}
+
+const no_relative: Result = .{ .skip = "no relative placements" };
+
+fn relativeNoParent(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics_features.relative) return no_relative;
+    const img = try transmitSquare(h);
+    defer h.vx.freeImage(h.writer(), img.id);
+    _ = try h.sync();
+    try h.vx.placeRelative(h.writer(), img, .{ .parent = .{ .image_id = img.id, .placement_id = 99 }, .placement_id = 1 });
+    return expectReplies(h, &.{.{ .image_id = img.id, .placement_id = 1, .err = .no_parent }});
+}
+
+/// Places image `img`'s placement 1 at the top-left cell, without moving
+/// the cursor
+fn placeRoot(h: *Harness, img: vaxis.Image) !void {
+    try h.writer().writeAll("\x1b7\x1b[H");
+    const cmd: kitty.Command = .{
+        .op = .{ .place = .{ .cursor = .stay, .rows = 1, .columns = 2 } },
+        .image_id = img.id,
+        .placement_id = 1,
+        .quiet = .all,
+    };
+    try cmd.write(h.writer(), null);
+    try h.writer().writeAll("\x1b8");
+}
+
+fn relativeCycle(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics_features.relative) return no_relative;
+    const img = try transmitSquare(h);
+    defer h.vx.freeImage(h.writer(), img.id);
+    try placeRoot(h, img);
+    _ = try h.sync();
+    try h.vx.placeRelative(h.writer(), img, .{ .parent = .{ .image_id = img.id, .placement_id = 1 }, .placement_id = 2 });
+    try h.vx.placeRelative(h.writer(), img, .{ .parent = .{ .image_id = img.id, .placement_id = 2 }, .placement_id = 1 });
+    return expectReplies(h, &.{.{ .image_id = img.id, .placement_id = 1, .err = .cycle }});
+}
+
+fn relativeDepth(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics_features.relative) return no_relative;
+    const img = try transmitSquare(h);
+    defer h.vx.freeImage(h.writer(), img.id);
+    try placeRoot(h, img);
+    _ = try h.sync();
+    // The spec requires chains of at least 8
+    const max = 64;
+    for (2..max + 2) |p| {
+        try h.vx.placeRelative(h.writer(), img, .{
+            .parent = .{ .image_id = img.id, .placement_id = @intCast(p - 1) },
+            .placement_id = @intCast(p),
+            .size = .{ .rows = 1, .cols = 2 },
+        });
+    }
+    const replies = try graphicsReplies(h);
+    if (replies.len == 0) return .{ .note = "no limit up to 64" };
+    const first = replies[0];
+    if (first.err != .too_deep) return .{ .fail = try std.fmt.allocPrint(h.arena, "want ETOODEEP, got {f}", .{fmtReplies(replies)}) };
+    const depth = first.placement_id -| 2;
+    if (depth < 8) return .{ .fail = try std.fmt.allocPrint(h.arena, "ETOODEEP at depth {d}, below 8", .{depth}) };
+    return .{ .note = try std.fmt.allocPrint(h.arena, "chains stop at depth {d}", .{depth}) };
+}
+
+fn relativeVirtualChild(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics_features.relative) return no_relative;
+    const img = try transmitSquare(h);
+    defer h.vx.freeImage(h.writer(), img.id);
+    try placeRoot(h, img);
+    _ = try h.sync();
+    const cmd: kitty.Command = .{
+        .op = .{ .place = .{ .virtual = true, .rows = 1, .columns = 1, .parent = .{ .image_id = img.id, .placement_id = 1 } } },
+        .image_id = img.id,
+        .placement_id = 2,
+        .quiet = .ok,
+    };
+    try cmd.write(h.writer(), null);
+    return expectReplies(h, &.{.{ .image_id = img.id, .placement_id = 2, .err = .invalid }});
+}
+
+fn relativeFollowsPlaceholder(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics_features.relative) return no_relative;
+    if (!h.vx.caps.kitty_graphics_features.placeholders) return .{ .skip = "no placeholders" };
+    const img = try transmitSquare(h);
+    defer h.vx.freeImage(h.writer(), img.id);
+    const badge = try h.vx.transmitImage(h.arena, h.writer(), try solid(h, blue, 4), 4, 4, .rgba);
+    defer h.vx.freeImage(h.writer(), badge.id);
+
+    const win = h.vx.window();
+    const rows = 4;
+    const cols = 8;
+    try img.draw(win, .{ .placeholder = true, .size = .{ .rows = rows, .cols = cols } });
+    try h.vx.render(h.writer());
+    try h.vx.placeRelative(h.writer(), badge, .{
+        .parent = .{ .image_id = img.id, .placement_id = vaxis.Image.placeholderId(rows, cols) },
+        .col_offset = 6,
+        .size = .{ .rows = 1, .cols = 2 },
+    });
+    win.clear();
+    try img.draw(win.child(.{ .x_off = 20, .y_off = 6 }), .{ .placeholder = true, .size = .{ .rows = rows, .cols = cols } });
+    const seen = try h.confirm("Is there one red square, away from the top-left corner, with a blue mark on its top-right corner? [y/n]");
+    return if (seen) .pass else .{ .fail = "the mark did not follow the square" };
 }
 
 fn transmitSquare(h: *Harness) !vaxis.Image {
