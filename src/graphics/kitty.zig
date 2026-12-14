@@ -1,0 +1,867 @@
+//! Commands and replies of the kitty graphics protocol
+//! (https://sw.kovidgoyal.net/kitty/graphics-protocol/). Each field's doc
+//! comment starts with the protocol key it sets.
+const std = @import("std");
+const Writer = std.Io.Writer;
+
+/// The most payload bytes one escape sequence carries
+pub const max_chunk_len = 4096;
+
+/// a: what a command does
+pub const Action = enum(u8) {
+    transmit = 't',
+    transmit_and_place = 'T',
+    query = 'q',
+    place = 'p',
+    delete = 'd',
+    frame = 'f',
+    animate = 'a',
+    compose = 'c',
+};
+
+/// q: which replies the terminal leaves out
+pub const Quiet = enum(u2) {
+    none = 0,
+    ok = 1,
+    all = 2,
+};
+
+/// f
+pub const Format = enum(u8) {
+    indexed = 8,
+    indexed_alpha = 16,
+    rgb = 24,
+    rgba = 32,
+    png = 100,
+};
+
+/// t
+pub const Medium = enum(u8) {
+    direct = 'd',
+    file = 'f',
+    temp_file = 't',
+    shared_memory = 's',
+};
+
+/// o
+pub const Compression = enum(u8) {
+    zlib = 'z',
+};
+
+/// Image data, for transmit, transmit_and_place, query and frame commands
+pub const Transmission = struct {
+    /// f
+    format: ?Format = null,
+    /// t
+    medium: ?Medium = null,
+    /// s: width in pixels
+    width: ?u32 = null,
+    /// v: height in pixels
+    height: ?u32 = null,
+    /// S: bytes to read from a file or shared memory, or the size of PNG
+    /// data before compression
+    size: ?u32 = null,
+    /// O: where to start reading a file or shared memory
+    offset: ?u32 = null,
+    /// o
+    compression: ?Compression = null,
+    /// N
+    hints: Hints = .{},
+
+    pub const Hints = packed struct(u32) {
+        /// The image is shown briefly
+        transient: bool = false,
+        _: u31 = 0,
+    };
+
+    /// Writes f, s, v, S, O and o, the keys that come before the ids
+    fn writeKeysBeforeIds(self: Transmission, k: *Keys) Writer.Error!void {
+        if (self.format) |f| try k.int('f', @backingInt(f));
+        try k.optInt('s', self.width);
+        try k.optInt('v', self.height);
+        try k.optInt('S', self.size);
+        try k.optInt('O', self.offset);
+        if (self.compression) |o| try k.char('o', @backingInt(o));
+    }
+
+    /// Writes t and N, the keys that come after the ids
+    fn writeKeysAfterIds(self: Transmission, k: *Keys) Writer.Error!void {
+        if (self.medium) |t| try k.char('t', @backingInt(t));
+        const hints: u32 = @bitCast(self.hints);
+        if (hints != 0) try k.int('N', hints);
+    }
+};
+
+/// Where and how to show an image
+pub const Placement = struct {
+    /// X: pixel offset into the first cell, less than a cell's width
+    offset_x: ?u32 = null,
+    /// Y: pixel offset into the first cell, less than a cell's height
+    offset_y: ?u32 = null,
+    /// x: left edge of the part of the image to show, in pixels
+    source_x: ?u32 = null,
+    /// y: top edge of the part of the image to show, in pixels
+    source_y: ?u32 = null,
+    /// w: width of the part of the image to show, in pixels
+    source_width: ?u32 = null,
+    /// h: height of the part of the image to show, in pixels
+    source_height: ?u32 = null,
+    /// r: rows to scale the image to
+    rows: ?u32 = null,
+    /// c: columns to scale the image to
+    columns: ?u32 = null,
+    /// z: stacking order. Below zero draws under text, and below
+    /// -1_073_741_824 under cells with a background color.
+    z_index: ?i32 = null,
+    /// C
+    cursor: ?Cursor = null,
+    /// U=1: a virtual placement, shown through Unicode placeholders
+    virtual: bool = false,
+    /// P, Q, H, V: place relative to another placement
+    parent: ?Parent = null,
+
+    pub const Cursor = enum(u1) { move = 0, stay = 1 };
+
+    pub const Parent = struct {
+        /// P
+        image_id: u32,
+        /// Q
+        placement_id: ?u32 = null,
+        /// H: columns right of the parent's top-left cell
+        columns: i32 = 0,
+        /// V: rows below the parent's top-left cell
+        rows: i32 = 0,
+    };
+
+    fn write(self: Placement, k: *Keys) Writer.Error!void {
+        try k.optInt('X', self.offset_x);
+        try k.optInt('Y', self.offset_y);
+        try k.optInt('x', self.source_x);
+        try k.optInt('y', self.source_y);
+        try k.optInt('w', self.source_width);
+        try k.optInt('h', self.source_height);
+        try k.optInt('r', self.rows);
+        try k.optInt('c', self.columns);
+        try k.optInt('z', self.z_index);
+        if (self.cursor) |c| try k.int('C', @backingInt(c));
+        if (self.virtual) try k.int('U', 1);
+        if (self.parent) |parent| {
+            try k.int('P', parent.image_id);
+            try k.optInt('Q', parent.placement_id);
+            if (parent.columns != 0) try k.int('H', parent.columns);
+            if (parent.rows != 0) try k.int('V', parent.rows);
+        }
+    }
+};
+
+/// d: which placements to delete. Cells are 1-based, as in the protocol.
+pub const Delete = struct {
+    target: Target = .visible,
+    /// Use the uppercase selector, which also frees image data that no
+    /// placement uses any more
+    free: bool = false,
+
+    pub const Target = union(enum) {
+        /// a: every placement on screen
+        visible,
+        /// i: the command's image id, and its placement id if it has one
+        image,
+        /// n: the newest image with the command's image number, and its
+        /// placement id if it has one
+        number,
+        /// c: placements under the cursor
+        cursor,
+        /// f: animation frames
+        frames,
+        /// p: placements over a cell
+        cell: Cell,
+        /// q: placements over a cell with a z-index
+        cell_z: CellZ,
+        /// r: images with ids from first to last
+        id_range: IdRange,
+        /// x: placements over a column
+        column: u32,
+        /// y: placements over a row
+        row: u32,
+        /// z: placements with a z-index
+        z_index: i32,
+    };
+
+    pub const Cell = struct { x: u32, y: u32 };
+    pub const CellZ = struct { x: u32, y: u32, z: i32 };
+    pub const IdRange = struct { first: u32, last: u32 };
+
+    fn writeSelector(self: Delete, k: *Keys) Writer.Error!void {
+        // d=a is the default
+        if (self.target == .visible and !self.free) return;
+        const c: u8 = switch (self.target) {
+            .visible => 'a',
+            .image => 'i',
+            .number => 'n',
+            .cursor => 'c',
+            .frames => 'f',
+            .cell => 'p',
+            .cell_z => 'q',
+            .id_range => 'r',
+            .column => 'x',
+            .row => 'y',
+            .z_index => 'z',
+        };
+        try k.char('d', if (self.free) std.ascii.toUpper(c) else c);
+    }
+
+    fn writeTarget(self: Delete, k: *Keys) Writer.Error!void {
+        switch (self.target) {
+            .cell => |c| {
+                try k.int('x', c.x);
+                try k.int('y', c.y);
+            },
+            .cell_z => |c| {
+                try k.int('x', c.x);
+                try k.int('y', c.y);
+                try k.int('z', c.z);
+            },
+            .id_range => |r| {
+                try k.int('x', r.first);
+                try k.int('y', r.last);
+            },
+            .column => |x| try k.int('x', x),
+            .row => |y| try k.int('y', y),
+            .z_index => |z| try k.int('z', z),
+            .visible, .image, .number, .cursor, .frames => {},
+        }
+    }
+};
+
+/// a=q: checks support without storing anything. With `feature` set, the
+/// terminal replies with the keys it supports for that action.
+pub const Query = struct {
+    /// e
+    feature: ?Action = null,
+    transmission: Transmission = .{},
+    placement: Placement = .{},
+    delete: ?Delete = null,
+};
+
+/// a=f: image data for an animation frame. The transmission's width and
+/// height are the size of the rectangle the data covers.
+pub const Frame = struct {
+    transmission: Transmission = .{},
+    /// x: left edge of the rectangle in the frame, in pixels
+    x: ?u32 = null,
+    /// y: top edge of the rectangle in the frame, in pixels
+    y: ?u32 = null,
+    /// c: 1-based frame to start from. Without it the frame starts
+    /// transparent, or filled with `background`.
+    base_frame: ?u32 = null,
+    /// r: 1-based frame to change. Without it a new frame is added.
+    edit_frame: ?u32 = null,
+    /// X=1: replace pixels instead of blending them
+    overwrite: bool = false,
+    /// Y: background color as 0xRRGGBBAA
+    background: ?u32 = null,
+    /// z: milliseconds to show the frame. Negative skips the frame.
+    gap: ?i32 = null,
+
+    fn write(self: Frame, k: *Keys) Writer.Error!void {
+        try k.optInt('x', self.x);
+        try k.optInt('y', self.y);
+        try k.optInt('c', self.base_frame);
+        try k.optInt('r', self.edit_frame);
+        if (self.overwrite) try k.int('X', 1);
+        try k.optInt('Y', self.background);
+        try k.optInt('z', self.gap);
+    }
+};
+
+/// a=a: controls an animation
+pub const Animation = struct {
+    /// s
+    state: ?State = null,
+    /// v: 1 loops forever, and n loops n-1 times
+    loops: ?u32 = null,
+    /// c: 1-based frame to show now
+    current_frame: ?u32 = null,
+    /// r: 1-based frame whose gap to set
+    frame: ?u32 = null,
+    /// z: milliseconds to show `frame`
+    gap: ?i32 = null,
+
+    pub const State = enum(u2) {
+        stop = 1,
+        /// Run, and wait at the last frame for more frames
+        wait = 2,
+        /// Run, and loop
+        loop = 3,
+    };
+
+    fn write(self: Animation, k: *Keys) Writer.Error!void {
+        if (self.state) |s| try k.int('s', @backingInt(s));
+        try k.optInt('v', self.loops);
+        try k.optInt('c', self.current_frame);
+        try k.optInt('r', self.frame);
+        try k.optInt('z', self.gap);
+    }
+};
+
+/// a=c: copies a rectangle from one frame onto another
+pub const Composition = struct {
+    /// r: 1-based frame to copy from
+    source_frame: u32,
+    /// c: 1-based frame to copy onto
+    dest_frame: u32,
+    /// x
+    dest_x: ?u32 = null,
+    /// y
+    dest_y: ?u32 = null,
+    /// X
+    source_x: ?u32 = null,
+    /// Y
+    source_y: ?u32 = null,
+    /// w: width in pixels. Default: the whole image.
+    width: ?u32 = null,
+    /// h: height in pixels. Default: the whole image.
+    height: ?u32 = null,
+    /// C=1: replace pixels instead of blending them
+    overwrite: bool = false,
+
+    fn write(self: Composition, k: *Keys) Writer.Error!void {
+        try k.int('r', self.source_frame);
+        try k.int('c', self.dest_frame);
+        try k.optInt('x', self.dest_x);
+        try k.optInt('y', self.dest_y);
+        try k.optInt('X', self.source_x);
+        try k.optInt('Y', self.source_y);
+        try k.optInt('w', self.width);
+        try k.optInt('h', self.height);
+        if (self.overwrite) try k.int('C', 1);
+    }
+};
+
+pub const Op = union(Action) {
+    transmit: Transmission,
+    transmit_and_place: struct {
+        transmission: Transmission = .{},
+        placement: Placement = .{},
+    },
+    query: Query,
+    place: Placement,
+    delete: Delete,
+    frame: Frame,
+    animate: Animation,
+    compose: Composition,
+};
+
+pub const Command = struct {
+    op: Op,
+    /// i
+    image_id: ?u32 = null,
+    /// I: the terminal picks a free image id and replies with it
+    image_number: ?u32 = null,
+    /// p
+    placement_id: ?u32 = null,
+    /// q
+    quiet: ?Quiet = null,
+
+    /// Writes the command as one escape sequence. A payload, even an empty
+    /// one, follows a semicolon. Keys are written in a fixed order, which
+    /// the tests below pin byte for byte.
+    pub fn write(self: Command, w: *Writer, payload: ?[]const u8) Writer.Error!void {
+        try self.writeSequence(w, null, payload);
+    }
+
+    /// Writes the command with `payload` split into chunks of at most
+    /// max_chunk_len bytes. A payload that fits in one chunk is written
+    /// whole, with no m key.
+    pub fn writeChunked(self: Command, w: *Writer, payload: []const u8) Writer.Error!void {
+        if (payload.len <= max_chunk_len) return self.write(w, payload);
+
+        try self.writeSequence(w, true, payload[0..max_chunk_len]);
+        // Later chunks carry only m and q, and a=f for frame data
+        const rest: Command = .{
+            .op = if (self.op == .frame) .{ .frame = .{} } else .{ .transmit = .{} },
+            .quiet = self.quiet,
+        };
+        var i: usize = max_chunk_len;
+        while (i < payload.len) : (i += max_chunk_len) {
+            const end = @min(i + max_chunk_len, payload.len);
+            try rest.writeSequence(w, end < payload.len, payload[i..end]);
+        }
+    }
+
+    fn writeSequence(self: Command, w: *Writer, more: ?bool, payload: ?[]const u8) Writer.Error!void {
+        try w.writeAll("\x1b_G");
+        try self.writeKeys(w, more);
+        if (payload) |p| {
+            try w.writeByte(';');
+            try w.writeAll(p);
+        }
+        try w.writeAll("\x1b\\");
+    }
+
+    fn writeKeys(self: Command, w: *Writer, more: ?bool) Writer.Error!void {
+        var k: Keys = .{ .w = w };
+        const action: Action = self.op;
+        if (action != .transmit) try k.char('a', @backingInt(action));
+        switch (self.op) {
+            .delete => |d| try d.writeSelector(&k),
+            .query => |q| {
+                if (q.delete) |d| try d.writeSelector(&k);
+                if (q.feature) |e| try k.char('e', @backingInt(e));
+            },
+            else => {},
+        }
+
+        const transmission: ?Transmission = switch (self.op) {
+            .transmit => |t| t,
+            .transmit_and_place => |tp| tp.transmission,
+            .query => |q| q.transmission,
+            .frame => |f| f.transmission,
+            .place, .delete, .animate, .compose => null,
+        };
+        if (transmission) |t| try t.writeKeysBeforeIds(&k);
+        try k.optInt('i', self.image_id);
+        try k.optInt('I', self.image_number);
+        try k.optInt('p', self.placement_id);
+        if (transmission) |t| try t.writeKeysAfterIds(&k);
+
+        switch (self.op) {
+            .transmit => {},
+            .transmit_and_place => |tp| try tp.placement.write(&k),
+            .query => |q| {
+                try q.placement.write(&k);
+                if (q.delete) |d| try d.writeTarget(&k);
+            },
+            .place => |p| try p.write(&k),
+            .delete => |d| try d.writeTarget(&k),
+            .frame => |f| try f.write(&k),
+            .animate => |a| try a.write(&k),
+            .compose => |c| try c.write(&k),
+        }
+
+        if (self.quiet) |q| try k.int('q', @backingInt(q));
+        if (more) |m| try k.int('m', @intFromBool(m));
+    }
+};
+
+const Keys = struct {
+    w: *Writer,
+    n: usize = 0,
+
+    fn sep(self: *Keys) Writer.Error!void {
+        if (self.n > 0) try self.w.writeByte(',');
+        self.n += 1;
+    }
+
+    fn int(self: *Keys, key: u8, value: anytype) Writer.Error!void {
+        try self.sep();
+        try self.w.print("{c}={d}", .{ key, value });
+    }
+
+    fn optInt(self: *Keys, key: u8, value: anytype) Writer.Error!void {
+        if (value) |v| try self.int(key, v);
+    }
+
+    fn char(self: *Keys, key: u8, value: u8) Writer.Error!void {
+        try self.sep();
+        try self.w.print("{c}={c}", .{ key, value });
+    }
+};
+
+/// A reply from the terminal: the text between "ESC _ G" and "ESC \"
+pub const Reply = struct {
+    /// i
+    image_id: ?u32 = null,
+    /// I
+    image_number: ?u32 = null,
+    /// p
+    placement_id: ?u32 = null,
+    /// The keys before the message, as sent. A reply to a feature query lists
+    /// the supported keys here.
+    keys: []const u8 = "",
+    result: Result,
+
+    pub const Result = union(enum) {
+        ok,
+        err: Error,
+    };
+
+    pub const Error = struct {
+        code: Code,
+        /// The error's name as sent, such as "ENOENT"
+        name: []const u8,
+        /// The text after the name's colon
+        detail: []const u8 = "",
+    };
+
+    pub const Code = enum {
+        /// ENOENT
+        not_found,
+        /// EINVAL
+        invalid,
+        /// EBADF
+        bad_file,
+        /// ECYCLE
+        cycle,
+        /// ENOPARENT
+        no_parent,
+        /// ETOODEEP
+        too_deep,
+        /// ENOSPC
+        no_space,
+        unknown,
+    };
+
+    /// The reply's slices point into `body`, so it must outlive the reply
+    pub fn parse(body: []const u8) error{InvalidReply}!Reply {
+        const semi = std.mem.indexOfScalar(u8, body, ';') orelse return error.InvalidReply;
+        const message = body[semi + 1 ..];
+        if (message.len == 0) return error.InvalidReply;
+
+        var reply: Reply = .{ .keys = body[0..semi], .result = .ok };
+        var it = reply.iterator();
+        while (it.next()) |kv| {
+            const field: *?u32 = switch (kv.key) {
+                'i' => &reply.image_id,
+                'I' => &reply.image_number,
+                'p' => &reply.placement_id,
+                else => continue,
+            };
+            field.* = std.fmt.parseUnsigned(u32, kv.value, 10) catch return error.InvalidReply;
+        }
+        if (it.invalid) return error.InvalidReply;
+
+        if (!std.mem.eql(u8, message, "OK")) {
+            const colon = std.mem.indexOfScalar(u8, message, ':');
+            const name = message[0 .. colon orelse message.len];
+            reply.result = .{ .err = .{
+                .code = code_names.get(name) orelse .unknown,
+                .name = name,
+                .detail = if (colon) |c| message[c + 1 ..] else "",
+            } };
+        }
+        return reply;
+    }
+
+    /// Returns the value of `key`, or null when the reply does not have it
+    pub fn get(self: Reply, key: u8) ?[]const u8 {
+        var it = self.iterator();
+        while (it.next()) |kv| {
+            if (kv.key == key) return kv.value;
+        }
+        return null;
+    }
+
+    fn iterator(self: Reply) KeyIterator {
+        return .{ .inner = std.mem.tokenizeScalar(u8, self.keys, ',') };
+    }
+
+    const KeyIterator = struct {
+        inner: std.mem.TokenIterator(u8, .scalar),
+        invalid: bool = false,
+
+        const KeyValue = struct { key: u8, value: []const u8 };
+
+        fn next(self: *KeyIterator) ?KeyValue {
+            const pair = self.inner.next() orelse return null;
+            if (pair.len < 2 or pair[1] != '=') {
+                self.invalid = true;
+                return null;
+            }
+            return .{ .key = pair[0], .value = pair[2..] };
+        }
+    };
+
+    const code_names: std.StaticStringMap(Code) = .initComptime(.{
+        .{ "ENOENT", .not_found },
+        .{ "EINVAL", .invalid },
+        .{ "EBADF", .bad_file },
+        .{ "ECYCLE", .cycle },
+        .{ "ENOPARENT", .no_parent },
+        .{ "ETOODEEP", .too_deep },
+        .{ "ENOSPC", .no_space },
+    });
+};
+
+const testing = std.testing;
+
+fn expectWrite(expected: []const u8, cmd: Command, payload: ?[]const u8) !void {
+    var buf: [512]u8 = undefined;
+    var w: Writer = .fixed(&buf);
+    try cmd.write(&w, payload);
+    try testing.expectEqualStrings(expected, w.buffered());
+}
+
+test "write: transmit" {
+    try expectWrite("\x1b_Gf=24,s=3,v=2,i=7,t=f;cGF0aA==\x1b\\", .{
+        .op = .{ .transmit = .{ .format = .rgb, .width = 3, .height = 2, .medium = .file } },
+        .image_id = 7,
+    }, "cGF0aA==");
+    try expectWrite("\x1b_Gf=100,i=7,t=t;cA==\x1b\\", .{
+        .op = .{ .transmit = .{ .format = .png, .medium = .temp_file } },
+        .image_id = 7,
+    }, "cA==");
+    try expectWrite(
+        "\x1b_Gf=8,s=1,v=1,S=10,O=20,o=z,I=4,p=5,t=s,N=1,q=2;AA==\x1b\\",
+        .{
+            .op = .{ .transmit = .{
+                .format = .indexed,
+                .medium = .shared_memory,
+                .width = 1,
+                .height = 1,
+                .size = 10,
+                .offset = 20,
+                .compression = .zlib,
+                .hints = .{ .transient = true },
+            } },
+            .image_number = 4,
+            .placement_id = 5,
+            .quiet = .all,
+        },
+        "AA==",
+    );
+    try expectWrite("\x1b_Gf=16,t=d\x1b\\", .{ .op = .{ .transmit = .{ .format = .indexed_alpha, .medium = .direct } } }, null);
+    try expectWrite("\x1b_Gf=32\x1b\\", .{ .op = .{ .transmit = .{ .format = .rgba } } }, null);
+}
+
+test "write: place" {
+    try expectWrite("\x1b_Ga=p,i=1,X=2,Y=3,x=4,y=5,w=6,h=7,r=8,c=9,z=-10,C=1\x1b\\", .{
+        .op = .{ .place = .{
+            .offset_x = 2,
+            .offset_y = 3,
+            .source_x = 4,
+            .source_y = 5,
+            .source_width = 6,
+            .source_height = 7,
+            .rows = 8,
+            .columns = 9,
+            .z_index = -10,
+            .cursor = .stay,
+        } },
+        .image_id = 1,
+    }, null);
+    try expectWrite("\x1b_Ga=p,i=1,p=2,C=0,U=1,P=3,Q=4,H=-5,V=6\x1b\\", .{
+        .op = .{ .place = .{
+            .cursor = .move,
+            .virtual = true,
+            .parent = .{ .image_id = 3, .placement_id = 4, .columns = -5, .rows = 6 },
+        } },
+        .image_id = 1,
+        .placement_id = 2,
+    }, null);
+    try expectWrite("\x1b_Ga=p,i=4294967295,P=3\x1b\\", .{
+        .op = .{ .place = .{ .parent = .{ .image_id = 3 } } },
+        .image_id = std.math.maxInt(u32),
+    }, null);
+}
+
+test "write: transmit and place" {
+    try expectWrite("\x1b_Ga=T,f=100,i=1,t=d,c=2,U=1,q=1;AA==\x1b\\", .{
+        .op = .{ .transmit_and_place = .{
+            .transmission = .{ .format = .png, .medium = .direct },
+            .placement = .{ .columns = 2, .virtual = true },
+        } },
+        .image_id = 1,
+        .quiet = .ok,
+    }, "AA==");
+}
+
+test "write: query" {
+    try expectWrite("\x1b_Ga=q,f=24,s=1,v=1,i=31,t=d;AAAA\x1b\\", .{
+        .op = .{ .query = .{ .transmission = .{ .format = .rgb, .width = 1, .height = 1, .medium = .direct } } },
+        .image_id = 31,
+    }, "AAAA");
+    try expectWrite("\x1b_Ga=q,e=T,i=31,C=1,U=1\x1b\\", .{
+        .op = .{ .query = .{ .feature = .transmit_and_place, .placement = .{ .cursor = .stay, .virtual = true } } },
+        .image_id = 31,
+    }, null);
+    try expectWrite("\x1b_Ga=q,d=r,e=d,i=32,x=1,y=2\x1b\\", .{
+        .op = .{ .query = .{ .feature = .delete, .delete = .{ .target = .{ .id_range = .{ .first = 1, .last = 2 } } } } },
+        .image_id = 32,
+    }, null);
+}
+
+test "write: delete" {
+    const Case = struct { target: Delete.Target, keys: []const u8 };
+    const cases = [_]Case{
+        .{ .target = .image, .keys = "i,i=5,p=6" },
+        .{ .target = .number, .keys = "n,I=7,p=6" },
+        .{ .target = .cursor, .keys = "c" },
+        .{ .target = .frames, .keys = "f" },
+        .{ .target = .{ .cell = .{ .x = 1, .y = 2 } }, .keys = "p,x=1,y=2" },
+        .{ .target = .{ .cell_z = .{ .x = 1, .y = 2, .z = -3 } }, .keys = "q,x=1,y=2,z=-3" },
+        .{ .target = .{ .id_range = .{ .first = 1073741825, .last = 4294967295 } }, .keys = "r,x=1073741825,y=4294967295" },
+        .{ .target = .{ .column = 4 }, .keys = "x,x=4" },
+        .{ .target = .{ .row = 5 }, .keys = "y,y=5" },
+        .{ .target = .{ .z_index = -6 }, .keys = "z,z=-6" },
+    };
+    for (cases) |case| {
+        for ([_]bool{ false, true }) |free| {
+            const ids: struct { i: ?u32 = null, I: ?u32 = null, p: ?u32 = null } = switch (case.target) {
+                .image => .{ .i = 5, .p = 6 },
+                .number => .{ .I = 7, .p = 6 },
+                else => .{},
+            };
+            var keys_buf: [64]u8 = undefined;
+            var keys = try std.fmt.bufPrint(&keys_buf, "{s}", .{case.keys});
+            if (free) keys[0] = std.ascii.toUpper(keys[0]);
+            var expected_buf: [128]u8 = undefined;
+            const expected = try std.fmt.bufPrint(&expected_buf, "\x1b_Ga=d,d={s}\x1b\\", .{keys});
+            try expectWrite(expected, .{
+                .op = .{ .delete = .{ .target = case.target, .free = free } },
+                .image_id = ids.i,
+                .image_number = ids.I,
+                .placement_id = ids.p,
+            }, null);
+        }
+    }
+    try expectWrite("\x1b_Ga=d\x1b\\", .{ .op = .{ .delete = .{} } }, null);
+    try expectWrite("\x1b_Ga=d,d=A,q=2\x1b\\", .{ .op = .{ .delete = .{ .free = true } }, .quiet = .all }, null);
+    try expectWrite("\x1b_Ga=d,d=I,i=9;\x1b\\", .{ .op = .{ .delete = .{ .target = .image, .free = true } }, .image_id = 9 }, "");
+}
+
+test "write: animation" {
+    try expectWrite("\x1b_Ga=f,f=32,s=10,v=20,i=1,x=3,y=4,c=1,r=2,X=1,Y=4278190335,z=-1;AA==\x1b\\", .{
+        .op = .{ .frame = .{
+            .transmission = .{ .format = .rgba, .width = 10, .height = 20 },
+            .x = 3,
+            .y = 4,
+            .base_frame = 1,
+            .edit_frame = 2,
+            .overwrite = true,
+            .background = 0xff0000ff,
+            .gap = -1,
+        } },
+        .image_id = 1,
+    }, "AA==");
+    try expectWrite("\x1b_Ga=a,i=1,s=3,v=1,c=7,r=3,z=48\x1b\\", .{
+        .op = .{ .animate = .{ .state = .loop, .loops = 1, .current_frame = 7, .frame = 3, .gap = 48 } },
+        .image_id = 1,
+    }, null);
+    try expectWrite("\x1b_Ga=c,i=1,r=7,c=9,x=1,y=3,X=4,Y=8,w=23,h=27,C=1\x1b\\", .{
+        .op = .{ .compose = .{
+            .source_frame = 7,
+            .dest_frame = 9,
+            .dest_x = 1,
+            .dest_y = 3,
+            .source_x = 4,
+            .source_y = 8,
+            .width = 23,
+            .height = 27,
+            .overwrite = true,
+        } },
+        .image_id = 1,
+    }, null);
+}
+
+/// Splits chunked output into its escape sequences
+fn expectChunks(cmd: Command, payload: []const u8, expected_keys: []const []const u8, expected_lens: []const usize) !void {
+    var w: Writer.Allocating = .init(testing.allocator);
+    defer w.deinit();
+    try cmd.writeChunked(&w.writer, payload);
+    var it = std.mem.splitSequence(u8, w.written(), "\x1b\\");
+    var n: usize = 0;
+    var offset: usize = 0;
+    while (it.next()) |seq| {
+        if (seq.len == 0) break;
+        try testing.expect(n < expected_keys.len);
+        try testing.expect(std.mem.startsWith(u8, seq, "\x1b_G"));
+        const body = seq[3..];
+        const semi = std.mem.indexOfScalar(u8, body, ';');
+        const keys = if (semi) |s| body[0..s] else body;
+        const data = if (semi) |s| body[s + 1 ..] else "";
+        try testing.expectEqualStrings(expected_keys[n], keys);
+        try testing.expectEqual(expected_lens[n], data.len);
+        try testing.expectEqualStrings(payload[offset..][0..data.len], data);
+        if (n + 1 < expected_keys.len) try testing.expect(data.len % 4 == 0);
+        offset += data.len;
+        n += 1;
+    }
+    try testing.expectEqual(expected_keys.len, n);
+    try testing.expectEqual(payload.len, offset);
+}
+
+test "writeChunked" {
+    const payload: [3 * 4096 + 8]u8 = @splat('A');
+    const cmd: Command = .{ .op = .{ .transmit = .{ .format = .rgba, .width = 1, .height = 2 } }, .image_id = 3 };
+
+    try expectChunks(cmd, payload[0..0], &.{"f=32,s=1,v=2,i=3"}, &.{0});
+    try expectChunks(cmd, payload[0..1], &.{"f=32,s=1,v=2,i=3"}, &.{1});
+    try expectChunks(cmd, payload[0..4096], &.{"f=32,s=1,v=2,i=3"}, &.{4096});
+    try expectChunks(cmd, payload[0..4097], &.{ "f=32,s=1,v=2,i=3,m=1", "m=0" }, &.{ 4096, 1 });
+    try expectChunks(
+        cmd,
+        payload[0 .. 3 * 4096 + 5],
+        &.{ "f=32,s=1,v=2,i=3,m=1", "m=1", "m=1", "m=0" },
+        &.{ 4096, 4096, 4096, 5 },
+    );
+
+    var quiet = cmd;
+    quiet.quiet = .all;
+    try expectChunks(quiet, payload[0..4097], &.{ "f=32,s=1,v=2,i=3,q=2,m=1", "q=2,m=0" }, &.{ 4096, 1 });
+
+    const frame: Command = .{ .op = .{ .frame = .{ .transmission = .{ .format = .rgba }, .gap = 40 } }, .image_id = 3, .quiet = .ok };
+    try expectChunks(frame, payload[0..8193], &.{ "a=f,f=32,i=3,z=40,q=1,m=1", "a=f,q=1,m=1", "a=f,q=1,m=0" }, &.{ 4096, 4096, 1 });
+}
+
+test "Reply.parse" {
+    {
+        const r = try Reply.parse("i=31;OK");
+        try testing.expectEqual(@as(?u32, 31), r.image_id);
+        try testing.expectEqual(@as(?u32, null), r.placement_id);
+        try testing.expect(r.result == .ok);
+    }
+    {
+        const r = try Reply.parse("i=31,p=4;OK");
+        try testing.expectEqual(@as(?u32, 31), r.image_id);
+        try testing.expectEqual(@as(?u32, 4), r.placement_id);
+    }
+    {
+        const r = try Reply.parse("i=99,I=13;OK");
+        try testing.expectEqual(@as(?u32, 99), r.image_id);
+        try testing.expectEqual(@as(?u32, 13), r.image_number);
+    }
+    {
+        const r = try Reply.parse("i=31,e=T,C=1,U=1;OK");
+        try testing.expectEqualStrings("i=31,e=T,C=1,U=1", r.keys);
+        try testing.expectEqualStrings("T", r.get('e').?);
+        try testing.expectEqualStrings("1", r.get('U').?);
+        try testing.expectEqual(@as(?[]const u8, null), r.get('P'));
+    }
+    const codes = [_]struct { []const u8, Reply.Code }{
+        .{ "ENOENT", .not_found },
+        .{ "EINVAL", .invalid },
+        .{ "EBADF", .bad_file },
+        .{ "ECYCLE", .cycle },
+        .{ "ENOPARENT", .no_parent },
+        .{ "ETOODEEP", .too_deep },
+        .{ "ENOSPC", .no_space },
+        .{ "EBADPNG", .unknown },
+    };
+    for (codes) |c| {
+        var buf: [64]u8 = undefined;
+        const body = try std.fmt.bufPrint(&buf, "i=2;{s}:some detail", .{c[0]});
+        const r = try Reply.parse(body);
+        try testing.expectEqual(c[1], r.result.err.code);
+        try testing.expectEqualStrings(c[0], r.result.err.name);
+        try testing.expectEqualStrings("some detail", r.result.err.detail);
+    }
+    {
+        const r = try Reply.parse("i=2;EBADF:Failed to read image file");
+        try testing.expectEqualStrings("Failed to read image file", r.result.err.detail);
+    }
+    {
+        const r = try Reply.parse("i=2;ENOENT");
+        try testing.expectEqual(Reply.Code.not_found, r.result.err.code);
+        try testing.expectEqualStrings("", r.result.err.detail);
+    }
+    {
+        const r = try Reply.parse(";OK");
+        try testing.expectEqual(@as(?u32, null), r.image_id);
+        try testing.expect(r.result == .ok);
+    }
+    try testing.expectError(error.InvalidReply, Reply.parse("i=31"));
+    try testing.expectError(error.InvalidReply, Reply.parse("i=31;"));
+    try testing.expectError(error.InvalidReply, Reply.parse("i=x;OK"));
+    try testing.expectError(error.InvalidReply, Reply.parse("i=31,junk;OK"));
+}
