@@ -2,6 +2,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const Style = @import("Cell.zig").Style;
 const Cell = @import("Cell.zig");
+const Image = @import("Image.zig");
 const MouseShape = @import("Mouse.zig").Shape;
 const CursorShape = Cell.CursorShape;
 
@@ -24,7 +25,14 @@ pub const InternalCell = struct {
 
     scale: Cell.Scale = .{},
 
+    /// The placed image's id, or 0 for none
+    image_id: u32 = 0,
+    image_options: u64 = 0,
+
     pub fn eql(self: *const InternalCell, cell: *const Cell) bool {
+        const image_id = if (cell.image) |img| img.img_id else 0;
+        if (self.image_id != image_id) return false;
+        if (image_id != 0 and self.image_options != optionsHash(cell.image.?)) return false;
 
         // fastpath when both cells are default
         if (self.default and cell.default) return true;
@@ -35,6 +43,12 @@ pub const InternalCell = struct {
             eqlBytes(self.uri_id.items, cell.link.params);
     }
 };
+
+fn optionsHash(img: Image.Placement) u64 {
+    var hasher: std.hash.Wyhash = .init(0);
+    std.hash.autoHash(&hasher, img.options);
+    return hasher.final();
+}
 
 /// Render compares every cell on every frame. Most graphemes are one byte, and most cells have no
 /// link, so those cases skip the call to `std.mem.eql`.
@@ -115,6 +129,8 @@ pub fn writeCell(
     };
     self.buf[i].style = cell.style;
     self.buf[i].default = cell.default;
+    self.buf[i].image_id = if (cell.image) |img| img.img_id else 0;
+    self.buf[i].image_options = if (cell.image) |img| optionsHash(img) else 0;
 }
 
 /// Replaces a cached cell string. The list grows to a power of two, not by

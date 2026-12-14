@@ -237,6 +237,10 @@ pub fn resize(
     winsize: Winsize,
 ) !void {
     log.debug("resizing screen: width={d} height={d}", .{ winsize.cols, winsize.rows });
+    for (self.screen_last.buf, 0..) |cell, i| {
+        if (cell.image_id == 0) continue;
+        try deletePlacement(tty, cell.image_id, @intCast(i + 1));
+    }
     const replacements = blk: {
         var screen = try Screen.init(alloc, winsize);
         errdefer screen.deinit(alloc);
@@ -286,6 +290,7 @@ pub fn enterAltScreen(self: *Vaxis, tty: *std.Io.Writer) !void {
     try tty.writeAll(ctlseqs.smcup);
     try tty.flush();
     self.state.alt_screen = true;
+    self.refresh = true;
     self.state.cursor_secondary_hash = 0;
 }
 
@@ -294,6 +299,7 @@ pub fn exitAltScreen(self: *Vaxis, tty: *std.Io.Writer) !void {
     try tty.writeAll(ctlseqs.rmcup);
     try tty.flush();
     self.state.alt_screen = false;
+    self.refresh = true;
     self.state.cursor_secondary_hash = 0;
 }
 
@@ -548,9 +554,6 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
             try io.writeAll(ctlseqs.sgr_reset);
             cursor_pos_ptr.* = .{};
             reposition_ptr.* = true;
-            // Clear all images
-            if (vx.caps.kitty_graphics)
-                try io.writeAll(ctlseqs.kitty_graphics_clear);
         }
     };
 
@@ -596,8 +599,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         const last = &self.screen_last.buf[i];
         if ((!self.refresh and
             last.eql(cell) and
-            !last.skipped and
-            cell.image == null) or
+            !last.skipped) or
             last.skip)
         {
             reposition = true;
@@ -611,11 +613,14 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         if (!started) {
             try startRender.run(self, tty, &cursor_pos, &reposition, &started, &sync_active);
         }
+        const last_skipped = last.skipped;
         self.screen_last.buf[i].skipped = false;
         defer {
             cursor = cell.style;
             link = cell.link;
         }
+        const last_image_id = last.image_id;
+        const last_image_options = last.image_options;
         // Set this cell in the last frame
         self.screen_last.writeCell(col, row, cell.*);
 
@@ -660,7 +665,19 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
             }
         }
 
-        if (cell.image) |img| try writePlacement(tty, img);
+        // Each cell's placement has its own id, so a frame changes only the
+        // placements whose cells changed
+        const placement_id: u32 = @intCast(i + 1);
+        const image_id = self.screen_last.buf[i].image_id;
+        if (last_image_id != 0 and last_image_id != image_id)
+            try deletePlacement(tty, last_image_id, placement_id);
+        if (cell.image) |img| {
+            if (self.refresh or
+                last_skipped or
+                last_image_id != image_id or
+                last_image_options != self.screen_last.buf[i].image_options)
+                try writePlacement(tty, img, placement_id);
+        }
 
         // something is different, so let's loop through everything and
         // find out what
@@ -1297,7 +1314,7 @@ fn graphicsFormat(format: Image.TransmitFormat) kitty.Format {
     };
 }
 
-fn writePlacement(tty: *std.Io.Writer, img: Image.Placement) std.Io.Writer.Error!void {
+fn writePlacement(tty: *std.Io.Writer, img: Image.Placement, placement_id: ?u32) std.Io.Writer.Error!void {
     const opts = img.options;
     const offset = opts.pixel_offset;
     const clip = opts.clip_region orelse @as(@TypeOf(opts.clip_region.?), .{});
@@ -1316,7 +1333,18 @@ fn writePlacement(tty: *std.Io.Writer, img: Image.Placement) std.Io.Writer.Error
             .cursor = .stay,
         } },
         .image_id = img.img_id,
+        .placement_id = placement_id,
         // A reply per placement per frame would flood the input
+        .quiet = .all,
+    };
+    try cmd.write(tty, null);
+}
+
+fn deletePlacement(tty: *std.Io.Writer, image_id: u32, placement_id: u32) std.Io.Writer.Error!void {
+    const cmd: kitty.Command = .{
+        .op = .{ .delete = .{ .target = .image } },
+        .image_id = image_id,
+        .placement_id = placement_id,
         .quiet = .all,
     };
     try cmd.write(tty, null);
@@ -1613,7 +1641,7 @@ pub fn prettyPrint(self: *Vaxis, tty: *std.Io.Writer) !void {
             }
         }
 
-        if (cell.image) |img| try writePlacement(tty, img);
+        if (cell.image) |img| try writePlacement(tty, img, null);
 
         // something is different, so let's loop through everything and
         // find out what
@@ -2058,15 +2086,77 @@ test "image commands: transmit, place and free" {
         .z_index = -1,
     } };
     vx.window().writeCell(1, 0, .{ .image = placement });
-    const placed = "\x1b_Ga=p,i=5,X=1,Y=2,x=3,y=4,w=5,h=6,r=7,c=8,z=-1,C=1,q=2\x1b\\";
+    const keys = "X=1,Y=2,x=3,y=4,w=5,h=6,r=7,c=8,z=-1,C=1,q=2";
 
     try vx.render(&writer.writer);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1b_Ga=d,q=2\x1b\\") != null);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), placed) != null);
-    writer.clearRetainingCapacity();
+    try expectGraphics(&writer, &.{"a=p,i=5,p=2," ++ keys});
 
     try vx.prettyPrint(&writer.writer);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), placed) != null);
+    try expectGraphics(&writer, &.{"a=p,i=5," ++ keys});
+}
+
+test "render: places images incrementally" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.caps.kitty_graphics = true;
+
+    try vx.resize(alloc, &writer.writer, .{ .rows = 2, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    try expectGraphics(&writer, &.{});
+
+    const win = vx.window();
+    const img: Image.Placement = .{ .img_id = 5, .options = .{} };
+    win.writeCell(1, 0, .{ .image = img });
+    win.writeCell(2, 1, .{ .image = img });
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{ "a=p,i=5,p=2,C=1,q=2", "a=p,i=5,p=7,C=1,q=2" });
+
+    win.writeCell(0, 0, .{ .char = .{ .grapheme = "x", .width = 1 } });
+    win.writeCell(1, 0, .{ .image = img, .style = .{ .bold = true } });
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{});
+
+    win.writeCell(1, 0, .{ .image = .{ .img_id = 5, .options = .{ .z_index = 1 } } });
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{"a=p,i=5,p=2,z=1,C=1,q=2"});
+
+    win.writeCell(1, 0, .{});
+    win.writeCell(3, 0, .{ .image = img });
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{ "a=d,d=i,i=5,p=2,q=2", "a=p,i=5,p=4,C=1,q=2" });
+
+    win.writeCell(2, 1, .{});
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{"a=d,d=i,i=5,p=7,q=2"});
+
+    vx.queueRefresh();
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{"a=p,i=5,p=4,C=1,q=2"});
+
+    try vx.enterAltScreen(&writer.writer);
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{"a=p,i=5,p=4,C=1,q=2"});
+
+    try vx.resize(alloc, &writer.writer, .{ .rows = 2, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    try expectGraphics(&writer, &.{"a=d,d=i,i=5,p=4,q=2"});
+}
+
+/// Checks the graphics commands in `writer`, in order, then clears it
+fn expectGraphics(writer: *std.Io.Writer.Allocating, expected: []const []const u8) !void {
+    defer writer.clearRetainingCapacity();
+    var commands: std.ArrayList([]const u8) = .empty;
+    defer commands.deinit(std.testing.allocator);
+    var rest = writer.written();
+    while (std.mem.indexOf(u8, rest, "\x1b_G")) |start| {
+        const end = std.mem.indexOfPos(u8, rest, start, "\x1b\\").?;
+        try commands.append(std.testing.allocator, rest[start + 3 .. end]);
+        rest = rest[end..];
+    }
+    try std.testing.expectEqualDeep(expected, commands.items);
 }
 
 test "transmitLocalImagePath: sends a long path in chunks" {
