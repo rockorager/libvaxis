@@ -392,6 +392,9 @@ vaxis_result vaxis_image_new_with_allocator(const vaxis_allocator *allocator,
                                             vaxis_image **image);
 void vaxis_image_free(vaxis_image *image);
 uint32_t vaxis_image_id(const vaxis_image *image);
+/* Takes the image's id from EVENT when it is the terminal's reply to the
+ * image's number. Returns whether it was. */
+bool vaxis_image_resolve(vaxis_image *image, const vaxis_event *event);
 vaxis_result vaxis_image_draw(const vaxis_image *image, vaxis_window *window,
                               vaxis_image_draw_options options);
 vaxis_result vaxis_image_cell_size(const vaxis_image *image,
@@ -558,6 +561,10 @@ typedef struct {
   bool compress;
   bool transient;
   uint8_t quiet;
+  /* An image number (I), or 0 for none. With a number the terminal picks
+   * the id and replies with it, and quiet is ignored. The image's id is 0
+   * until vaxis_image_resolve reads that reply. */
+  uint32_t number;
 } vaxis_transmit;
 vaxis_result vaxis_runtime_transmit(vaxis_runtime *runtime,
                                     const vaxis_transmit *transmit,

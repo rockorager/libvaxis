@@ -103,6 +103,10 @@ queries_done: atomic.Value(bool) = atomic.Value(bool).init(true),
 cursor_position_requests: CursorPositionRequests,
 
 // images
+/// Starts at random, so programs that share a terminal rarely pick the
+/// same ids. Like kitty's icat, vaxis uses only ids with a nonzero top byte
+/// and nonzero middle bytes. That leaves 8-bit and 24-bit ids to programs
+/// that cannot write all of an id in a Unicode placeholder.
 next_img_id: u32 = 1,
 
 sgr: enum {
@@ -147,6 +151,7 @@ pub fn init(io: std.Io, alloc: std.mem.Allocator, env_map: *std.process.Environ.
         .screen = .{},
         .screen_last = try .init(alloc, 0, 0),
         .cursor_position_requests = .{ .io = io },
+        .next_img_id = randomImageId(io),
     };
 }
 
@@ -1249,6 +1254,11 @@ pub const TransmitOptions = struct {
     /// Which replies the terminal sends. Errors arrive as `graphics_reply`
     /// events.
     quiet: kitty.Quiet = .ok,
+    /// An image number (I). The terminal picks a free id and replies with
+    /// it, so `quiet` is ignored. The image has no id until
+    /// `Image.resolve` reads that reply. Images waiting for their id need
+    /// distinct numbers, since a reply names only the number.
+    number: ?u32 = null,
 };
 
 /// Transmit an image. For `.rgb` and `.rgba`, the data is `width` by `height`
@@ -1263,6 +1273,7 @@ pub fn transmit(
 ) !Image {
     if (!self.caps.kitty_graphics) return error.NoGraphicsCapability;
     if (opts.compress and source != .bytes) return error.CompressionNeedsBytes;
+    if (opts.number == 0) return error.InvalidImageNumber;
 
     var t = transmission(opts);
     const raw: []const u8 = switch (source) {
@@ -1322,8 +1333,15 @@ fn transmission(opts: TransmitOptions) kitty.Transmission {
 }
 
 fn sendTransmission(self: *Vaxis, tty: *std.Io.Writer, t: kitty.Transmission, encoded: []const u8, opts: TransmitOptions) !Image {
-    defer self.next_img_id += 1;
+    if (opts.number) |number| {
+        const cmd: kitty.Command = .{ .op = .{ .transmit = t }, .image_number = number };
+        try cmd.writeChunked(tty, encoded);
+        try tty.flush();
+        return .{ .id = 0, .number = number, .width = opts.width, .height = opts.height };
+    }
     const id = self.next_img_id;
+    std.debug.assert(validImageId(id));
+    self.next_img_id = nextImageId(id);
     const cmd: kitty.Command = .{
         .op = .{ .transmit = t },
         .image_id = id,
@@ -1332,6 +1350,27 @@ fn sendTransmission(self: *Vaxis, tty: *std.Io.Writer, t: kitty.Transmission, en
     try cmd.writeChunked(tty, encoded);
     try tty.flush();
     return .{ .id = id, .width = opts.width, .height = opts.height };
+}
+
+fn validImageId(id: u32) bool {
+    return id & 0xff00_0000 != 0 and id & 0x00ff_ff00 != 0 and
+        id < ctlseqs.kitty_graphics_feature_query_id;
+}
+
+fn nextImageId(id: u32) u32 {
+    const next = id +% 1;
+    if (next >= ctlseqs.kitty_graphics_feature_query_id) return 0x0100_0100;
+    if (next & 0x00ff_ff00 == 0) return next & 0xff00_0000 | 0x100;
+    return next;
+}
+
+fn randomImageId(io: std.Io) u32 {
+    while (true) {
+        var bytes: [4]u8 = undefined;
+        io.random(&bytes);
+        const id = std.mem.readInt(u32, &bytes, .little);
+        if (validImageId(id)) return id;
+    }
 }
 
 /// Transmit an image using the local filesystem. Deprecated: use `transmit`.
@@ -2186,6 +2225,7 @@ test "loadImage: sends a PNG as it is, sized from its header" {
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
     vx.caps.kitty_graphics = true;
+    vx.next_img_id = 0x0100_0101;
 
     // A 3 by 2 RGBA PNG.
     const png = "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x03\x00\x00\x00\x02" ++
@@ -2200,11 +2240,44 @@ test "loadImage: sends a PNG as it is, sized from its header" {
         var b64: [base64Encoder.calcSize(png.len)]u8 = undefined;
         _ = base64Encoder.encode(&b64, png);
         const encoded = b64;
-        break :blk "\x1b_Gf=100,i=1,q=1;" ++ encoded ++ "\x1b\\";
+        break :blk "\x1b_Gf=100,i=16777473,q=1;" ++ encoded ++ "\x1b\\";
     };
     try std.testing.expectEqualStrings(expected, writer.written());
 
     try std.testing.expectError(error.UnsupportedImageFormat, vx.loadImage(alloc, &writer.writer, .{ .mem = "GIF89a" ++ @as([18]u8, @splat(0)) }));
+}
+
+test "image ids follow kitty's rules for random ids" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    var starts: [8]u32 = undefined;
+    for (&starts) |*start| {
+        var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+        defer vx.deinit(alloc, &writer.writer);
+        start.* = vx.next_img_id;
+        try std.testing.expect(start.* & 0xff00_0000 != 0);
+        try std.testing.expect(start.* & 0x00ff_ff00 != 0);
+        try std.testing.expect(start.* < ctlseqs.kitty_graphics_feature_query_id);
+    }
+    try std.testing.expect(std.mem.indexOfNone(u32, &starts, starts[0..1]) != null);
+
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    defer vx.deinit(alloc, &writer.writer);
+    vx.caps.kitty_graphics = true;
+    const cases = [_][2]u32{
+        .{ 0x0100_0101, 0x0100_0102 },
+        .{ 0x01ff_ffff, 0x0200_0100 },
+        .{ ctlseqs.kitty_graphics_feature_query_id - 1, 0x0100_0100 },
+    };
+    for (cases) |case| {
+        vx.next_img_id = case[0];
+        const img = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1 });
+        try std.testing.expectEqual(case[0], img.id);
+        try std.testing.expectEqual(case[1], vx.next_img_id);
+    }
 }
 
 test "transmit: sources and options" {
@@ -2216,22 +2289,36 @@ test "transmit: sources and options" {
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
     vx.caps.kitty_graphics = true;
+    vx.next_img_id = 0x0100_0101;
 
     _ = try vx.transmit(alloc, &writer.writer, .{ .file = .{ .path = "/tmp/x.png", .size = 10, .offset = 20 } }, .{ .format = .rgb, .width = 3, .height = 2 });
-    try std.testing.expectEqualStrings("\x1b_Gf=24,s=3,v=2,S=10,O=20,i=1,t=f,q=1;L3RtcC94LnBuZw==\x1b\\", writer.written());
+    try std.testing.expectEqualStrings("\x1b_Gf=24,s=3,v=2,S=10,O=20,i=16777473,t=f,q=1;L3RtcC94LnBuZw==\x1b\\", writer.written());
     writer.clearRetainingCapacity();
 
     _ = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .transient = true });
-    try std.testing.expectEqualStrings("\x1b_Gf=24,s=1,v=1,i=2,N=1,q=1;AAAA\x1b\\", writer.written());
+    try std.testing.expectEqualStrings("\x1b_Gf=24,s=1,v=1,i=16777474,N=1,q=1;AAAA\x1b\\", writer.written());
+    writer.clearRetainingCapacity();
+
+    const numbered = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .number = 7 });
+    try std.testing.expectEqualStrings("\x1b_Gf=24,s=1,v=1,I=7;AAAA\x1b\\", writer.written());
+    try std.testing.expectEqual(0, numbered.id);
+    try std.testing.expectEqual(7, numbered.number);
+    writer.clearRetainingCapacity();
+
+    const long: [6000]u8 = @splat('A');
+    _ = try vx.transmit(alloc, &writer.writer, .{ .base64 = &long }, .{ .format = .rgb, .width = 50, .height = 30, .number = 7 });
+    try std.testing.expect(std.mem.startsWith(u8, writer.written(), "\x1b_Gf=24,s=50,v=30,I=7,m=1;"));
+    try std.testing.expectEqual(1, std.mem.count(u8, writer.written(), "I=7"));
+    try std.testing.expectError(error.InvalidImageNumber, vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .number = 0 }));
     writer.clearRetainingCapacity();
 
     _ = try vx.transmit(alloc, &writer.writer, .{ .temp_file = .{ .path = "/tmp/x.png" } }, .{ .format = .png, .width = 1, .height = 1, .quiet = .all });
     _ = try vx.transmit(alloc, &writer.writer, .{ .shared_memory = .{ .path = "/tmp/x.png", .offset = 4 } }, .{ .format = .rgba, .width = 1, .height = 1, .quiet = .none });
     _ = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .png, .width = 1, .height = 1 });
     try std.testing.expectEqualStrings(
-        "\x1b_Gf=100,i=3,t=t,q=2;L3RtcC94LnBuZw==\x1b\\" ++
-            "\x1b_Gf=32,s=1,v=1,O=4,i=4,t=s,q=0;L3RtcC94LnBuZw==\x1b\\" ++
-            "\x1b_Gf=100,i=5,q=1;AAAA\x1b\\",
+        "\x1b_Gf=100,i=16777475,t=t,q=2;L3RtcC94LnBuZw==\x1b\\" ++
+            "\x1b_Gf=32,s=1,v=1,O=4,i=16777476,t=s,q=0;L3RtcC94LnBuZw==\x1b\\" ++
+            "\x1b_Gf=100,i=16777477,q=1;AAAA\x1b\\",
         writer.written(),
     );
     writer.clearRetainingCapacity();
@@ -2242,12 +2329,12 @@ test "transmit: sources and options" {
 
     const pixels: [64 * 64 * 4]u8 = @splat(0x7f);
     _ = try vx.transmit(alloc, &writer.writer, .{ .bytes = &pixels }, .{ .format = .rgba, .width = 64, .height = 64, .compress = true });
-    try expectCompressed(alloc, writer.written(), "f=32,s=64,v=64,o=z,i=6,q=1", &pixels);
+    try expectCompressed(alloc, writer.written(), "f=32,s=64,v=64,o=z,i=16777478,q=1", &pixels);
     writer.clearRetainingCapacity();
 
     const png = "\x89PNG\r\n\x1a\n" ++ "not really a png";
     _ = try vx.transmit(alloc, &writer.writer, .{ .bytes = png }, .{ .format = .png, .width = 1, .height = 1, .compress = true });
-    try expectCompressed(alloc, writer.written(), std.fmt.comptimePrint("f=100,S={d},o=z,i=7,q=1", .{png.len}), png);
+    try expectCompressed(alloc, writer.written(), std.fmt.comptimePrint("f=100,S={d},o=z,i=16777479,q=1", .{png.len}), png);
 }
 
 /// Checks that `written` is one transmit command with `keys`, whose payload
@@ -2277,10 +2364,11 @@ test "transmitPreEncodedImage: a payload of exactly one chunk ends the transfer"
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
     vx.caps.kitty_graphics = true;
+    vx.next_img_id = 0x0100_0101;
 
     const payload: [4096]u8 = @splat('A');
     _ = try vx.transmitPreEncodedImage(&writer.writer, &payload, 32, 24, .rgba);
-    try std.testing.expectEqualStrings("\x1b_Gf=32,s=32,v=24,i=1,q=1;" ++ payload ++ "\x1b\\", writer.written());
+    try std.testing.expectEqualStrings("\x1b_Gf=32,s=32,v=24,i=16777473,q=1;" ++ payload ++ "\x1b\\", writer.written());
 }
 
 test "image commands: transmit, place and free" {
@@ -2292,14 +2380,15 @@ test "image commands: transmit, place and free" {
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
     vx.caps.kitty_graphics = true;
+    vx.next_img_id = 0x0100_0101;
 
     _ = try vx.transmitLocalImagePath(alloc, &writer.writer, "/tmp/x.png", 3, 2, .file, .rgb);
     _ = try vx.transmitLocalImagePath(alloc, &writer.writer, "/tmp/x.png", 3, 2, .temp_file, .rgba);
     _ = try vx.transmitLocalImagePath(alloc, &writer.writer, "/tmp/x.png", 3, 2, .shared_mem, .png);
     try std.testing.expectEqualStrings(
-        "\x1b_Gf=24,s=3,v=2,i=1,t=f,q=1;L3RtcC94LnBuZw==\x1b\\" ++
-            "\x1b_Gf=32,s=3,v=2,i=2,t=t,q=1;L3RtcC94LnBuZw==\x1b\\" ++
-            "\x1b_Gf=100,i=3,t=s,q=1;L3RtcC94LnBuZw==\x1b\\",
+        "\x1b_Gf=24,s=3,v=2,i=16777473,t=f,q=1;L3RtcC94LnBuZw==\x1b\\" ++
+            "\x1b_Gf=32,s=3,v=2,i=16777474,t=t,q=1;L3RtcC94LnBuZw==\x1b\\" ++
+            "\x1b_Gf=100,i=16777475,t=s,q=1;L3RtcC94LnBuZw==\x1b\\",
         writer.written(),
     );
     writer.clearRetainingCapacity();
@@ -2307,7 +2396,7 @@ test "image commands: transmit, place and free" {
     const payload: [5000]u8 = @splat('A');
     _ = try vx.transmitPreEncodedImage(&writer.writer, &payload, 1, 1, .rgba);
     try std.testing.expectEqualStrings(
-        "\x1b_Gf=32,s=1,v=1,i=4,q=1,m=1;" ++ payload[0..4096] ++ "\x1b\\" ++
+        "\x1b_Gf=32,s=1,v=1,i=16777476,q=1,m=1;" ++ payload[0..4096] ++ "\x1b\\" ++
             "\x1b_Gq=1,m=0;" ++ payload[4096..] ++ "\x1b\\",
         writer.written(),
     );
@@ -2333,6 +2422,28 @@ test "image commands: transmit, place and free" {
 
     try vx.prettyPrint(&writer.writer);
     try expectGraphics(&writer, &.{"a=p,i=5," ++ keys});
+}
+
+test "render: an image waiting for its id is not placed" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.caps.kitty_graphics = true;
+
+    try vx.resize(alloc, &writer.writer, .{ .rows = 2, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    var img: Image = .{ .id = 0, .number = 7, .width = 1, .height = 1 };
+    try img.draw(vx.window(), .{});
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{});
+
+    _ = img.resolve(.{ .image_id = 9, .image_number = 7 });
+    try img.draw(vx.window(), .{});
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{"a=p,i=9,p=1,C=1,q=2"});
 }
 
 test "render: places images incrementally" {
@@ -2493,6 +2604,7 @@ test "transmitLocalImagePath: sends a long path in chunks" {
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
     vx.caps.kitty_graphics = true;
+    vx.next_img_id = 0x0100_0101;
 
     var encoded: [base64Encoder.calcSize(4000)]u8 = undefined;
     const path: [4000]u8 = @splat('a');
@@ -2500,8 +2612,9 @@ test "transmitLocalImagePath: sends a long path in chunks" {
     // 3072 bytes encode to exactly one chunk
     const one = base64Encoder.encode(encoded[0..4096], path[0..3072]);
     _ = try vx.transmitLocalImagePath(alloc, &writer.writer, path[0..3072], 1, 1, .file, .rgba);
-    try std.testing.expectEqualStrings("\x1b_Gf=32,s=1,v=1,i=1,t=f,q=1;", writer.written()[0..28]);
-    try std.testing.expectEqualStrings(one, writer.written()[28 .. writer.written().len - 2]);
+    const head = "\x1b_Gf=32,s=1,v=1,i=16777473,t=f,q=1;";
+    try std.testing.expectEqualStrings(head, writer.written()[0..head.len]);
+    try std.testing.expectEqualStrings(one, writer.written()[head.len .. writer.written().len - 2]);
     try std.testing.expectEqualStrings("\x1b\\", writer.written()[writer.written().len - 2 ..]);
     writer.clearRetainingCapacity();
 
@@ -2509,7 +2622,7 @@ test "transmitLocalImagePath: sends a long path in chunks" {
     _ = try vx.transmitLocalImagePath(alloc, &writer.writer, &path, 1, 1, .file, .rgba);
     var expected: std.Io.Writer.Allocating = .init(alloc);
     defer expected.deinit();
-    try expected.writer.print("\x1b_Gf=32,s=1,v=1,i=2,t=f,q=1,m=1;{s}\x1b\\\x1b_Gq=1,m=0;{s}\x1b\\", .{ two[0..4096], two[4096..] });
+    try expected.writer.print("\x1b_Gf=32,s=1,v=1,i=16777474,t=f,q=1,m=1;{s}\x1b\\\x1b_Gq=1,m=0;{s}\x1b\\", .{ two[0..4096], two[4096..] });
     try std.testing.expectEqualStrings(expected.written(), writer.written());
 }
 

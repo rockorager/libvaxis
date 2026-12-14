@@ -712,11 +712,14 @@ inline fn parseApc(input: []const u8) Result {
     switch (input[2]) {
         'G' => {
             const reply = kitty.Reply.parse(input[3..end]) catch return .{ .event = null, .n = sequence.len };
-            if (reply.image_id == ctlseqs.kitty_graphics_query_id) return .{
+            // An image number marks the reply to a transmit, even when the
+            // terminal picked a reserved id
+            const query = reply.image_number == null;
+            if (query and reply.image_id == ctlseqs.kitty_graphics_query_id) return .{
                 .event = if (reply.result == .ok) .cap_kitty_graphics else null,
                 .n = sequence.len,
             };
-            if (reply.image_id == ctlseqs.kitty_graphics_feature_query_id) {
+            if (query and reply.image_id == ctlseqs.kitty_graphics_feature_query_id) {
                 const features = kitty.Features.fromReply(reply.keys) orelse return .{ .event = null, .n = sequence.len };
                 return .{ .event = .{ .cap_kitty_graphics_features = features }, .n = sequence.len };
             }
@@ -2708,6 +2711,8 @@ test "parse: graphics replies" {
         .{ "\x1b_Gi=4294967294,e=T,C=1,U=1;OK\x1b\\", .{ .cap_kitty_graphics_features = .{ .placeholders = true } } },
         .{ "\x1b_Gi=4294967294;EINVAL:bad\x1b\\", null },
         .{ "\x1b_Gi=4294967294;OK\x1b\\", null },
+        .{ "\x1b_Gi=4294967295,I=3;OK\x1b\\", .{ .graphics_reply = .{ .image_id = 4294967295, .image_number = 3 } } },
+        .{ "\x1b_Gi=4294967294,I=3;OK\x1b\\", .{ .graphics_reply = .{ .image_id = 4294967294, .image_number = 3 } } },
         .{ "\x1b_Gi=7\x1b\\", null },
         .{ "\x1b_Gi=x;OK\x1b\\", null },
     };
