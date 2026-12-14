@@ -28,6 +28,9 @@ const checks = [_]harness.Check{
     .{ .name = "render_is_quiet", .run = renderIsQuiet },
     .{ .name = "render_shows_image", .run = renderShowsImage },
     .{ .name = "render_moves_image", .run = renderMovesImage },
+    .{ .name = "delete_keeps_data", .run = deleteKeepsData },
+    .{ .name = "delete_range", .run = deleteRange },
+    .{ .name = "delete_selectors", .run = deleteSelectors },
 };
 
 const no_graphics: Result = .{ .skip = "no kitty graphics" };
@@ -180,6 +183,62 @@ fn renderMovesImage(h: *Harness) !Result {
     try img.draw(win.child(below), .{});
     const seen = try h.confirm("Two red squares, one at the top left and one a few rows below it, and none to their right? [y/n]");
     return if (seen) .pass else .{ .fail = "wrong squares after a move" };
+}
+
+fn deleteKeepsData(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics) return no_graphics;
+    const img = try transmitSquare(h);
+    defer h.vx.freeImage(h.writer(), img.id);
+    try h.vx.deleteImages(h.writer(), .{ .image = .{ .id = img.id } }, .{});
+    const cmd: kitty.Command = .{ .op = .{ .place = .{ .cursor = .stay } }, .image_id = img.id, .placement_id = 1 };
+    try cmd.write(h.writer(), null);
+    const result = try expectReplies(h, &.{.{ .image_id = img.id, .placement_id = 1 }});
+    try h.vx.deleteImages(h.writer(), .{ .image = .{ .id = img.id, .placement_id = 1 } }, .{});
+    return result;
+}
+
+fn deleteRange(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics) return no_graphics;
+    const first = try transmitSquare(h);
+    const last = try transmitSquare(h);
+    const after = try transmitSquare(h);
+    defer h.vx.freeImage(h.writer(), after.id);
+    try h.vx.deleteImages(h.writer(), .{ .id_range = .{ .first = first.id, .last = last.id } }, .{ .free = true });
+    for ([_]u32{ first.id, last.id, after.id }) |id| {
+        const cmd: kitty.Command = .{ .op = .{ .place = .{ .cursor = .stay } }, .image_id = id };
+        try cmd.write(h.writer(), null);
+    }
+    return expectReplies(h, &.{
+        .{ .image_id = first.id, .err = .not_found },
+        .{ .image_id = last.id, .err = .not_found },
+        .{ .image_id = after.id },
+    });
+}
+
+/// Places squares at the top left, two more to its right, and one below it,
+/// then deletes all but the first by cell, column and row
+fn deleteSelectors(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics) return no_graphics;
+    const img = try transmitSquare(h);
+    defer h.vx.freeImage(h.writer(), img.id);
+    const spots = [_][2]u16{ .{ 0, 0 }, .{ 20, 0 }, .{ 40, 0 }, .{ 0, 6 } };
+    try h.writer().writeAll("\x1b7");
+    for (spots, 1..) |spot, p| {
+        try h.writer().print("\x1b[{d};{d}H", .{ spot[1] + 1, spot[0] + 1 });
+        const cmd: kitty.Command = .{
+            .op = .{ .place = .{ .cursor = .stay } },
+            .image_id = img.id,
+            .placement_id = @intCast(p),
+            .quiet = .all,
+        };
+        try cmd.write(h.writer(), null);
+    }
+    try h.writer().writeAll("\x1b8");
+    try h.vx.deleteImages(h.writer(), .{ .cell = .{ .col = 20, .row = 0 } }, .{});
+    try h.vx.deleteImages(h.writer(), .{ .column = 40 }, .{});
+    try h.vx.deleteImages(h.writer(), .{ .row = 6 }, .{});
+    const seen = try h.confirm("Exactly one red square, at the top left? [y/n]");
+    return if (seen) .pass else .{ .fail = "wrong squares after the deletes" };
 }
 
 fn transmitSquare(h: *Harness) !vaxis.Image {

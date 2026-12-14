@@ -262,6 +262,16 @@ const CWindow = struct { allocator: *AllocatorState, window: Window, strings: *G
 const CTextInput = struct { allocator: AllocatorState, input: TextInput, snapshot: ?[]u8 = null };
 const CImage = struct { allocator: AllocatorState, image: Image };
 pub const CImageDrawOptions = extern struct { scale: c_int, z_index: i32, has_z_index: bool };
+pub const CImageDelete = extern struct {
+    target: i32,
+    id: u32,
+    last_id: u32,
+    placement_id: u32,
+    col: u16,
+    row: u16,
+    z: i32,
+    free_data: bool,
+};
 pub const CEnvVar = extern struct { key: CString, value: CString };
 pub const CTerminalOptions = extern struct {
     scrollback_size: u16,
@@ -1134,6 +1144,50 @@ pub fn runtime_transmit_image_base64(runtime: ?*CRuntime, data: ?[*]const u8, le
 pub fn runtime_free_transmitted_image(runtime: ?*CRuntime, id: u32) callconv(.c) void {
     if (runtime) |r| r.vx.?.freeImage(r.tty.tty.?.writer(), id);
 }
+pub fn runtime_delete_images(runtime: ?*CRuntime, del: ?*const CImageDelete) callconv(.c) Result {
+    const r = runtime orelse return .err_invalid;
+    const d = del orelse return .err_invalid;
+    const target = deleteTarget(d.*) orelse return .err_invalid;
+    r.vx.?.deleteImages(r.tty.tty.?.writer(), target, .{ .free = d.free_data }) catch return .err_io;
+    return .ok;
+}
+
+fn deleteTarget(d: CImageDelete) ?Vaxis.DeleteTarget {
+    const Tag = std.meta.Tag(Vaxis.DeleteTarget);
+    if (d.target < 0 or d.target > @backingInt(Tag.z_index)) return null;
+    const placement_id: ?u32 = if (d.placement_id == 0) null else d.placement_id;
+    return switch (@as(Tag, @fromBackingInt(@intCast(d.target)))) {
+        .visible => .visible,
+        .image => .{ .image = .{ .id = d.id, .placement_id = placement_id } },
+        .number => .{ .number = .{ .number = d.id, .placement_id = placement_id } },
+        .cursor => .cursor,
+        .frames => .{ .frames = d.id },
+        .cell => .{ .cell = .{ .col = d.col, .row = d.row } },
+        .cell_z => .{ .cell_z = .{ .col = d.col, .row = d.row, .z = d.z } },
+        .id_range => .{ .id_range = .{ .first = d.id, .last = d.last_id } },
+        .column => .{ .column = d.col },
+        .row => .{ .row = d.row },
+        .z_index => .{ .z_index = d.z },
+    };
+}
+
+test "deleteTarget" {
+    const base: CImageDelete = .{ .target = 0, .id = 5, .last_id = 9, .placement_id = 0, .col = 1, .row = 2, .z = -3, .free_data = false };
+    var d = base;
+    d.target = 1;
+    try testing.expectEqualDeep(Vaxis.DeleteTarget{ .image = .{ .id = 5 } }, deleteTarget(d).?);
+    d.placement_id = 6;
+    try testing.expectEqualDeep(Vaxis.DeleteTarget{ .image = .{ .id = 5, .placement_id = 6 } }, deleteTarget(d).?);
+    d = base;
+    d.target = 6;
+    try testing.expectEqualDeep(Vaxis.DeleteTarget{ .cell_z = .{ .col = 1, .row = 2, .z = -3 } }, deleteTarget(d).?);
+    d.target = 7;
+    try testing.expectEqualDeep(Vaxis.DeleteTarget{ .id_range = .{ .first = 5, .last = 9 } }, deleteTarget(d).?);
+    d.target = 11;
+    try testing.expectEqual(null, deleteTarget(d));
+    d.target = -1;
+    try testing.expectEqual(null, deleteTarget(d));
+}
 
 /// The storage behind the opaque vaxis_event handle. Payloads are the
 /// native vaxis types; accessors convert at the boundary
@@ -1588,6 +1642,18 @@ test "c api: conformance with vaxis.h" {
             asInt(@field(c, "VAXIS_GRAPHICS_" ++ comptimeUpper(name))),
             value,
         );
+    }
+
+    const DeleteTag = std.meta.Tag(Vaxis.DeleteTarget);
+    inline for (@typeInfo(DeleteTag).@"enum".field_names, @typeInfo(DeleteTag).@"enum".field_values) |name, value| {
+        try testing.expectEqual(
+            asInt(@field(c, "VAXIS_DELETE_" ++ comptimeUpper(name))),
+            value,
+        );
+    }
+    try testing.expectEqual(@sizeOf(c.vaxis_image_delete), @sizeOf(CImageDelete));
+    inline for (@typeInfo(CImageDelete).@"struct".field_names) |name| {
+        try testing.expectEqual(@offsetOf(c.vaxis_image_delete, name), @offsetOf(CImageDelete, name));
     }
 
     // program status fields, states, and kinds (offset by KIND_NONE = 0)

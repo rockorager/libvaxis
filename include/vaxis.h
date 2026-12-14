@@ -518,6 +518,34 @@ vaxis_result vaxis_runtime_transmit_image_base64(vaxis_runtime *runtime,
 void vaxis_runtime_free_transmitted_image(vaxis_runtime *runtime,
                                           uint32_t image_id);
 
+/* Which placements vaxis_runtime_delete_images deletes */
+#define VAXIS_DELETE_VISIBLE 0  /* every placement on screen */
+#define VAXIS_DELETE_IMAGE 1    /* image `id`, or one placement */
+#define VAXIS_DELETE_NUMBER 2   /* the newest image with number `id` */
+#define VAXIS_DELETE_CURSOR 3   /* placements under the cursor */
+#define VAXIS_DELETE_FRAMES 4   /* image `id`'s animation frames */
+#define VAXIS_DELETE_CELL 5     /* placements over `col`, `row` */
+#define VAXIS_DELETE_CELL_Z 6   /* placements over `col`, `row` with `z` */
+#define VAXIS_DELETE_ID_RANGE 7 /* images with ids from `id` to `last_id` */
+#define VAXIS_DELETE_COLUMN 8   /* placements over `col` */
+#define VAXIS_DELETE_ROW 9      /* placements over `row` */
+#define VAXIS_DELETE_Z_INDEX 10 /* placements with z-index `z` */
+/* Cells are 0-based. A placement_id of 0 means every placement. With
+ * free_data set, image data that no placement uses is also freed.
+ * Terminals don't reply to deletes. */
+typedef struct {
+  int32_t target;
+  uint32_t id;
+  uint32_t last_id;
+  uint32_t placement_id;
+  uint16_t col;
+  uint16_t row;
+  int32_t z;
+  bool free_data;
+} vaxis_image_delete;
+vaxis_result vaxis_runtime_delete_images(vaxis_runtime *runtime,
+                                         const vaxis_image_delete *del);
+
 /* An opaque parsed event, owned by the parser that produced it and valid
  * until the next parse call. Read it through the accessors below. */
 /* Create a parser. Returns NULL on allocation failure. */
