@@ -2,6 +2,7 @@ const std = @import("std");
 const testing = std.testing;
 const Color = @import("Cell.zig").Color;
 const ctlseqs = @import("ctlseqs.zig");
+const kitty = @import("graphics/kitty.zig");
 const Event = @import("event.zig").Event;
 const clipboard = @import("clipboard.zig");
 const Key = @import("Key.zig");
@@ -709,9 +710,13 @@ inline fn parseApc(input: []const u8) Result {
     const sequence = input[0 .. end + 1 + 1];
 
     switch (input[2]) {
-        'G' => return .{
-            .event = .cap_kitty_graphics,
-            .n = sequence.len,
+        'G' => {
+            const reply = kitty.Reply.parse(input[3..end]) catch return .{ .event = null, .n = sequence.len };
+            if (reply.image_id == ctlseqs.kitty_graphics_query_id) return .{
+                .event = if (reply.result == .ok) .cap_kitty_graphics else null,
+                .n = sequence.len,
+            };
+            return .{ .event = .{ .graphics_reply = reply.status() }, .n = sequence.len };
         },
         else => return .{
             .event = null,
@@ -2684,7 +2689,37 @@ test "parse: apc split before the backslash of the terminator" {
     try testing.expectEqual(@as(?Event, null), partial.event);
     const result = try parser.parse(input, null);
     try testing.expectEqual(input.len, result.n);
-    try testing.expectEqual(@as(?Event, .cap_kitty_graphics), result.event);
+    try testing.expectEqual(@as(?Event, .{ .graphics_reply = .{ .image_id = 1 } }), result.event);
+}
+
+test "parse: graphics replies" {
+    var parser: Parser = .{};
+    const cases = [_]struct { []const u8, ?Event }{
+        .{ "\x1b_Gi=7,p=3;OK\x1b\\", .{ .graphics_reply = .{ .image_id = 7, .placement_id = 3 } } },
+        .{ "\x1b_Gi=7,I=2;OK\x1b\\", .{ .graphics_reply = .{ .image_id = 7, .image_number = 2 } } },
+        .{ "\x1b_Gi=9;ENOENT:No such image\x1b\\", .{ .graphics_reply = .{ .image_id = 9, .err = .not_found } } },
+        .{ "\x1b_Gi=9;EBOGUS\x1b\\", .{ .graphics_reply = .{ .image_id = 9, .err = .unknown } } },
+        .{ "\x1b_Gi=4294967295;OK\x1b\\", .cap_kitty_graphics },
+        .{ "\x1b_Gi=4294967295;EINVAL:bad\x1b\\", null },
+        .{ "\x1b_Gi=7\x1b\\", null },
+        .{ "\x1b_Gi=x;OK\x1b\\", null },
+    };
+    for (cases) |case| {
+        const input, const expected = case;
+        const result = try parser.parse(input, null);
+        try testing.expectEqual(input.len, result.n);
+        try testing.expectEqualDeep(expected, result.event);
+    }
+}
+
+test "parse: graphics reply followed by da1" {
+    var parser: Parser = .{};
+    const input = "\x1b_Gi=7;OK\x1b\\\x1b[?62;22c";
+    const result = try parser.parse(input, null);
+    try testing.expectEqual(11, result.n);
+    try testing.expectEqual(@as(?Event, .{ .graphics_reply = .{ .image_id = 7 } }), result.event);
+    const rest = try parser.parse(input[result.n..], null);
+    try testing.expectEqual(@as(?Event, .cap_da1), rest.event);
 }
 
 fn codepointsInput(comptime count: usize) []const u8 {

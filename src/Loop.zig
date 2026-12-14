@@ -456,6 +456,11 @@ pub fn handleEventGeneric(self: anytype, vx: *Vaxis, cache: *GraphemeCache, Even
                         return self.postEvent(.{ .color_scheme = scheme });
                     }
                 },
+                .graphics_reply => |reply| {
+                    if (@hasField(Event, "graphics_reply")) {
+                        return self.postEvent(.{ .graphics_reply = reply });
+                    }
+                },
                 .cap_kitty_keyboard => {
                     log.info("kitty keyboard capability detected", .{});
                     vx.caps.kitty_keyboard = true;
@@ -725,6 +730,30 @@ test "program status reply sets the capability" {
     try handleEventGeneric(&loop, &vx, &cache, vaxis.Event, result.event.?, null);
     try testing.expect(vx.caps.program_status);
     try testing.expectEqual(@as(?vaxis.Event, null), try loop.tryEvent());
+}
+
+test "graphics replies reach apps that ask for them" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    var env = try testing.environ.createMap(testing.allocator);
+    defer env.deinit();
+    var tty = try Tty.init(testing.io, &.{});
+    defer tty.deinit();
+    var vx = try vaxis.init(testing.io, testing.allocator, &env, .{});
+    defer vx.deinit(testing.allocator, tty.writer());
+    var parser: Parser = .{};
+    var cache: GraphemeCache = .{};
+    const reply = (try parser.parse("\x1b_Gi=9;ENOENT:gone\x1b\\", null)).event.?;
+
+    var loop: Loop(vaxis.Event) = .init(testing.io, &tty, &vx);
+    try handleEventGeneric(&loop, &vx, &cache, vaxis.Event, reply, null);
+    try testing.expectEqual(vaxis.Event{ .graphics_reply = .{ .image_id = 9, .err = .not_found } }, (try loop.tryEvent()).?);
+
+    const KeysOnly = union(enum) { key_press: vaxis.Key };
+    var keys_only: Loop(KeysOnly) = .init(testing.io, &tty, &vx);
+    try handleEventGeneric(&keys_only, &vx, &cache, KeysOnly, reply, null);
+    try testing.expectEqual(@as(?KeysOnly, null), try keys_only.tryEvent());
+    try testing.expect(!vx.caps.kitty_graphics);
 }
 
 test "paste dispatch transfers or frees clipboard text" {

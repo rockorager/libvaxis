@@ -19,6 +19,7 @@ const Screen = vaxis.Screen;
 const Window = vaxis.Window;
 const TextInput = vaxis.widgets.TextInput;
 const Image = vaxis.Image;
+const kitty = vaxis.graphics.kitty;
 const Terminal = vaxis.widgets.Terminal;
 const Tty = vaxis.Tty;
 const Vaxis = vaxis.Vaxis;
@@ -136,6 +137,20 @@ pub const EventType = enum(c_int) {
     clipboard_types = 25,
     clipboard_error = 26,
     cap_clipboard = 27,
+    graphics_reply = 28,
+};
+
+/// C: vaxis_graphics_error. Values are ABI: append only, never reorder.
+pub const GraphicsError = enum(u8) {
+    ok = 0,
+    not_found = 1,
+    invalid = 2,
+    bad_file = 3,
+    cycle = 4,
+    no_parent = 5,
+    too_deep = 6,
+    no_space = 7,
+    unknown = 8,
 };
 
 comptime {
@@ -1132,6 +1147,7 @@ const CEvent = struct {
     winsize: Winsize = .{ .rows = 0, .cols = 0, .x_pixel = 0, .y_pixel = 0 },
     cursor_position: Screen.Cursor = .{},
     terminal_version: []const u8 = "",
+    graphics_reply: kitty.Status = .{},
 };
 
 /// vaxis_parser. Owns the current event and everything it points at
@@ -1364,6 +1380,34 @@ pub fn event_cursor_position_col(event: ?*const CEvent) callconv(.c) u16 {
     return e.cursor_position.col;
 }
 
+fn graphicsReplyOf(event: ?*const CEvent) ?*const kitty.Status {
+    const e = event orelse return null;
+    return if (e.type == .graphics_reply) &e.graphics_reply else null;
+}
+
+pub fn event_graphics_image_id(event: ?*const CEvent) callconv(.c) u32 {
+    const reply = graphicsReplyOf(event) orelse return 0;
+    return reply.image_id;
+}
+
+pub fn event_graphics_image_number(event: ?*const CEvent) callconv(.c) u32 {
+    const reply = graphicsReplyOf(event) orelse return 0;
+    return reply.image_number;
+}
+
+pub fn event_graphics_placement_id(event: ?*const CEvent) callconv(.c) u32 {
+    const reply = graphicsReplyOf(event) orelse return 0;
+    return reply.placement_id;
+}
+
+pub fn event_graphics_error(event: ?*const CEvent) callconv(.c) GraphicsError {
+    const reply = graphicsReplyOf(event) orelse return .ok;
+    const code = reply.err orelse return .ok;
+    return switch (code) {
+        inline else => |tag| @field(GraphicsError, @tagName(tag)),
+    };
+}
+
 pub fn key_from_name(name: ?[*]const u8, name_len: usize) callconv(.c) u32 {
     const n = name orelse return 0;
     return Key.name_map.get(n[0..name_len]) orelse 0;
@@ -1391,6 +1435,7 @@ fn convertEvent(p: *CParser, event: vaxis.Event) void {
         .color_scheme => |scheme| p.event.color_scheme = scheme,
         .winsize => |winsize| p.event.winsize = winsize,
         .cursor_position => |position| p.event.cursor_position = position,
+        .graphics_reply => |reply| p.event.graphics_reply = reply,
         .terminal_version => |text| {
             // The parser's slice borrows its input buffer, which the caller may
             // reuse as soon as parse returns, so copy it like key text.
@@ -1534,6 +1579,13 @@ test "c api: conformance with vaxis.h" {
     inline for (@typeInfo(Color.Scheme).@"enum".field_names, @typeInfo(Color.Scheme).@"enum".field_values) |name, value| {
         try testing.expectEqual(
             asInt(@field(c, "VAXIS_COLOR_SCHEME_" ++ comptimeUpper(name))),
+            value,
+        );
+    }
+
+    inline for (@typeInfo(GraphicsError).@"enum".field_names, @typeInfo(GraphicsError).@"enum".field_values) |name, value| {
+        try testing.expectEqual(
+            asInt(@field(c, "VAXIS_GRAPHICS_" ++ comptimeUpper(name))),
             value,
         );
     }
@@ -1809,6 +1861,29 @@ test "c api: cursor position event accessors" {
     try testing.expectEqual(.ok, parseBytes(parser, "x", &event, &n));
     try testing.expectEqual(@as(u16, 0), event_cursor_position_row(event));
     try testing.expectEqual(@as(u16, 0), event_cursor_position_col(event));
+}
+
+test "c api: graphics reply accessors" {
+    const parser = parser_new() orelse return error.OutOfMemory;
+    defer parser_free(parser);
+    var event: ?*const CEvent = null;
+    var n: usize = 0;
+
+    try testing.expectEqual(.ok, parseBytes(parser, "\x1b_Gi=7,I=2,p=3;OK\x1b\\", &event, &n));
+    try testing.expectEqual(EventType.graphics_reply, event_get_type(event));
+    try testing.expectEqual(@as(u32, 7), event_graphics_image_id(event));
+    try testing.expectEqual(@as(u32, 2), event_graphics_image_number(event));
+    try testing.expectEqual(@as(u32, 3), event_graphics_placement_id(event));
+    try testing.expectEqual(GraphicsError.ok, event_graphics_error(event));
+
+    try testing.expectEqual(.ok, parseBytes(parser, "\x1b_Gi=9;ENOENT:gone\x1b\\", &event, &n));
+    try testing.expectEqual(@as(u32, 9), event_graphics_image_id(event));
+    try testing.expectEqual(@as(u32, 0), event_graphics_placement_id(event));
+    try testing.expectEqual(GraphicsError.not_found, event_graphics_error(event));
+
+    try testing.expectEqual(.ok, parseBytes(parser, "x", &event, &n));
+    try testing.expectEqual(@as(u32, 0), event_graphics_image_id(event));
+    try testing.expectEqual(GraphicsError.ok, event_graphics_error(null));
 }
 
 test "c api: color report" {

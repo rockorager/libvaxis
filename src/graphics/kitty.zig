@@ -468,6 +468,16 @@ const Keys = struct {
     }
 };
 
+/// A reply's ids and error code. An id the reply left out is 0, which is
+/// never a valid id.
+pub const Status = struct {
+    image_id: u32 = 0,
+    image_number: u32 = 0,
+    placement_id: u32 = 0,
+    /// null when the command succeeded
+    err: ?Reply.Code = null,
+};
+
 /// A reply from the terminal: the text between "ESC _ G" and "ESC \"
 pub const Reply = struct {
     /// i
@@ -541,6 +551,19 @@ pub const Reply = struct {
             } };
         }
         return reply;
+    }
+
+    /// Returns the reply's ids and error code, which outlive `body`
+    pub fn status(self: Reply) Status {
+        return .{
+            .image_id = self.image_id orelse 0,
+            .image_number = self.image_number orelse 0,
+            .placement_id = self.placement_id orelse 0,
+            .err = switch (self.result) {
+                .ok => null,
+                .err => |e| e.code,
+            },
+        };
     }
 
     /// Returns the value of `key`, or null when the reply does not have it

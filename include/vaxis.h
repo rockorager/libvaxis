@@ -96,6 +96,7 @@ typedef enum VAXIS_ENUM_TYPED {
   VAXIS_EVENT_CLIPBOARD_TYPES = 25, /* OSC 5522 MIME types; no data accessor yet */
   VAXIS_EVENT_CLIPBOARD_ERROR = 26, /* OSC 5522 read failed */
   VAXIS_EVENT_CAP_CLIPBOARD = 27, /* DECRPM 5522 */
+  VAXIS_EVENT_GRAPHICS_REPLY = 28, /* kitty graphics reply (APC G) */
 
   /* Sentinel to pin the enum to int width; never produced. */
   VAXIS_EVENT_TYPE_MAX_VALUE = VAXIS_ENUM_MAX_VALUE,
@@ -145,6 +146,17 @@ typedef enum VAXIS_ENUM_TYPED {
 /* Color schemes (vaxis_event_color_scheme) */
 #define VAXIS_COLOR_SCHEME_DARK 0
 #define VAXIS_COLOR_SCHEME_LIGHT 1
+
+/* Kitty graphics reply errors (vaxis_event_graphics_error) */
+#define VAXIS_GRAPHICS_OK 0
+#define VAXIS_GRAPHICS_NOT_FOUND 1 /* ENOENT */
+#define VAXIS_GRAPHICS_INVALID 2 /* EINVAL */
+#define VAXIS_GRAPHICS_BAD_FILE 3 /* EBADF */
+#define VAXIS_GRAPHICS_CYCLE 4 /* ECYCLE */
+#define VAXIS_GRAPHICS_NO_PARENT 5 /* ENOPARENT */
+#define VAXIS_GRAPHICS_TOO_DEEP 6 /* ETOODEEP */
+#define VAXIS_GRAPHICS_NO_SPACE 7 /* ENOSPC */
+#define VAXIS_GRAPHICS_UNKNOWN 8 /* any other error */
 
 /* A borrowed byte slice. `ptr` is NULL when empty. */
 typedef struct {
@@ -588,6 +600,13 @@ uint16_t vaxis_event_winsize_y_pixel(const vaxis_event *event);
 /* Cursor position accessors (VAXIS_EVENT_CURSOR_POSITION), zero-based. */
 uint16_t vaxis_event_cursor_position_row(const vaxis_event *event);
 uint16_t vaxis_event_cursor_position_col(const vaxis_event *event);
+
+/* Kitty graphics reply accessors (VAXIS_EVENT_GRAPHICS_REPLY). An id the
+ * reply left out is 0. */
+uint32_t vaxis_event_graphics_image_id(const vaxis_event *event);
+uint32_t vaxis_event_graphics_image_number(const vaxis_event *event);
+uint32_t vaxis_event_graphics_placement_id(const vaxis_event *event);
+uint8_t vaxis_event_graphics_error(const vaxis_event *event);
 
 /* Look up a key codepoint by name ("enter", "f1", "kp_0", ...). Returns 0
  * for unknown names. */

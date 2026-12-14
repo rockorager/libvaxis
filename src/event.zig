@@ -3,6 +3,7 @@ pub const Mouse = @import("Mouse.zig");
 pub const Color = @import("Cell.zig").Color;
 pub const Winsize = @import("main.zig").Winsize;
 pub const clipboard = @import("clipboard.zig");
+const kitty = @import("graphics/kitty.zig");
 
 /// The events that Vaxis emits internally
 pub const Event = union(enum) {
@@ -28,6 +29,8 @@ pub const Event = union(enum) {
     clipboard_types: clipboard.Types,
     /// A clipboard read failed (OSC 5522)
     clipboard_error: clipboard.Error,
+    /// A terminal's reply to a kitty graphics command
+    graphics_reply: kitty.Status,
 
     // these are delivered as discovered terminal capabilities
     cap_kitty_keyboard,
