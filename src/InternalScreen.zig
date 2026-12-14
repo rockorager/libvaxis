@@ -28,10 +28,12 @@ pub const InternalCell = struct {
     /// The placed image's id, or 0 for none
     image_id: u32 = 0,
     image_options: u64 = 0,
+    /// The terminal may have deleted this cell's placement
+    image_stale: bool = false,
 
     pub fn eql(self: *const InternalCell, cell: *const Cell) bool {
         const image_id = if (cell.image) |img| img.img_id else 0;
-        if (self.image_id != image_id) return false;
+        if (self.image_id != image_id or self.image_stale) return false;
         if (image_id != 0 and self.image_options != optionsHash(cell.image.?)) return false;
 
         // fastpath when both cells are default
@@ -131,6 +133,7 @@ pub fn writeCell(
     self.buf[i].default = cell.default;
     self.buf[i].image_id = if (cell.image) |img| img.img_id else 0;
     self.buf[i].image_options = if (cell.image) |img| optionsHash(img) else 0;
+    self.buf[i].image_stale = false;
 }
 
 /// Replaces a cached cell string. The list grows to a power of two, not by

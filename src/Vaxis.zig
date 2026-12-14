@@ -621,6 +621,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         }
         const last_image_id = last.image_id;
         const last_image_options = last.image_options;
+        const last_image_stale = last.image_stale;
         // Set this cell in the last frame
         self.screen_last.writeCell(col, row, cell.*);
 
@@ -674,6 +675,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         if (cell.image) |img| {
             if (self.refresh or
                 last_skipped or
+                last_image_stale or
                 last_image_id != image_id or
                 last_image_options != self.screen_last.buf[i].image_options)
                 try writePlacement(tty, img, placement_id);
@@ -1354,18 +1356,89 @@ fn widen(value: ?u16) ?u32 {
     return if (value) |v| v else null;
 }
 
-/// deletes an image from the terminal's memory
-pub fn freeImage(_: *const Vaxis, tty: *std.Io.Writer, id: u32) void {
-    const cmd: kitty.Command = .{
-        .op = .{ .delete = .{ .target = .image, .free = true } },
-        .image_id = id,
+/// Placements to delete with `deleteImages`. Cells are 0-based.
+pub const DeleteTarget = union(enum) {
+    /// Every placement on screen
+    visible,
+    /// An image's placements, or one placement
+    image: struct { id: u32, placement_id: ?u32 = null },
+    /// The placements of the newest image with this image number, or one
+    /// placement
+    number: struct { number: u32, placement_id: ?u32 = null },
+    /// Placements under the cursor
+    cursor,
+    /// An image's animation frames
+    frames: u32,
+    /// Placements over a cell
+    cell: struct { col: u16, row: u16 },
+    /// Placements over a cell with a z-index
+    cell_z: struct { col: u16, row: u16, z: i32 },
+    /// Images with ids from first to last
+    id_range: struct { first: u32, last: u32 },
+    /// Placements over a column
+    column: u16,
+    /// Placements over a row
+    row: u16,
+    /// Placements with a z-index
+    z_index: i32,
+};
+
+pub const DeleteOptions = struct {
+    /// Also free the image data that no placement uses any more
+    free: bool = false,
+};
+
+/// Deletes placements. The next render places the app's images again where
+/// the delete may have removed them. Terminals don't reply to deletes, even
+/// ones they don't support.
+pub fn deleteImages(self: *Vaxis, tty: *std.Io.Writer, target: DeleteTarget, opts: DeleteOptions) std.Io.Writer.Error!void {
+    var cmd: kitty.Command = .{
+        .op = .{ .delete = .{ .free = opts.free } },
         .quiet = .ok,
     };
-    cmd.write(tty, "") catch |err| {
-        log.err("couldn't delete image {d}: {}", .{ id, err });
-        return;
+    cmd.op.delete.target = switch (target) {
+        .visible => .visible,
+        .image => |t| blk: {
+            cmd.image_id = t.id;
+            cmd.placement_id = t.placement_id;
+            break :blk .image;
+        },
+        .number => |t| blk: {
+            cmd.image_number = t.number;
+            cmd.placement_id = t.placement_id;
+            break :blk .number;
+        },
+        .cursor => .cursor,
+        .frames => |id| blk: {
+            cmd.image_id = id;
+            break :blk .frames;
+        },
+        .cell => |c| .{ .cell = .{ .x = @as(u32, c.col) + 1, .y = @as(u32, c.row) + 1 } },
+        .cell_z => |c| .{ .cell_z = .{ .x = @as(u32, c.col) + 1, .y = @as(u32, c.row) + 1, .z = c.z } },
+        .id_range => |r| .{ .id_range = .{ .first = r.first, .last = r.last } },
+        .column => |x| .{ .column = @as(u32, x) + 1 },
+        .row => |y| .{ .row = @as(u32, y) + 1 },
+        .z_index => |z| .{ .z_index = z },
     };
-    tty.flush() catch {};
+    try cmd.write(tty, null);
+    try tty.flush();
+    // Freeing the frames of an image with one frame frees the image
+    const ids: [2]u32 = switch (target) {
+        .image => |t| .{ t.id, t.id },
+        .frames => |id| if (opts.free) .{ id, id } else return,
+        .id_range => |r| .{ r.first, r.last },
+        else => .{ 1, std.math.maxInt(u32) },
+    };
+    for (self.screen_last.buf) |*cell| {
+        if (cell.image_id >= ids[0] and cell.image_id <= ids[1]) cell.image_stale = true;
+    }
+}
+
+/// deletes an image from the terminal's memory
+pub fn freeImage(self: *Vaxis, tty: *std.Io.Writer, id: u32) void {
+    self.deleteImages(tty, .{ .image = .{ .id = id } }, .{ .free = true }) catch |err| {
+        log.err("couldn't delete image {d}: {}", .{ id, err });
+    };
 }
 
 pub fn copyToSystemClipboard(_: *const Vaxis, tty: *std.Io.Writer, text: []const u8, encode_allocator: std.mem.Allocator) !void {
@@ -2074,7 +2147,7 @@ test "image commands: transmit, place and free" {
     writer.clearRetainingCapacity();
 
     vx.freeImage(&writer.writer, 9);
-    try std.testing.expectEqualStrings("\x1b_Ga=d,d=I,i=9,q=1;\x1b\\", writer.written());
+    try std.testing.expectEqualStrings("\x1b_Ga=d,d=I,i=9,q=1\x1b\\", writer.written());
     writer.clearRetainingCapacity();
 
     try vx.resize(alloc, &writer.writer, .{ .rows = 2, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
@@ -2143,6 +2216,91 @@ test "render: places images incrementally" {
 
     try vx.resize(alloc, &writer.writer, .{ .rows = 2, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
     try expectGraphics(&writer, &.{"a=d,d=i,i=5,p=4,q=2"});
+}
+
+test "deleteImages: sends cells 1-based" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+
+    const Case = struct { target: DeleteTarget, keys: []const u8 };
+    const cases = [_]Case{
+        .{ .target = .visible, .keys = "a" },
+        .{ .target = .{ .image = .{ .id = 5 } }, .keys = "i,i=5" },
+        .{ .target = .{ .image = .{ .id = 5, .placement_id = 6 } }, .keys = "i,i=5,p=6" },
+        .{ .target = .{ .number = .{ .number = 7 } }, .keys = "n,I=7" },
+        .{ .target = .cursor, .keys = "c" },
+        .{ .target = .{ .frames = 5 }, .keys = "f,i=5" },
+        .{ .target = .{ .cell = .{ .col = 0, .row = 1 } }, .keys = "p,x=1,y=2" },
+        .{ .target = .{ .cell_z = .{ .col = 0, .row = 1, .z = -3 } }, .keys = "q,x=1,y=2,z=-3" },
+        .{ .target = .{ .id_range = .{ .first = 2, .last = 9 } }, .keys = "r,x=2,y=9" },
+        .{ .target = .{ .column = 3 }, .keys = "x,x=4" },
+        .{ .target = .{ .row = 4 }, .keys = "y,y=5" },
+        .{ .target = .{ .z_index = -6 }, .keys = "z,z=-6" },
+        .{ .target = .{ .cell = .{ .col = 65535, .row = 65535 } }, .keys = "p,x=65536,y=65536" },
+    };
+    for (cases) |case| {
+        for ([_]bool{ false, true }) |free| {
+            try vx.deleteImages(&writer.writer, case.target, .{ .free = free });
+            var want: std.ArrayList(u8) = .empty;
+            defer want.deinit(alloc);
+            if (case.target == .visible and !free)
+                try want.appendSlice(alloc, "a=d,q=1")
+            else {
+                const selector = if (free) std.ascii.toUpper(case.keys[0]) else case.keys[0];
+                try want.print(alloc, "a=d,d={c}{s},q=1", .{ selector, case.keys[1..] });
+            }
+            try expectGraphics(&writer, &.{want.items});
+        }
+    }
+}
+
+test "deleteImages: the next render places the deleted images again" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.caps.kitty_graphics = true;
+
+    try vx.resize(alloc, &writer.writer, .{ .rows = 2, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    const win = vx.window();
+    win.writeCell(1, 0, .{ .image = .{ .img_id = 5, .options = .{} } });
+    win.writeCell(2, 1, .{ .image = .{ .img_id = 6, .options = .{} } });
+    try vx.render(&writer.writer);
+    writer.clearRetainingCapacity();
+
+    try vx.deleteImages(&writer.writer, .{ .image = .{ .id = 5 } }, .{});
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{ "a=d,d=i,i=5,q=1", "a=p,i=5,p=2,C=1,q=2" });
+
+    try vx.deleteImages(&writer.writer, .{ .row = 1 }, .{});
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{ "a=d,d=y,y=2,q=1", "a=p,i=5,p=2,C=1,q=2", "a=p,i=6,p=7,C=1,q=2" });
+
+    try vx.deleteImages(&writer.writer, .{ .row = 0 }, .{});
+    win.writeCell(2, 1, .{});
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{ "a=d,d=y,y=1,q=1", "a=p,i=5,p=2,C=1,q=2", "a=d,d=i,i=6,p=7,q=2" });
+
+    try vx.deleteImages(&writer.writer, .{ .frames = 5 }, .{});
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{"a=d,d=f,i=5,q=1"});
+
+    try vx.deleteImages(&writer.writer, .{ .frames = 5 }, .{ .free = true });
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{ "a=d,d=F,i=5,q=1", "a=p,i=5,p=2,C=1,q=2" });
+
+    vx.freeImage(&writer.writer, 5);
+    win.writeCell(1, 0, .{});
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{ "a=d,d=I,i=5,q=1", "a=d,d=i,i=5,p=2,q=2" });
 }
 
 /// Checks the graphics commands in `writer`, in order, then clears it
