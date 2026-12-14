@@ -1,3 +1,5 @@
+const std = @import("std");
+
 // Queries
 pub const primary_device_attrs = "\x1b[c";
 pub const tertiary_device_attrs = "\x1b[=c";
@@ -10,7 +12,15 @@ pub const decrqm_unicode = "\x1b[?2027$p";
 pub const decrqm_color_scheme = "\x1b[?2031$p";
 pub const decrqm_clipboard = "\x1b[?5522$p";
 pub const csi_u_query = "\x1b[?u";
-pub const kitty_graphics_query = "\x1b_Gi=1,a=q\x1b\\";
+/// The capability query's image id. Its reply is not a graphics_reply
+/// event, so apps must not use this id.
+pub const kitty_graphics_query_id: u32 = std.math.maxInt(u32);
+/// The spec's query: a 1x1 RGB image. A query with no image data gets
+/// EINVAL.
+pub const kitty_graphics_query = std.fmt.comptimePrint(
+    "\x1b_Gi={d},s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\",
+    .{kitty_graphics_query_id},
+);
 pub const sixel_geometry_query = "\x1b[?2;1;0S";
 pub const cursor_position_request = "\x1b[6n";
 pub const explicit_width_query = "\x1b]66;w=1; \x1b\\";
@@ -167,6 +177,9 @@ pub const osc12_set = "\x1b]12;rgb:{x:0>2}{x:0>2}/{x:0>2}{x:0>2}/{x:0>2}{x:0>2}\
 pub const osc12_reset = "\x1b]112\x1b\\"; // reset cursor to terminal default
 
 test {
-    const std = @import("std");
     std.testing.refAllDecls(@This());
+}
+
+test "kitty graphics query" {
+    try std.testing.expectEqualStrings("\x1b_Gi=4294967295,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\", kitty_graphics_query);
 }
