@@ -471,6 +471,7 @@ pub fn handleEventGeneric(self: anytype, vx: *Vaxis, cache: *GraphemeCache, Even
                         vx.caps.kitty_graphics = true;
                     }
                 },
+                .cap_kitty_graphics_features => |features| vx.addGraphicsFeatures(features),
                 .cap_rgb => {
                     log.info("rgb capability detected", .{});
                     vx.caps.rgb = true;
@@ -1065,6 +1066,36 @@ test "a real F3 during the query window reaches the application" {
     try testing.expectEqual(@as(?Event, null), try loop.tryEvent());
     try testing.expect(vx.caps.explicit_width);
     try testing.expect(vx.caps.scaled_text);
+}
+
+test "finishQueries guesses graphics features only without feature replies" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    var env = try testing.environ.createMap(testing.allocator);
+    defer env.deinit();
+    var tty = try Tty.init(testing.io, &.{});
+    defer tty.deinit();
+    const Event = union(enum) { key_press: vaxis.Key };
+    for ([_]enum { none, early, late }{ .none, .early, .late }) |answered| {
+        var vx = try vaxis.init(testing.io, testing.allocator, &env, .{});
+        defer vx.deinit(testing.allocator, tty.writer());
+        var loop: Loop(Event) = .init(testing.io, &tty, &vx);
+        var parser: Parser = .{ .cursor_position_requests = &vx.cursor_position_requests };
+        var cache: GraphemeCache = .{};
+
+        try vx.queryTerminalSend(tty.writer());
+        try feedForTest(&loop, &vx, &parser, &cache, Event, "\x1b_Gi=4294967295;OK\x1b\\");
+        const reply = "\x1b_Gi=4294967294,e=p,P=1;OK\x1b\\";
+        if (answered == .early) try feedForTest(&loop, &vx, &parser, &cache, Event, reply);
+        vx.finishQueries();
+        if (answered == .late) try feedForTest(&loop, &vx, &parser, &cache, Event, reply);
+
+        try testing.expect(vx.caps.kitty_graphics);
+        const guessed: vaxis.graphics.kitty.Features = .{ .placeholders = true, .animation = true, .compose = true };
+        const confirmed: vaxis.graphics.kitty.Features = .{ .relative = true };
+        try testing.expectEqual(if (answered == .none) guessed else confirmed, vx.caps.kitty_graphics_features);
+        try testing.expectEqual(answered == .none, vx.caps.kitty_graphics_features_guessed);
+    }
 }
 
 test "finishQueries applies the probe columns once" {

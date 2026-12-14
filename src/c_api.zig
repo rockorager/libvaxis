@@ -138,6 +138,7 @@ pub const EventType = enum(c_int) {
     clipboard_error = 26,
     cap_clipboard = 27,
     graphics_reply = 28,
+    cap_kitty_graphics_features = 29,
 };
 
 /// C: vaxis_graphics_error. Values are ABI: append only, never reorder.
@@ -206,6 +207,8 @@ pub const CCapabilities = extern struct {
     multi_cursor: bool,
     unicode_width: u8,
     program_status: bool,
+    kitty_graphics_features: u8,
+    kitty_graphics_features_guessed: bool,
 };
 
 const GraphemeStore = struct {
@@ -523,7 +526,7 @@ pub fn window_scroll(window: ?*CWindow, rows: u16) callconv(.c) void {
 }
 
 pub fn capabilities_default() callconv(.c) CCapabilities {
-    return .{ .kitty_keyboard = false, .kitty_graphics = false, .no_color = false, .rgb = false, .sgr_pixels = false, .color_scheme_updates = false, .explicit_width = false, .scaled_text = false, .multi_cursor = false, .unicode_width = 0, .program_status = false };
+    return .{ .kitty_keyboard = false, .kitty_graphics = false, .no_color = false, .rgb = false, .sgr_pixels = false, .color_scheme_updates = false, .explicit_width = false, .scaled_text = false, .multi_cursor = false, .unicode_width = 0, .program_status = false, .kitty_graphics_features = 0, .kitty_graphics_features_guessed = false };
 }
 
 pub fn window_print(window: ?*CWindow, segments: ?[*]const CSegment, count: usize, opts: CPrintOptions, out: ?*CPrintResult) callconv(.c) Result {
@@ -998,6 +1001,7 @@ fn applyRuntimeEvent(vx: *Vaxis, e: *const CEvent) void {
         },
         .cap_kitty_keyboard => vx.caps.kitty_keyboard = true,
         .cap_kitty_graphics => vx.caps.kitty_graphics = true,
+        .cap_kitty_graphics_features => vx.addGraphicsFeatures(e.graphics_features),
         .cap_rgb => vx.caps.rgb = true,
         .cap_sgr_pixels => vx.caps.sgr_pixels = true,
         .cap_unicode => {
@@ -1037,7 +1041,7 @@ fn caps(c: Vaxis.Capabilities) CCapabilities {
         .wcwidth => 0,
         .unicode => 1,
         .no_zwj => 2,
-    }, .program_status = c.program_status };
+    }, .program_status = c.program_status, .kitty_graphics_features = @bitCast(c.kitty_graphics_features), .kitty_graphics_features_guessed = c.kitty_graphics_features_guessed };
 }
 pub fn runtime_capabilities(runtime: ?*const CRuntime) callconv(.c) CCapabilities {
     return if (runtime) |r| caps(r.vx.?.caps) else capabilities_default();
@@ -1285,6 +1289,7 @@ const CEvent = struct {
     cursor_position: Screen.Cursor = .{},
     terminal_version: []const u8 = "",
     graphics_reply: kitty.Status = .{},
+    graphics_features: kitty.Features = .{},
 };
 
 /// vaxis_parser. Owns the current event and everything it points at
@@ -1522,6 +1527,11 @@ fn graphicsReplyOf(event: ?*const CEvent) ?*const kitty.Status {
     return if (e.type == .graphics_reply) &e.graphics_reply else null;
 }
 
+pub fn event_graphics_features(event: ?*const CEvent) callconv(.c) u8 {
+    const e = event orelse return 0;
+    if (e.type != .cap_kitty_graphics_features) return 0;
+    return @bitCast(e.graphics_features);
+}
 pub fn event_graphics_image_id(event: ?*const CEvent) callconv(.c) u32 {
     const reply = graphicsReplyOf(event) orelse return 0;
     return reply.image_id;
@@ -1573,6 +1583,7 @@ fn convertEvent(p: *CParser, event: vaxis.Event) void {
         .winsize => |winsize| p.event.winsize = winsize,
         .cursor_position => |position| p.event.cursor_position = position,
         .graphics_reply => |reply| p.event.graphics_reply = reply,
+        .cap_kitty_graphics_features => |features| p.event.graphics_features = features,
         .terminal_version => |text| {
             // The parser's slice borrows its input buffer, which the caller may
             // reuse as soon as parse returns, so copy it like key text.
@@ -1734,6 +1745,13 @@ test "c api: conformance with vaxis.h" {
         );
     }
 
+    inline for (@typeInfo(kitty.Features).@"struct".field_names, 0..) |name, bit| {
+        try testing.expectEqual(
+            asInt(@field(c, "VAXIS_GRAPHICS_FEATURE_" ++ comptimeUpper(name))),
+            1 << bit,
+        );
+    }
+
     const SourceTag = std.meta.Tag(Vaxis.TransmitSource);
     inline for (@typeInfo(SourceTag).@"enum".field_names, @typeInfo(SourceTag).@"enum".field_values) |name, value| {
         try testing.expectEqual(
@@ -1833,6 +1851,10 @@ test "c api: runtime capability events update Vaxis state" {
     try testing.expect(vx.caps.program_status);
     try testing.expect(caps(vx.caps).program_status);
     try testing.expect(!capabilities_default().program_status);
+    event = .{ .type = .cap_kitty_graphics_features, .graphics_features = .{ .relative = true } };
+    applyRuntimeEvent(&vx, &event);
+    try testing.expectEqual(@as(u8, 0x02), event_graphics_features(&event));
+    try testing.expectEqual(@as(u8, 0x02), caps(vx.caps).kitty_graphics_features);
     event.type = .winsize;
     applyRuntimeEvent(&vx, &event);
     try testing.expect(vx.state.in_band_resize);

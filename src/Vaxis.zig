@@ -34,6 +34,11 @@ const log = std.log.scoped(.vaxis);
 pub const Capabilities = struct {
     kitty_keyboard: bool = false,
     kitty_graphics: bool = false,
+    /// Graphics features beyond the basics
+    kitty_graphics_features: kitty.Features = .{},
+    /// The terminal answered no feature query, so the features are those of
+    /// kitty 0.28, assumed and not confirmed
+    kitty_graphics_features_guessed: bool = false,
     no_color: bool = false,
     rgb: bool = false,
     unicode: gwidth.Method = .wcwidth,
@@ -129,6 +134,8 @@ state: struct {
     cursor: Cursor = .{},
     /// Hash of the secondary cursors on the terminal, or 0 for none.
     cursor_secondary_hash: u64 = 0,
+    /// A kitty graphics feature query was answered
+    graphics_features_answered: bool = false,
 } = .{},
 
 /// Initialize Vaxis with runtime options
@@ -343,7 +350,25 @@ pub fn finishQueries(vx: *Vaxis) void {
     vx.query_mutex.lockUncancelable(vx.io);
     defer vx.query_mutex.unlock(vx.io);
     if (vx.cursor_position_requests.closeProbes()) |cols| vx.applyProbeColumns(cols);
+    if (vx.caps.kitty_graphics and !vx.state.graphics_features_answered) {
+        vx.caps.kitty_graphics_features = .{ .placeholders = true, .animation = true, .compose = true };
+        vx.caps.kitty_graphics_features_guessed = true;
+    }
     vx.queries_done.store(true, .unordered);
+}
+
+/// Adds features from a kitty graphics feature query reply. A reply that
+/// arrives after DA1 replaces the guessed features.
+pub fn addGraphicsFeatures(vx: *Vaxis, features: kitty.Features) void {
+    vx.query_mutex.lockUncancelable(vx.io);
+    defer vx.query_mutex.unlock(vx.io);
+    if (vx.caps.kitty_graphics_features_guessed) {
+        vx.caps.kitty_graphics_features = .{};
+        vx.caps.kitty_graphics_features_guessed = false;
+    }
+    const bits: u8 = @bitCast(vx.caps.kitty_graphics_features);
+    vx.caps.kitty_graphics_features = @bitCast(bits | @as(u8, @bitCast(features)));
+    vx.state.graphics_features_answered = true;
 }
 
 /// Both probes move the cursor home first, so only the reported column
@@ -408,12 +433,29 @@ pub fn queryTerminalSend(vx: *Vaxis, tty: *std.Io.Writer) !void {
         ctlseqs.cursor_position_request ++
         ctlseqs.xtversion ++
         ctlseqs.csi_u_query ++
-        ctlseqs.kitty_graphics_query ++
-        // Must precede DA1: a DA1 reply arriving first means no support
-        ctlseqs.program_status_query ++
-        ctlseqs.primary_device_attrs);
+        ctlseqs.kitty_graphics_query);
+    try writeGraphicsFeatureQueries(tty);
+    // Must precede DA1: a DA1 reply arriving first means no support
+    try tty.writeAll(ctlseqs.program_status_query ++ ctlseqs.primary_device_attrs);
 
     try tty.flush();
+}
+
+/// Asks which graphics features the terminal has, one action at a time. Each
+/// query names the keys to check, and the reply echoes those it supports.
+fn writeGraphicsFeatureQueries(tty: *std.Io.Writer) std.Io.Writer.Error!void {
+    const queries = [_]kitty.Query{
+        .{ .feature = .transmit_and_place, .placement = .{ .virtual = true } },
+        .{ .feature = .place, .placement = .{ .parent = .{ .image_id = 1 } } },
+        .{ .feature = .frame },
+        .{ .feature = .compose },
+        .{ .feature = .delete, .delete = .{ .target = .{ .id_range = .{ .first = 1, .last = 1 } } } },
+        .{ .feature = .transmit, .transmission = .{ .format = .indexed, .compression = .zlib, .hints = .{ .transient = true } } },
+    };
+    for (queries) |query| {
+        const cmd: kitty.Command = .{ .op = .{ .query = query }, .image_id = ctlseqs.kitty_graphics_feature_query_id };
+        try cmd.write(tty, null);
+    }
 }
 
 /// Enable features detected by responses to queryTerminal. This function
@@ -2521,6 +2563,14 @@ test "queryTerminalSend: program status query precedes DA1" {
 
     try vx.queryTerminalSend(&writer.writer);
     try std.testing.expect(std.mem.indexOf(u8, writer.written(), ctlseqs.decrqm_clipboard) != null);
+    const graphics = std.mem.indexOf(u8, writer.written(), ctlseqs.kitty_graphics_query ++
+        "\x1b_Ga=q,e=T,i=4294967294,U=1\x1b\\" ++
+        "\x1b_Ga=q,e=p,i=4294967294,P=1\x1b\\" ++
+        "\x1b_Ga=q,e=f,i=4294967294\x1b\\" ++
+        "\x1b_Ga=q,e=c,i=4294967294\x1b\\" ++
+        "\x1b_Ga=q,d=r,e=d,i=4294967294,x=1,y=1\x1b\\" ++
+        "\x1b_Ga=q,e=t,f=8,o=z,i=4294967294,N=1\x1b\\");
+    try std.testing.expect(graphics != null);
     try std.testing.expect(std.mem.endsWith(
         u8,
         writer.written(),

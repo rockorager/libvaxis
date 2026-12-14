@@ -15,6 +15,7 @@ pub fn main(init: std.process.Init) !u8 {
 
 const checks = [_]harness.Check{
     .{ .name = "detect", .run = detect },
+    .{ .name = "feature_query", .run = featureQuery },
     .{ .name = "reply_ok", .run = replyOk },
     .{ .name = "quiet_levels", .run = quietLevels },
     .{ .name = "transmit_rgb", .run = transmitRgb },
@@ -46,6 +47,19 @@ const png = @embedFile("vaxis.png");
 
 fn detect(h: *Harness) !Result {
     return if (h.vx.caps.kitty_graphics) .pass else no_graphics;
+}
+
+fn featureQuery(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics) return no_graphics;
+    if (h.vx.caps.kitty_graphics_features_guessed) return .{ .skip = "no feature query replies, so vaxis assumes kitty 0.28's features" };
+    var names: std.ArrayList(u8) = .empty;
+    inline for (@typeInfo(kitty.Features).@"struct".field_names) |name| {
+        if (@field(h.vx.caps.kitty_graphics_features, name)) {
+            if (names.items.len > 0) try names.append(h.arena, ' ');
+            try names.appendSlice(h.arena, name);
+        }
+    }
+    return .{ .note = if (names.items.len > 0) names.items else "none" };
 }
 
 fn replyOk(h: *Harness) !Result {

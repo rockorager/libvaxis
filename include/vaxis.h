@@ -97,6 +97,7 @@ typedef enum VAXIS_ENUM_TYPED {
   VAXIS_EVENT_CLIPBOARD_ERROR = 26, /* OSC 5522 read failed */
   VAXIS_EVENT_CAP_CLIPBOARD = 27, /* DECRPM 5522 */
   VAXIS_EVENT_GRAPHICS_REPLY = 28, /* kitty graphics reply (APC G) */
+  VAXIS_EVENT_CAP_KITTY_GRAPHICS_FEATURES = 29, /* a feature query reply */
 
   /* Sentinel to pin the enum to int width; never produced. */
   VAXIS_EVENT_TYPE_MAX_VALUE = VAXIS_ENUM_MAX_VALUE,
@@ -157,6 +158,16 @@ typedef enum VAXIS_ENUM_TYPED {
 #define VAXIS_GRAPHICS_TOO_DEEP 6 /* ETOODEEP */
 #define VAXIS_GRAPHICS_NO_SPACE 7 /* ENOSPC */
 #define VAXIS_GRAPHICS_UNKNOWN 8 /* any other error */
+
+/* Bits of vaxis_capabilities.kitty_graphics_features */
+#define VAXIS_GRAPHICS_FEATURE_PLACEHOLDERS 0x01 /* U=1 */
+#define VAXIS_GRAPHICS_FEATURE_RELATIVE 0x02     /* P, Q, H, V */
+#define VAXIS_GRAPHICS_FEATURE_ANIMATION 0x04    /* a=f, a=a */
+#define VAXIS_GRAPHICS_FEATURE_COMPOSE 0x08      /* a=c */
+#define VAXIS_GRAPHICS_FEATURE_DELETE_RANGE 0x10 /* d=r, d=R */
+#define VAXIS_GRAPHICS_FEATURE_COMPRESSION 0x20  /* o=z */
+#define VAXIS_GRAPHICS_FEATURE_INDEXED 0x40      /* f=8, f=16 */
+#define VAXIS_GRAPHICS_FEATURE_TRANSIENT_HINT 0x80 /* N=1 */
 
 /* A borrowed byte slice. `ptr` is NULL when empty. */
 typedef struct {
@@ -248,6 +259,10 @@ typedef struct {
   bool color_scheme_updates, explicit_width, scaled_text, multi_cursor;
   uint8_t unicode_width; /* 0=wcwidth, 1=unicode, 2=no_zwj */
   bool program_status; /* OSC 7501 program status */
+  /* VAXIS_GRAPHICS_FEATURE_* bits. When guessed is set, the terminal
+   * answered no feature query and these are kitty 0.28's features. */
+  uint8_t kitty_graphics_features;
+  bool kitty_graphics_features_guessed;
 } vaxis_capabilities;
 
 typedef struct vaxis_screen vaxis_screen;
@@ -658,6 +673,11 @@ uint16_t vaxis_event_winsize_y_pixel(const vaxis_event *event);
 /* Cursor position accessors (VAXIS_EVENT_CURSOR_POSITION), zero-based. */
 uint16_t vaxis_event_cursor_position_row(const vaxis_event *event);
 uint16_t vaxis_event_cursor_position_col(const vaxis_event *event);
+
+/* The VAXIS_GRAPHICS_FEATURE_* bits one feature query reply confirmed
+ * (VAXIS_EVENT_CAP_KITTY_GRAPHICS_FEATURES), or 0 for other events. The
+ * runtime also adds them to vaxis_capabilities. */
+uint8_t vaxis_event_graphics_features(const vaxis_event *event);
 
 /* Kitty graphics reply accessors (VAXIS_EVENT_GRAPHICS_REPLY). An id the
  * reply left out is 0. */
