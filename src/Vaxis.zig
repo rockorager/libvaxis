@@ -250,7 +250,7 @@ pub fn resize(
 ) !void {
     log.debug("resizing screen: width={d} height={d}", .{ winsize.cols, winsize.rows });
     for (self.screen_last.buf, 0..) |cell, i| {
-        if (cell.image_id == 0) continue;
+        if (cell.image_id == 0 or cell.image_virtual) continue;
         try deletePlacement(tty, cell.image_id, @intCast(i + 1));
     }
     const replacements = blk: {
@@ -573,6 +573,8 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         col: u16 = 0,
     };
     var cursor_pos: CursorPos = .{};
+    var virtual_placements: VirtualPlacements = .{};
+    var prev_virtual = false;
 
     const startRender = struct {
         fn run(
@@ -669,6 +671,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         const last_image_id = last.image_id;
         const last_image_options = last.image_options;
         const last_image_stale = last.image_stale;
+        const last_image_virtual = last.image_virtual;
         // Set this cell in the last frame
         self.screen_last.writeCell(col, row, cell.*);
 
@@ -717,10 +720,13 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         // placements whose cells changed
         const placement_id: u32 = @intCast(i + 1);
         const image_id = self.screen_last.buf[i].image_id;
-        if (last_image_id != 0 and last_image_id != image_id)
+        const virtual = self.screen_last.buf[i].image_virtual;
+        if (last_image_id != 0 and !last_image_virtual and (last_image_id != image_id or virtual))
             try deletePlacement(tty, last_image_id, placement_id);
         if (cell.image) |img| {
-            if (self.refresh or
+            if (virtual)
+                try virtual_placements.send(tty, img)
+            else if (self.refresh or
                 last_skipped or
                 last_image_stale or
                 last_image_id != image_id or
@@ -732,7 +738,12 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         // find out what
 
         // foreground
-        if (!self.caps.no_color and !Cell.Color.eql(cursor.fg, cell.style.fg)) {
+        // Placeholder colors hold image ids, so they are sent even with
+        // NO_COLOR, and reset before the next cell
+        if (self.caps.no_color and prev_virtual and !virtual)
+            try tty.writeAll(ctlseqs.fg_reset ++ ctlseqs.ul_reset);
+        prev_virtual = virtual;
+        if (self.caps.no_color and virtual or !self.caps.no_color and !Cell.Color.eql(cursor.fg, cell.style.fg)) {
             switch (cell.style.fg) {
                 .default => try tty.writeAll(ctlseqs.fg_reset),
                 .index => |idx| {
@@ -780,7 +791,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
             }
         }
         // underline color
-        if (!self.caps.no_color and !Cell.Color.eql(cursor.ul, cell.style.ul)) {
+        if (self.caps.no_color and virtual or !self.caps.no_color and !Cell.Color.eql(cursor.ul, cell.style.ul)) {
             switch (cell.style.ul) {
                 .default => try tty.writeAll(ctlseqs.ul_reset),
                 .index => |idx| {
@@ -924,7 +935,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         if (self.caps.explicit_width and w > 1) {
             try tty.print(ctlseqs.explicit_width, .{ w, cell.char.grapheme });
         } else {
-            try tty.writeAll(cell.char.grapheme);
+            try writeGrapheme(tty, cell);
         }
         cursor_pos.col = col + w;
         cursor_pos.row = row;
@@ -1487,6 +1498,46 @@ fn writePlacement(tty: *std.Io.Writer, img: Image.Placement, placement_id: ?u32)
     try cmd.write(tty, null);
 }
 
+/// The virtual placements one frame has sent, so each is sent once. Once
+/// the table is full, new keys are sent every time.
+const VirtualPlacements = struct {
+    sent: [256]u64 = @splat(0),
+
+    fn send(self: *VirtualPlacements, tty: *std.Io.Writer, img: Image.Placement) std.Io.Writer.Error!void {
+        const key = @as(u64, img.img_id) << 32 | img.virtualId();
+        const start = std.hash.int(key) % self.sent.len;
+        for (0..self.sent.len) |n| {
+            const slot = &self.sent[(start + n) % self.sent.len];
+            if (slot.* == key) return;
+            if (slot.* == 0) {
+                slot.* = key;
+                break;
+            }
+        }
+        const size = img.options.size orelse return;
+        const cmd: kitty.Command = .{
+            .op = .{ .place = .{
+                .rows = widen(size.rows),
+                .columns = widen(size.cols),
+                .virtual = true,
+            } },
+            .image_id = img.img_id,
+            .placement_id = img.virtualId(),
+            .quiet = .all,
+        };
+        try cmd.write(tty, null);
+    }
+};
+
+fn writeGrapheme(tty: *std.Io.Writer, cell: *const Cell) std.Io.Writer.Error!void {
+    if (cell.image) |img| if (img.placeholder) |p| {
+        const max = kitty.placeholder_diacritics.len;
+        if (p.row < max and p.col < max) return kitty.writePlaceholder(tty, p.row, p.col, img.img_id);
+        return tty.writeByte(' ');
+    };
+    try tty.writeAll(cell.char.grapheme);
+}
+
 fn deletePlacement(tty: *std.Io.Writer, image_id: u32, placement_id: u32) std.Io.Writer.Error!void {
     const cmd: kitty.Command = .{
         .op = .{ .delete = .{ .target = .image } },
@@ -1797,6 +1848,8 @@ pub fn prettyPrint(self: *Vaxis, tty: *std.Io.Writer) !void {
     var row: u16 = 0;
     var col: u16 = 0;
     var cursor: Style = .{};
+    var virtual_placements: VirtualPlacements = .{};
+    var prev_virtual = false;
     var link: Hyperlink = .{};
     var cursor_pos: struct {
         row: u16 = 0,
@@ -1859,13 +1912,24 @@ pub fn prettyPrint(self: *Vaxis, tty: *std.Io.Writer) !void {
             }
         }
 
-        if (cell.image) |img| try writePlacement(tty, img, null);
+        if (cell.image) |img| {
+            if (img.placeholder != null)
+                try virtual_placements.send(tty, img)
+            else
+                try writePlacement(tty, img, null);
+        }
 
         // something is different, so let's loop through everything and
         // find out what
 
         // foreground
-        if (!self.caps.no_color and !Cell.Color.eql(cursor.fg, cell.style.fg)) {
+        const virtual = if (cell.image) |img| img.placeholder != null else false;
+        // Placeholder colors hold image ids, so they are sent even with
+        // NO_COLOR, and reset before the next cell
+        if (self.caps.no_color and prev_virtual and !virtual)
+            try tty.writeAll(ctlseqs.fg_reset ++ ctlseqs.ul_reset);
+        prev_virtual = virtual;
+        if (self.caps.no_color and virtual or !self.caps.no_color and !Cell.Color.eql(cursor.fg, cell.style.fg)) {
             switch (cell.style.fg) {
                 .default => try tty.writeAll(ctlseqs.fg_reset),
                 .index => |idx| {
@@ -1913,7 +1977,7 @@ pub fn prettyPrint(self: *Vaxis, tty: *std.Io.Writer) !void {
             }
         }
         // underline color
-        if (!self.caps.no_color and !Cell.Color.eql(cursor.ul, cell.style.ul)) {
+        if (self.caps.no_color and virtual or !self.caps.no_color and !Cell.Color.eql(cursor.ul, cell.style.ul)) {
             switch (cell.style.ul) {
                 .default => try tty.writeAll(ctlseqs.ul_reset),
                 .index => |idx| {
@@ -2019,7 +2083,7 @@ pub fn prettyPrint(self: *Vaxis, tty: *std.Io.Writer) !void {
             }
             try tty.print(ctlseqs.osc8, .{ ps, cell.link.uri });
         }
-        try tty.writeAll(cell.char.grapheme);
+        try writeGrapheme(tty, cell);
         cursor_pos.col = col + w;
         cursor_pos.row = row;
     }
@@ -2444,6 +2508,125 @@ test "render: an image waiting for its id is not placed" {
     try img.draw(vx.window(), .{});
     try vx.render(&writer.writer);
     try expectGraphics(&writer, &.{"a=p,i=9,p=1,C=1,q=2"});
+}
+
+test "render: draws images with Unicode placeholders" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.caps.kitty_graphics = true;
+
+    try vx.resize(alloc, &writer.writer, .{ .rows = 2, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    writer.clearRetainingCapacity();
+    const img: Image = .init(0x0102_0304, 10, 10);
+    const opts: Image.DrawOptions = .{ .placeholder = true, .size = .{ .rows = 2, .cols = 2 } };
+    try img.draw(vx.window(), opts);
+    try vx.render(&writer.writer);
+    const out = try alloc.dupe(u8, writer.written());
+    defer alloc.free(out);
+    try expectGraphics(&writer, &.{"a=p,i=16909060,p=8389634,r=2,c=2,U=1,q=2"});
+    try std.testing.expect(std.mem.indexOf(u8, out, "\x1b[38:2:2:3:4m") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "\x1b[58:2::128:4:2m") != null);
+    for ([_][]const u8{
+        "\u{10EEEE}\u{0305}\u{0305}\u{030D}\u{10EEEE}\u{0305}\u{030D}\u{030D}",
+        "\u{10EEEE}\u{030D}\u{0305}\u{030D}\u{10EEEE}\u{030D}\u{030D}\u{030D}",
+    }) |row| try std.testing.expect(std.mem.indexOf(u8, out, row) != null);
+
+    // Nothing changed, so nothing is sent
+    try img.draw(vx.window(), opts);
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{});
+
+    // A window that hides the first column shows the second one there
+    vx.window().clear();
+    try img.draw(vx.window().child(.{ .x_off = -1 }), opts);
+    try vx.render(&writer.writer);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\u{10EEEE}\u{0305}\u{030D}\u{030D}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\u{10EEEE}\u{0305}\u{0305}\u{030D}") == null);
+    writer.clearRetainingCapacity();
+
+    // Resizing deletes no placements, since placeholder cells have none
+    try vx.resize(alloc, &writer.writer, .{ .rows = 2, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    try expectGraphics(&writer, &.{});
+}
+
+test "render: sends each virtual placement once a frame" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.caps.kitty_graphics = true;
+
+    try vx.resize(alloc, &writer.writer, .{ .rows = 4, .cols = 30, .x_pixel = 0, .y_pixel = 0 });
+    writer.clearRetainingCapacity();
+    const win = vx.window();
+    for (0..20) |i| {
+        const img: Image = .init(0x0100_0100 + @as(u32, @intCast(i)), 10, 10);
+        try img.draw(win.child(.{ .x_off = @intCast(i), .y_off = 0 }), .{ .placeholder = true, .size = .{ .rows = 1, .cols = 1 } });
+    }
+    const big: Image = .init(0x0200_0100, 10, 10);
+    try big.draw(win.child(.{ .y_off = 1 }), .{ .placeholder = true, .size = .{ .rows = 3, .cols = 3 } });
+    try vx.render(&writer.writer);
+    const sent = std.mem.count(u8, writer.written(), "U=1");
+    writer.clearRetainingCapacity();
+    try std.testing.expectEqual(21, sent);
+}
+
+test "render: placeholder colors survive NO_COLOR" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.caps.kitty_graphics = true;
+    vx.caps.no_color = true;
+
+    try vx.resize(alloc, &writer.writer, .{ .rows = 1, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    writer.clearRetainingCapacity();
+    const win = vx.window();
+    const img: Image = .init(0x0102_0304, 10, 10);
+    try img.draw(win, .{ .placeholder = true, .size = .{ .rows = 1, .cols = 1 } });
+    win.writeCell(1, 0, .{ .char = .{ .grapheme = "x", .width = 1 }, .style = .{ .fg = .{ .index = 1 } } });
+    try vx.render(&writer.writer);
+    const out = writer.written();
+    const x = std.mem.indexOfScalar(u8, out, 'x').?;
+    try std.testing.expect(std.mem.indexOf(u8, out[0..x], "\x1b[38:2:2:3:4m") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out[0..x], "\x1b[58:2::128:2:1m") != null);
+    // The next cell gets no color: the placeholder's colors are reset
+    try std.testing.expect(std.mem.indexOf(u8, out[0..x], ctlseqs.fg_reset) != null);
+    try std.testing.expect(std.mem.indexOf(u8, out[0..x], ctlseqs.ul_reset) != null);
+    try std.testing.expect(std.mem.indexOf(u8, out[x..], "\x1b[3") == null);
+}
+
+test "render: a placeholder replaces a placed image" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.caps.kitty_graphics = true;
+
+    try vx.resize(alloc, &writer.writer, .{ .rows = 2, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    writer.clearRetainingCapacity();
+    const img: Image = .init(0x0102_0304, 10, 10);
+    try img.draw(vx.window(), .{ .size = .{ .rows = 1, .cols = 1 } });
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{"a=p,i=16909060,p=1,r=1,c=1,C=1,q=2"});
+
+    try img.draw(vx.window(), .{ .placeholder = true, .size = .{ .rows = 1, .cols = 1 } });
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{ "a=d,d=i,i=16909060,p=1,q=2", "a=p,i=16909060,p=8389121,r=1,c=1,U=1,q=2" });
 }
 
 test "render: places images incrementally" {

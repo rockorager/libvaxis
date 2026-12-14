@@ -2,6 +2,7 @@ const std = @import("std");
 const fmt = std.fmt;
 const math = std.math;
 
+const Cell = @import("Cell.zig");
 const Window = @import("Window.zig");
 const kitty = @import("graphics/kitty.zig");
 
@@ -27,6 +28,19 @@ pub const TransmitMedium = enum {
 pub const Placement = struct {
     img_id: u32,
     options: Image.DrawOptions,
+    /// Set in each cell of an image drawn with Unicode placeholders
+    placeholder: ?struct { row: u16, col: u16 } = null,
+
+    /// The placement id of the virtual placement behind placeholder cells.
+    /// Each size gets its own, so one image can show at several sizes. Bit
+    /// 23 keeps these ids apart from the renderer's per-cell placement ids,
+    /// and the id still fits in the 24-bit underline color.
+    pub fn virtualId(self: Placement) u32 {
+        const size = self.options.size orelse return 1 << 23;
+        const rows: u32 = size.rows orelse 0;
+        const cols: u32 = size.cols orelse 0;
+        return 1 << 23 | (rows & 0x3fff) << 9 | (cols & 0x1ff);
+    }
 };
 
 pub const CellSize = struct {
@@ -53,6 +67,13 @@ pub const DrawOptions = struct {
         width: ?u16 = null,
         height: ?u16 = null,
     } = null,
+    /// Draw with Unicode placeholders: text cells the terminal shows as the
+    /// image, which scroll and clip with the text and pass through programs
+    /// such as tmux. Check caps.kitty_graphics_features.placeholders first.
+    /// The cells hold the image id in a truecolor fg color, so the terminal
+    /// needs truecolor. The cells get the default background.
+    /// pixel_offset, z_index and clip_region do not apply.
+    placeholder: bool = false,
     /// Scaling to apply to the Image
     scale: enum {
         /// no scaling applied. the image may extend beyond the window
@@ -182,11 +203,63 @@ pub fn draw(self: Image, win: Window, opts: DrawOptions) !void {
             }
         },
     }
+    if (opts.placeholder) return self.drawPlaceholder(win, p_opts);
     const p = Placement{
         .img_id = self.id,
         .options = p_opts,
     };
     win.writeCell(0, 0, .{ .image = p });
+}
+
+fn drawPlaceholder(self: Image, win: Window, opts: DrawOptions) !void {
+    const size = try self.placeholderSize(win, opts);
+    var p_opts = opts;
+    p_opts.size = .{ .rows = size.rows, .cols = size.cols };
+    const anchor: Placement = .{ .img_id = self.id, .options = p_opts };
+    const style: Cell.Style = .{
+        .fg = rgb(self.id),
+        .ul = rgb(anchor.virtualId()),
+    };
+    for (0..size.rows) |row| {
+        for (0..size.cols) |col| {
+            var p = anchor;
+            p.placeholder = .{ .row = @intCast(row), .col = @intCast(col) };
+            win.writeCell(@intCast(col), @intCast(row), .{
+                .char = .{ .grapheme = placeholder_char, .width = 1 },
+                .style = style,
+                .image = p,
+            });
+        }
+    }
+}
+
+const placeholder_char = std.fmt.comptimePrint("{u}", .{kitty.placeholder});
+
+fn rgb(value: u32) Cell.Color {
+    return .{ .rgb = .{ @truncate(value >> 16), @truncate(value >> 8), @truncate(value) } };
+}
+
+/// Fills in the rows or columns that `opts.size` leaves out, keeping the
+/// image's shape. The diacritics give each side at most 297 cells.
+fn placeholderSize(self: Image, win: Window, opts: DrawOptions) !CellSize {
+    const want = opts.size orelse @as(@TypeOf(opts.size.?), .{});
+    if (want.rows != null and want.cols != null) return checkPlaceholderSize(want.rows.?, want.cols.?);
+    const natural = try self.cellSize(win);
+    if (natural.rows == 0 or natural.cols == 0) return error.InvalidPlaceholderSize;
+    if (want.rows) |rows| return checkPlaceholderSize(rows, scaleSide(natural.cols, rows, natural.rows));
+    if (want.cols) |cols| return checkPlaceholderSize(scaleSide(natural.rows, cols, natural.cols), cols);
+    return checkPlaceholderSize(natural.rows, natural.cols);
+}
+
+fn scaleSide(side: u16, num: u16, den: u16) u16 {
+    const scaled = std.math.divCeil(u32, @as(u32, side) * num, den) catch unreachable;
+    return @intCast(@min(scaled, std.math.maxInt(u16)));
+}
+
+fn checkPlaceholderSize(rows: u16, cols: u16) !CellSize {
+    const max = kitty.placeholder_diacritics.len;
+    if (rows == 0 or cols == 0 or rows > max or cols > max) return error.InvalidPlaceholderSize;
+    return .{ .rows = rows, .cols = cols };
 }
 
 /// the size of the image, in cells
