@@ -1283,16 +1283,41 @@ pub fn transmit(
     opts: TransmitOptions,
 ) !Image {
     if (!self.caps.kitty_graphics) return error.NoGraphicsCapability;
-    if (opts.compress and source != .bytes) return error.CompressionNeedsBytes;
     if (opts.number == 0) return error.InvalidImageNumber;
 
     var t = transmission(opts);
+    const payload = try encodePayload(alloc, source, &t, opts.format, opts.width, opts.height, opts.compress);
+    defer payload.deinit(alloc);
+    return self.sendTransmission(tty, t, payload.encoded, opts);
+}
+
+const Payload = struct {
+    encoded: []const u8,
+    owned: bool,
+
+    fn deinit(self: Payload, alloc: std.mem.Allocator) void {
+        if (self.owned) alloc.free(self.encoded);
+    }
+};
+
+/// Checks the data's size, sets the transmission's medium and compression
+/// keys, and returns the data as base64
+fn encodePayload(
+    alloc: std.mem.Allocator,
+    source: TransmitSource,
+    t: *kitty.Transmission,
+    format: Image.TransmitFormat,
+    width: u16,
+    height: u16,
+    compress: bool,
+) !Payload {
+    if (compress and source != .bytes) return error.CompressionNeedsBytes;
     const raw: []const u8 = switch (source) {
-        .base64 => |encoded| return self.sendTransmission(tty, t, encoded, opts),
+        .base64 => |encoded| return .{ .encoded = encoded, .owned = false },
         .bytes => |bytes| blk: {
-            if (opts.format != .png) {
-                const bytes_per_pixel: usize = if (opts.format == .rgb) 3 else 4;
-                if (bytes.len != @as(usize, opts.width) * opts.height * bytes_per_pixel) return error.InvalidImageSize;
+            if (format != .png) {
+                const bytes_per_pixel: usize = if (format == .rgb) 3 else 4;
+                if (bytes.len != @as(usize, width) * height * bytes_per_pixel) return error.InvalidImageSize;
             }
             break :blk bytes;
         },
@@ -1311,9 +1336,9 @@ pub fn transmit(
 
     var compressed: std.Io.Writer.Allocating = .init(alloc);
     defer compressed.deinit();
-    const data = if (opts.compress) blk: {
+    const data = if (compress) blk: {
         t.compression = .zlib;
-        if (opts.format == .png) t.size = std.math.cast(u32, raw.len) orelse return error.ImageTooLarge;
+        if (format == .png) t.size = std.math.cast(u32, raw.len) orelse return error.ImageTooLarge;
         const history = try alloc.alloc(u8, std.compress.flate.max_window_len);
         defer alloc.free(history);
         // The compressor writes its header before the writer can grow
@@ -1328,9 +1353,89 @@ pub fn transmit(
     } else raw;
 
     const encoded = try alloc.alloc(u8, base64Encoder.calcSize(data.len));
-    defer alloc.free(encoded);
     _ = base64Encoder.encode(encoded, data);
-    return self.sendTransmission(tty, t, encoded, opts);
+    return .{ .encoded = encoded, .owned = true };
+}
+
+pub const FrameOptions = struct {
+    format: Image.TransmitFormat,
+    /// Pixel size of the rectangle the data covers. The terminal reads a
+    /// PNG's size from its header.
+    width: u16,
+    height: u16,
+    /// Left edge of the rectangle in the frame, in pixels
+    x: ?u32 = null,
+    /// Top edge of the rectangle in the frame, in pixels
+    y: ?u32 = null,
+    /// 1-based frame to start from. Without it the frame starts
+    /// transparent, or filled with `background`.
+    base_frame: ?u32 = null,
+    /// 1-based frame to change. Without it a new frame is added.
+    frame: ?u32 = null,
+    /// Replace pixels instead of blending them
+    overwrite: bool = false,
+    /// Background color as 0xRRGGBBAA
+    background: ?u32 = null,
+    /// Milliseconds to show the frame. Negative skips the frame.
+    gap: ?i32 = null,
+    /// Compress `bytes` with zlib before sending
+    compress: bool = false,
+};
+
+/// Adds an animation frame to an image, or changes one. Errors arrive as
+/// `graphics_reply` events. Check caps.kitty_graphics_features.animation
+/// first. Allocates for base64 encoding and compression.
+pub fn addFrame(
+    self: *Vaxis,
+    alloc: std.mem.Allocator,
+    tty: *std.Io.Writer,
+    img: Image,
+    source: TransmitSource,
+    opts: FrameOptions,
+) !void {
+    if (!self.caps.kitty_graphics) return error.NoGraphicsCapability;
+    if (img.id == 0) return error.NoImageId;
+    var frame: kitty.Frame = .{
+        .transmission = .{
+            .format = graphicsFormat(opts.format),
+            .width = if (opts.format == .png) null else opts.width,
+            .height = if (opts.format == .png) null else opts.height,
+        },
+        .x = opts.x,
+        .y = opts.y,
+        .base_frame = opts.base_frame,
+        .edit_frame = opts.frame,
+        .overwrite = opts.overwrite,
+        .background = opts.background,
+        .gap = opts.gap,
+    };
+    const payload = try encodePayload(alloc, source, &frame.transmission, opts.format, opts.width, opts.height, opts.compress);
+    defer payload.deinit(alloc);
+    const cmd: kitty.Command = .{ .op = .{ .frame = frame }, .image_id = img.id, .quiet = .ok };
+    try cmd.writeChunked(tty, payload.encoded);
+    try tty.flush();
+}
+
+/// Controls an image's animation. The terminal runs it. Errors arrive as
+/// `graphics_reply` events. Check caps.kitty_graphics_features.animation
+/// first.
+pub fn animate(self: *Vaxis, tty: *std.Io.Writer, img: Image, opts: kitty.Animation) !void {
+    if (!self.caps.kitty_graphics) return error.NoGraphicsCapability;
+    if (img.id == 0) return error.NoImageId;
+    const cmd: kitty.Command = .{ .op = .{ .animate = opts }, .image_id = img.id, .quiet = .ok };
+    try cmd.write(tty, null);
+    try tty.flush();
+}
+
+/// Copies a rectangle from one of an image's frames onto another. Errors
+/// arrive as `graphics_reply` events. Check
+/// caps.kitty_graphics_features.compose first.
+pub fn composeFrames(self: *Vaxis, tty: *std.Io.Writer, img: Image, opts: kitty.Composition) !void {
+    if (!self.caps.kitty_graphics) return error.NoGraphicsCapability;
+    if (img.id == 0) return error.NoImageId;
+    const cmd: kitty.Command = .{ .op = .{ .compose = opts }, .image_id = img.id, .quiet = .ok };
+    try cmd.write(tty, null);
+    try tty.flush();
 }
 
 fn transmission(opts: TransmitOptions) kitty.Transmission {
@@ -2677,6 +2782,60 @@ test "render: places images incrementally" {
 
     try vx.resize(alloc, &writer.writer, .{ .rows = 2, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
     try expectGraphics(&writer, &.{"a=d,d=i,i=5,p=4,q=2"});
+}
+
+test "addFrame, animate and composeFrames: send animation commands" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.caps.kitty_graphics = true;
+
+    const img: Image = .init(5, 4, 4);
+    const pixels = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    try vx.addFrame(alloc, &writer.writer, img, .{ .bytes = &pixels }, .{ .format = .rgba, .width = 2, .height = 1 });
+    try std.testing.expectEqualStrings("\x1b_Ga=f,f=32,s=2,v=1,i=5,q=1;AQIDBAUGBwg=\x1b\\", writer.written());
+    writer.clearRetainingCapacity();
+
+    try vx.addFrame(alloc, &writer.writer, img, .{ .bytes = &pixels }, .{
+        .format = .rgba,
+        .width = 2,
+        .height = 1,
+        .x = 1,
+        .y = 2,
+        .base_frame = 1,
+        .frame = 3,
+        .overwrite = true,
+        .background = 0xff0000ff,
+        .gap = -1,
+    });
+    try std.testing.expectEqualStrings("\x1b_Ga=f,f=32,s=2,v=1,i=5,x=1,y=2,c=1,r=3,X=1,Y=4278190335,z=-1,q=1;AQIDBAUGBwg=\x1b\\", writer.written());
+    writer.clearRetainingCapacity();
+
+    try std.testing.expectError(error.InvalidImageSize, vx.addFrame(alloc, &writer.writer, img, .{ .bytes = &pixels }, .{ .format = .rgba, .width = 2, .height = 2 }));
+    const unresolved: Image = .{ .id = 0, .number = 3, .width = 4, .height = 4 };
+    try std.testing.expectError(error.NoImageId, vx.addFrame(alloc, &writer.writer, unresolved, .{ .bytes = &pixels }, .{ .format = .rgba, .width = 2, .height = 1 }));
+    try std.testing.expectError(error.NoImageId, vx.animate(&writer.writer, unresolved, .{ .state = .loop }));
+    try std.testing.expectError(error.NoImageId, vx.composeFrames(&writer.writer, unresolved, .{ .source_frame = 1, .dest_frame = 2 }));
+    try std.testing.expectEqualStrings("", writer.written());
+
+    try vx.animate(&writer.writer, img, .{ .state = .loop, .loops = 2, .current_frame = 1, .frame = 3, .gap = 40 });
+    try std.testing.expectEqualStrings("\x1b_Ga=a,i=5,s=3,v=2,c=1,r=3,z=40,q=1\x1b\\", writer.written());
+    writer.clearRetainingCapacity();
+
+    try vx.animate(&writer.writer, img, .{ .state = .wait });
+    try std.testing.expectEqualStrings("\x1b_Ga=a,i=5,s=2,q=1\x1b\\", writer.written());
+    writer.clearRetainingCapacity();
+
+    try vx.composeFrames(&writer.writer, img, .{ .source_frame = 1, .dest_frame = 2, .dest_x = 3, .width = 2, .height = 2, .overwrite = true });
+    try std.testing.expectEqualStrings("\x1b_Ga=c,i=5,r=1,c=2,x=3,w=2,h=2,C=1,q=1\x1b\\", writer.written());
+    writer.clearRetainingCapacity();
+
+    vx.caps.kitty_graphics = false;
+    try std.testing.expectError(error.NoGraphicsCapability, vx.animate(&writer.writer, img, .{ .state = .stop }));
 }
 
 test "deleteImages: sends cells 1-based" {

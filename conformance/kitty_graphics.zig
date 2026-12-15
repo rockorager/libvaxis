@@ -36,6 +36,15 @@ const checks = [_]harness.Check{
     .{ .name = "render_moves_image", .run = renderMovesImage },
     .{ .name = "placeholder_shows_image", .run = placeholderShowsImage },
     .{ .name = "placeholder_clips_image", .run = placeholderClipsImage },
+    .{ .name = "frame_add", .run = frameAdd },
+    .{ .name = "frame_missing_base", .run = frameMissingBase },
+    .{ .name = "frame_too_large", .run = frameTooLarge },
+    .{ .name = "animate_missing_image", .run = animateMissingImage },
+    .{ .name = "compose_missing_frame", .run = composeMissingFrame },
+    .{ .name = "compose_out_of_bounds", .run = composeOutOfBounds },
+    .{ .name = "animation_plays", .run = animationPlays },
+    .{ .name = "animation_stops", .run = animationStops },
+    .{ .name = "compose_shows_rect", .run = composeShowsRect },
     .{ .name = "delete_keeps_data", .run = deleteKeepsData },
     .{ .name = "delete_range", .run = deleteRange },
     .{ .name = "delete_selectors", .run = deleteSelectors },
@@ -342,6 +351,123 @@ fn deleteSelectors(h: *Harness) !Result {
     try h.vx.deleteImages(h.writer(), .{ .row = 6 }, .{});
     const seen = try h.confirm("Exactly one red square, at the top left? [y/n]");
     return if (seen) .pass else .{ .fail = "wrong squares after the deletes" };
+}
+
+const no_animation: Result = .{ .skip = "no animation" };
+const red = [4]u8{ 0xff, 0, 0, 0xff };
+const blue = [4]u8{ 0, 0, 0xff, 0xff };
+
+fn solid(h: *Harness, color: [4]u8, side: u16) ![]const u8 {
+    const pixels = try h.arena.alloc(u8, @as(usize, side) * side * 4);
+    for (0..@as(usize, side) * side) |i| pixels[i * 4 ..][0..4].* = color;
+    return pixels;
+}
+
+/// A red image with a blue second frame
+fn twoFrames(h: *Harness, side: u16) !vaxis.Image {
+    const img = try h.vx.transmitImage(h.arena, h.writer(), try solid(h, red, side), side, side, .rgba);
+    try h.vx.addFrame(h.arena, h.writer(), img, .{ .bytes = try solid(h, blue, side) }, .{ .format = .rgba, .width = side, .height = side });
+    return img;
+}
+
+/// Expects a single error reply. Unless `strict`, a different code is only
+/// noted, for errors whose code the spec doesn't name.
+fn expectError(h: *Harness, want: kitty.Reply.Code, strict: bool) !Result {
+    const replies = try graphicsReplies(h);
+    if (replies.len != 1 or replies[0].err == null)
+        return .{ .fail = try std.fmt.allocPrint(h.arena, "want one error, got {f}", .{fmtReplies(replies)}) };
+    const got = replies[0].err.?;
+    if (got != want) {
+        const msg = try std.fmt.allocPrint(h.arena, "replied {t}, not {t}", .{ got, want });
+        return if (strict) .{ .fail = msg } else .{ .note = msg };
+    }
+    return .pass;
+}
+
+fn frameAdd(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics_features.animation) return no_animation;
+    const img = try twoFrames(h, 4);
+    defer h.vx.freeImage(h.writer(), img.id);
+    return expectReplies(h, &.{});
+}
+
+fn frameMissingBase(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics_features.animation) return no_animation;
+    const img = try twoFrames(h, 4);
+    defer h.vx.freeImage(h.writer(), img.id);
+    _ = try h.sync();
+    try h.vx.addFrame(h.arena, h.writer(), img, .{ .bytes = try solid(h, red, 4) }, .{ .format = .rgba, .width = 4, .height = 4, .base_frame = 9 });
+    return expectError(h, .invalid, false);
+}
+
+fn frameTooLarge(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics_features.animation) return no_animation;
+    const img = try h.vx.transmitImage(h.arena, h.writer(), try solid(h, red, 4), 4, 4, .rgba);
+    defer h.vx.freeImage(h.writer(), img.id);
+    _ = try h.sync();
+    try h.vx.addFrame(h.arena, h.writer(), img, .{ .bytes = try solid(h, blue, 8) }, .{ .format = .rgba, .width = 8, .height = 8 });
+    return expectError(h, .invalid, false);
+}
+
+fn animateMissingImage(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics_features.animation) return no_animation;
+    const img = try h.vx.transmitImage(h.arena, h.writer(), try solid(h, red, 4), 4, 4, .rgba);
+    h.vx.freeImage(h.writer(), img.id);
+    _ = try h.sync();
+    try h.vx.animate(h.writer(), img, .{ .state = .loop });
+    return expectError(h, .not_found, false);
+}
+
+fn composeMissingFrame(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics_features.compose) return .{ .skip = "no compose" };
+    const img = try twoFrames(h, 4);
+    defer h.vx.freeImage(h.writer(), img.id);
+    _ = try h.sync();
+    try h.vx.composeFrames(h.writer(), img, .{ .source_frame = 9, .dest_frame = 1 });
+    return expectError(h, .not_found, true);
+}
+
+fn composeOutOfBounds(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics_features.compose) return .{ .skip = "no compose" };
+    const img = try twoFrames(h, 4);
+    defer h.vx.freeImage(h.writer(), img.id);
+    _ = try h.sync();
+    try h.vx.composeFrames(h.writer(), img, .{ .source_frame = 2, .dest_frame = 1, .dest_x = 3, .width = 4, .height = 4 });
+    return expectError(h, .invalid, true);
+}
+
+fn animationPlays(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics_features.animation) return no_animation;
+    const img = try twoFrames(h, 32);
+    defer h.vx.freeImage(h.writer(), img.id);
+    try h.vx.animate(h.writer(), img, .{ .frame = 1, .gap = 500 });
+    try h.vx.animate(h.writer(), img, .{ .frame = 2, .gap = 500 });
+    try h.vx.animate(h.writer(), img, .{ .state = .loop });
+    try img.draw(h.vx.window().child(.{ .width = 8, .height = 4 }), .{});
+    const seen = try h.confirm("Does the square switch between red and blue about once a second? [y/n]");
+    return if (seen) .pass else .{ .fail = "the animation did not play" };
+}
+
+fn animationStops(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics_features.animation) return no_animation;
+    const img = try twoFrames(h, 32);
+    defer h.vx.freeImage(h.writer(), img.id);
+    try h.vx.animate(h.writer(), img, .{ .frame = 1, .gap = 200 });
+    try h.vx.animate(h.writer(), img, .{ .state = .loop });
+    try h.vx.animate(h.writer(), img, .{ .state = .stop, .current_frame = 2 });
+    try img.draw(h.vx.window().child(.{ .width = 8, .height = 4 }), .{});
+    const seen = try h.confirm("Is the square blue, and does it stay blue? [y/n]");
+    return if (seen) .pass else .{ .fail = "the animation did not stop on frame 2" };
+}
+
+fn composeShowsRect(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics_features.compose) return .{ .skip = "no compose" };
+    const img = try twoFrames(h, 32);
+    defer h.vx.freeImage(h.writer(), img.id);
+    try h.vx.composeFrames(h.writer(), img, .{ .source_frame = 2, .dest_frame = 1, .width = 16, .height = 32, .overwrite = true });
+    try img.draw(h.vx.window().child(.{ .width = 8, .height = 4 }), .{});
+    const seen = try h.confirm("Is the square's left half blue and its right half red? [y/n]");
+    return if (seen) .pass else .{ .fail = "the copied rectangle is not shown" };
 }
 
 fn transmitSquare(h: *Harness) !vaxis.Image {

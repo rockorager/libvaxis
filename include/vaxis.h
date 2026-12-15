@@ -606,6 +606,77 @@ typedef struct {
 vaxis_result vaxis_runtime_delete_images(vaxis_runtime *runtime,
                                          const vaxis_image_delete *del);
 
+/* Add an animation frame to an image, or change one. source, data,
+ * length, size, offset, format and compress work as in vaxis_transmit.
+ * width and height are the size of the rectangle the data covers. PNG data
+ * carries its own size, so they are ignored for it. x and y are the
+ * rectangle's top-left corner in pixels. base_frame is the 1-based frame to
+ * start from. frame is the 1-based frame to change, or 0 to add a new frame
+ * that starts transparent or filled with background (0xRRGGBBAA).
+ * background is sent only with has_background. gap is milliseconds to show
+ * the frame, negative to skip it. Zero leaves out x, y, base_frame, frame
+ * and gap. Errors come back as graphics replies. Check
+ * VAXIS_GRAPHICS_FEATURE_ANIMATION first. */
+typedef struct {
+  int32_t source;
+  const uint8_t *data;
+  size_t length;
+  uint32_t size;
+  uint32_t offset;
+  int32_t format;
+  uint16_t width;
+  uint16_t height;
+  uint32_t x;
+  uint32_t y;
+  uint32_t base_frame;
+  uint32_t frame;
+  uint32_t background;
+  int32_t gap;
+  bool has_background;
+  bool overwrite;
+  bool compress;
+} vaxis_frame;
+vaxis_result vaxis_runtime_add_frame(vaxis_runtime *runtime,
+                                     const vaxis_image *image,
+                                     const vaxis_frame *frame);
+
+/* Animation states for vaxis_animation.state; 0 leaves the state as is */
+#define VAXIS_ANIMATION_STOP 1
+#define VAXIS_ANIMATION_WAIT 2 /* run, and wait at the last frame for more */
+#define VAXIS_ANIMATION_LOOP 3
+/* loops: 1 loops forever, and n loops n-1 times. current_frame is the
+ * 1-based frame to show now. gap sets the milliseconds to show the 1-based
+ * `frame`. Zero leaves a field out. The terminal runs the animation. */
+typedef struct {
+  int32_t state;
+  uint32_t loops;
+  uint32_t current_frame;
+  uint32_t frame;
+  int32_t gap;
+} vaxis_animation;
+vaxis_result vaxis_runtime_animate(vaxis_runtime *runtime,
+                                   const vaxis_image *image,
+                                   const vaxis_animation *animation);
+
+/* Copy a rectangle from one 1-based frame onto another. source_frame and
+ * dest_frame must not be 0. Positions and sizes are in pixels, and 0 for
+ * width or height means the whole image. overwrite replaces pixels instead
+ * of blending them. Check VAXIS_GRAPHICS_FEATURE_COMPOSE first. */
+typedef struct {
+  uint32_t source_frame;
+  uint32_t dest_frame;
+  uint32_t dest_x;
+  uint32_t dest_y;
+  uint32_t source_x;
+  uint32_t source_y;
+  uint32_t width;
+  uint32_t height;
+  bool overwrite;
+} vaxis_composition;
+vaxis_result vaxis_runtime_compose_frames(vaxis_runtime *runtime,
+                                          const vaxis_image *image,
+                                          const vaxis_composition *composition);
+
 /* An opaque parsed event, owned by the parser that produced it and valid
  * until the next parse call. Read it through the accessors below. */
 /* Create a parser. Returns NULL on allocation failure. */
