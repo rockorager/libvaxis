@@ -68,6 +68,17 @@ pub const Harness = struct {
         }
     }
 
+    /// Returns the terminal's cursor position, or null when it doesn't
+    /// answer
+    pub fn cursorPosition(h: *Harness) !?vaxis.Screen.Cursor {
+        try h.vx.queryCursorPosition(h.writer());
+        for (try h.sync()) |event| switch (event) {
+            .cursor_position => |pos| return pos,
+            else => {},
+        };
+        return null;
+    }
+
     /// Shows `question` on the bottom row and waits for y or n. Returns
     /// error.NotInteractive with --no-visual.
     pub fn confirm(h: *Harness, question: []const u8) !bool {
@@ -215,6 +226,7 @@ fn runChecks(init: std.process.Init, checks: []const Check, opts: Options, ident
         .tty = &tty,
         .vx = &vx,
         .visual = opts.visual,
+        .parser = .{ .cursor_position_requests = &vx.cursor_position_requests },
     };
 
     // The outer terminal's graphics replies arrive after tmux's own DA1,

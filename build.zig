@@ -183,7 +183,7 @@ pub fn build(b: *std.Build) void {
     bench_step.dependOn(&bench_run.step);
 
     // Conformance suites check vaxis against the terminal they run in
-    const Suite = enum { kitty_graphics };
+    const Suite = enum { kitty_graphics, text_sizing };
     var suites: std.EnumMap(Suite, *std.Build.Module) = .init(.{});
     inline for (comptime std.enums.values(Suite)) |suite| {
         const mod = b.createModule(.{
