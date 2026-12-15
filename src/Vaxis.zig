@@ -2421,6 +2421,20 @@ test "render: no output when no changes" {
     try std.testing.expectEqual(@as(usize, 0), output.len);
 }
 
+test "render: sends the mouse shape by name" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+
+    vx.setMouseShape(.grabbing);
+    try vx.render(&writer.writer);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1b]22;grabbing\x1b\\") != null);
+}
+
 test "render: no output when nothing changed and the cursor is visible" {
     const io = std.testing.io;
     var env_map = try std.testing.environ.createMap(std.testing.allocator);
