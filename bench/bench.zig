@@ -1,6 +1,22 @@
 const std = @import("std");
 const vaxis = @import("vaxis");
 
+/// Draws its child at the minimum width, as an item in a scroll view should be.
+const Bounded = struct {
+    child: vaxis.vxfw.Widget,
+
+    fn widget(self: *const Bounded) vaxis.vxfw.Widget {
+        return .{ .userdata = @constCast(self), .drawFn = draw };
+    }
+
+    fn draw(ptr: *anyopaque, ctx: vaxis.vxfw.DrawContext) std.mem.Allocator.Error!vaxis.vxfw.Surface {
+        const self: *const Bounded = @ptrCast(@alignCast(ptr));
+        var bounded = ctx;
+        bounded.max.width = ctx.min.width;
+        return self.child.draw(bounded);
+    }
+};
+
 fn parseIterations(allocator: std.mem.Allocator, args: std.process.Args) !usize {
     var it = try args.iterateAllocator(allocator);
     defer it.deinit();
@@ -166,6 +182,71 @@ pub fn main(init: std.process.Init) !void {
         }
         const print_ns = timer.untilNow(io, .real);
         try printResults(stdout, "print", iterations, print_ns, "text_bytes={d} rows/frame={d}", .{ text.items.len, win.height });
+    }
+
+    {
+        // Scroll a list of wrapped text items one row per frame at 160x48: draw, clear, compose
+        // and render, as a chat or log view does.
+        vaxis.vxfw.DrawContext.init(.unicode);
+        try vx.enterAltScreen(&init_writer.writer);
+        try vx.resize(allocator, &init_writer.writer, .{ .rows = 48, .cols = 160, .x_pixel = 0, .y_pixel = 0 });
+        var texts: [200]std.ArrayList(u8) = @splat(.empty);
+        defer for (&texts) |*text| text.deinit(allocator);
+        var spans: [200][1]vaxis.Segment = undefined;
+        var items: [200]vaxis.vxfw.RichText = undefined;
+        var bounded: [200]Bounded = undefined;
+        var widgets: [200]vaxis.vxfw.Widget = undefined;
+        for (&texts, &spans, &items, &bounded, &widgets, 0..) |*text, *span, *item, *bound, *child, n| {
+            for (0..(n * 7) % 40 + 1) |line| {
+                try text.print(allocator, "{d}.{d}: The quick brown fox jumps over the lazy dog, then naïve café owners say “héllo”. ", .{ n, line });
+                if (line % 2 == 0) try text.appendSlice(allocator, "\n");
+            }
+            span.* = .{.{ .text = text.items, .style = .{ .fg = .{ .index = @intCast(n % 8) } } }};
+            item.* = .{ .text = span, .width_basis = .parent };
+            bound.* = .{ .child = item.widget() };
+            child.* = bound.widget();
+        }
+        var view: vaxis.vxfw.ScrollView = .{ .children = .{ .slice = &widgets } };
+        var arena: std.heap.ArenaAllocator = .init(allocator);
+        defer arena.deinit();
+        var buf: [4096]u8 = undefined;
+        var frame_writer: std.Io.Writer.Discarding = .init(&buf);
+        const win = vx.window();
+        var draw_ns: i96 = 0;
+        var clear_ns: i96 = 0;
+        var compose_ns: i96 = 0;
+        var render_ns: i96 = 0;
+        var timer: std.Io.Timestamp = .now(io, .real);
+        var i: usize = 0;
+        while (i < iterations) : (i += 1) {
+            _ = arena.reset(.retain_capacity);
+            if (!view.scroll.linesDown(1)) view.scroll = .{};
+            var step: std.Io.Timestamp = .now(io, .real);
+            const surface = try view.draw(.{
+                .arena = arena.allocator(),
+                .min = .{ .width = 160, .height = 48 },
+                .max = .{ .width = 160, .height = 48 },
+                .cell_size = .{ .width = 10, .height = 20 },
+            });
+            draw_ns += step.untilNow(io, .real).toNanoseconds();
+            step = .now(io, .real);
+            win.clear();
+            clear_ns += step.untilNow(io, .real).toNanoseconds();
+            step = .now(io, .real);
+            surface.render(win, view.widget());
+            compose_ns += step.untilNow(io, .real).toNanoseconds();
+            step = .now(io, .real);
+            try vx.render(&frame_writer.writer);
+            render_ns += step.untilNow(io, .real).toNanoseconds();
+        }
+        const frame_ns = timer.untilNow(io, .real);
+        try printResults(stdout, "scroll frame", iterations, frame_ns, "draw_ns/frame={d} clear_ns/frame={d} compose_ns/frame={d} render_ns/frame={d} bytes/frame={d}", .{
+            @divTrunc(draw_ns, iterations),
+            @divTrunc(clear_ns, iterations),
+            @divTrunc(compose_ns, iterations),
+            @divTrunc(render_ns, iterations),
+            frame_writer.fullCount() / iterations,
+        });
     }
 
     try stdout.flush();
