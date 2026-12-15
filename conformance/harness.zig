@@ -83,6 +83,7 @@ pub const Harness = struct {
     /// Returns the next event, or null when none arrives in `timeout_ms`
     /// (-1 waits forever). Text in the event is valid until the next call.
     fn nextEvent(h: *Harness, timeout_ms: i32) !?vaxis.Event {
+        var waited: i32 = 0;
         while (true) {
             if (h.len > 0) {
                 const result = try h.parser.parse(h.buf[0..h.len], h.arena);
@@ -94,14 +95,31 @@ pub const Harness = struct {
                 }
             }
             if (h.len == h.buf.len) return error.InputTooLong;
-            var fds = [_]std.posix.pollfd{.{ .fd = h.tty.fd.handle, .events = std.posix.POLL.IN, .revents = 0 }};
-            if (try std.posix.poll(&fds, timeout_ms) == 0) return null;
-            const n = try h.tty.read(h.buf[h.len..]);
-            if (n == 0) return error.EndOfStream;
+            // A read returns nothing after 0.1 s (see readTimeout)
+            const n = h.tty.read(h.buf[h.len..]) catch |err| switch (err) {
+                error.EndOfStream => 0,
+                else => return err,
+            };
+            if (n == 0) {
+                if (timeout_ms >= 0) {
+                    waited += 100;
+                    if (waited >= timeout_ms) return null;
+                }
+                continue;
+            }
             h.len += n;
         }
     }
 };
+
+/// Makes reads return nothing after 0.1 s without input. macOS poll
+/// doesn't support terminals, so it can't time out reads.
+fn readTimeout(tty: *vaxis.Tty) !void {
+    var term = try std.posix.tcgetattr(tty.fd.handle);
+    term.cc[@backingInt(std.posix.V.MIN)] = 0;
+    term.cc[@backingInt(std.posix.V.TIME)] = 1;
+    try std.posix.tcsetattr(tty.fd.handle, .NOW, term);
+}
 
 const Options = struct {
     only: ?[]const u8 = null,
@@ -177,6 +195,7 @@ fn runChecks(init: std.process.Init, checks: []const Check, opts: Options, ident
     }
     identity.* = try persistent.dupe(u8, vx.terminalVersion());
     try vx.resize(gpa, tty.writer(), try tty.getWinsize());
+    try readTimeout(&tty);
 
     var check_arena: std.heap.ArenaAllocator = .init(gpa);
     defer check_arena.deinit();
