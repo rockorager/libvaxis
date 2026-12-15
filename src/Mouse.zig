@@ -11,6 +11,9 @@ pub const Shape = enum {
     @"ew-resize",
     @"ns-resize",
     cell,
+    grab,
+    grabbing,
+    move,
 };
 
 pub const Button = enum(u8) {
