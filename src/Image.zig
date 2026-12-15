@@ -67,7 +67,8 @@ pub const DrawOptions = struct {
     /// such as tmux. Check caps.kitty_graphics_features.placeholders first.
     /// The cells hold the image id in a truecolor fg color, so the terminal
     /// needs truecolor. The cells get the default background.
-    /// pixel_offset, z_index and clip_region do not apply.
+    /// pixel_offset, z_index and clip_region do not apply. Inside tmux,
+    /// images always draw this way.
     placeholder: bool = false,
     /// Scaling to apply to the Image
     scale: enum {
@@ -198,7 +199,7 @@ pub fn draw(self: Image, win: Window, opts: DrawOptions) !void {
             }
         },
     }
-    if (opts.placeholder) return self.drawPlaceholder(win, p_opts);
+    if (opts.placeholder or win.screen.image_placeholders) return self.drawPlaceholder(win, p_opts);
     const p = Placement{
         .img_id = self.id,
         .options = p_opts,

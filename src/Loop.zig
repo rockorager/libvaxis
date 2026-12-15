@@ -469,6 +469,9 @@ pub fn handleEventGeneric(self: anytype, vx: *Vaxis, cache: *GraphemeCache, Even
                     if (!vx.caps.kitty_graphics) {
                         log.info("kitty graphics capability detected", .{});
                         vx.caps.kitty_graphics = true;
+                        // Wake the app to render images that arrived late
+                        if (@hasField(Event, "cap_kitty_graphics") and vx.queries_done.load(.unordered))
+                            return self.postEvent(.cap_kitty_graphics);
                     }
                 },
                 .cap_kitty_graphics_features => |features| vx.addGraphicsFeatures(features),
@@ -755,6 +758,32 @@ test "graphics replies reach apps that ask for them" {
     try handleEventGeneric(&keys_only, &vx, &cache, KeysOnly, reply, null);
     try testing.expectEqual(@as(?KeysOnly, null), try keys_only.tryEvent());
     try testing.expect(!vx.caps.kitty_graphics);
+}
+
+test "graphics found after the queries wake the app" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    var env = try testing.environ.createMap(testing.allocator);
+    defer env.deinit();
+    var tty = try Tty.init(testing.io, &.{});
+    defer tty.deinit();
+    var vx = try vaxis.init(testing.io, testing.allocator, &env, .{});
+    defer vx.deinit(testing.allocator, tty.writer());
+    const Event = union(enum) {
+        key_press: vaxis.Key,
+        cap_kitty_graphics,
+    };
+    var loop: Loop(Event) = .init(testing.io, &tty, &vx);
+    var parser: Parser = .{ .cursor_position_requests = &vx.cursor_position_requests };
+    var cache: GraphemeCache = .{};
+
+    try vx.queryTerminalSend(tty.writer());
+    try feedForTest(&loop, &vx, &parser, &cache, Event, "\x1b[?62;22c");
+    try testing.expect(!vx.caps.kitty_graphics);
+
+    try feedForTest(&loop, &vx, &parser, &cache, Event, "\x1b_Gi=4294967295;OK\x1b\\");
+    try testing.expect(vx.caps.kitty_graphics);
+    try testing.expectEqual(@as(?Event, .cap_kitty_graphics), try loop.tryEvent());
 }
 
 test "paste dispatch transfers or frees clipboard text" {

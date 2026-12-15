@@ -463,6 +463,23 @@ pub const Op = union(Action) {
     compose: Composition,
 };
 
+const tmux_start = "\x1bPtmux;";
+const tmux_end = "\x1b\\";
+
+/// Writes an escape sequence wrapped for tmux's passthrough, which sends it
+/// on to the outer terminal
+pub fn writePassthrough(w: *Writer, seq: []const u8) Writer.Error!void {
+    try w.writeAll(tmux_start);
+    var rest = seq;
+    while (std.mem.indexOfScalar(u8, rest, 0x1b)) |i| {
+        try w.writeAll(rest[0 .. i + 1]);
+        try w.writeByte(0x1b);
+        rest = rest[i + 1 ..];
+    }
+    try w.writeAll(rest);
+    try w.writeAll(tmux_end);
+}
+
 pub const Command = struct {
     op: Op,
     /// i
@@ -473,6 +490,8 @@ pub const Command = struct {
     placement_id: ?u32 = null,
     /// q
     quiet: ?Quiet = null,
+    /// Wrap each escape sequence for tmux's passthrough
+    tmux: bool = false,
 
     /// Writes the command as one escape sequence. A payload, even an empty
     /// one, follows a semicolon. Keys are written in a fixed order, which
@@ -492,6 +511,7 @@ pub const Command = struct {
         const rest: Command = .{
             .op = if (self.op == .frame) .{ .frame = .{} } else .{ .transmit = .{} },
             .quiet = self.quiet,
+            .tmux = self.tmux,
         };
         var i: usize = max_chunk_len;
         while (i < payload.len) : (i += max_chunk_len) {
@@ -501,13 +521,15 @@ pub const Command = struct {
     }
 
     fn writeSequence(self: Command, w: *Writer, more: ?bool, payload: ?[]const u8) Writer.Error!void {
-        try w.writeAll("\x1b_G");
+        // Keys and base64 payloads hold no ESC, so only the APC's own ESCs
+        // need doubling
+        try w.writeAll(if (self.tmux) tmux_start ++ "\x1b\x1b_G" else "\x1b_G");
         try self.writeKeys(w, more);
         if (payload) |p| {
             try w.writeByte(';');
             try w.writeAll(p);
         }
-        try w.writeAll("\x1b\\");
+        try w.writeAll(if (self.tmux) "\x1b\x1b\\" ++ tmux_end else "\x1b\\");
     }
 
     fn writeKeys(self: Command, w: *Writer, more: ?bool) Writer.Error!void {
@@ -943,6 +965,29 @@ fn expectChunks(cmd: Command, payload: []const u8, expected_keys: []const []cons
     }
     try testing.expectEqual(expected_keys.len, n);
     try testing.expectEqual(payload.len, offset);
+}
+
+test "tmux passthrough" {
+    var w: Writer.Allocating = .init(testing.allocator);
+    defer w.deinit();
+    const cmd: Command = .{ .op = .{ .place = .{} }, .image_id = 3, .tmux = true };
+    try cmd.write(&w.writer, null);
+    try testing.expectEqualStrings("\x1bPtmux;\x1b\x1b_Ga=p,i=3\x1b\x1b\\\x1b\\", w.written());
+
+    w.clearRetainingCapacity();
+    const payload: [4096 + 1]u8 = @splat('A');
+    const t: Command = .{ .op = .{ .transmit = .{} }, .image_id = 3, .tmux = true };
+    try t.writeChunked(&w.writer, &payload);
+    const head = "\x1bPtmux;\x1b\x1b_Gi=3,m=1;";
+    try testing.expect(std.mem.startsWith(u8, w.written(), head));
+    try testing.expectEqualStrings(
+        "\x1b\x1b\\\x1b\\\x1bPtmux;\x1b\x1b_Gm=0;A\x1b\x1b\\\x1b\\",
+        w.written()[head.len + 4096 ..],
+    );
+
+    w.clearRetainingCapacity();
+    try writePassthrough(&w.writer, "\x1b[c");
+    try testing.expectEqualStrings("\x1bPtmux;\x1b\x1b[c\x1b\\", w.written());
 }
 
 test "writeChunked" {
