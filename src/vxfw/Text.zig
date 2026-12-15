@@ -128,6 +128,12 @@ pub fn draw(self: *const Text, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surfa
     return surface;
 }
 
+/// The size `draw` returns. It wraps all the text as `draw` does, but builds no surface.
+pub fn measure(self: *const Text, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Size {
+    if (ctx.max.width != null and ctx.max.width.? == 0) return ctx.min;
+    return (try self.layout(ctx)).size;
+}
+
 fn printable(bytes: []const u8) bool {
     for (bytes) |byte| if (byte < 0x20 or byte >= 0x7f) return false;
     return true;
@@ -581,6 +587,34 @@ test "a grapheme wider than the width takes a row" {
         try std.testing.expectEqualStrings("a", surface.readCell(0, 0).char.grapheme);
         try std.testing.expectEqualStrings("👍", surface.readCell(0, 1).char.grapheme);
         try std.testing.expectEqualStrings("b", surface.readCell(0, 2).char.grapheme);
+    }
+}
+
+test "measure matches the size of the drawn surface" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    vxfw.DrawContext.init(.unicode);
+
+    for ([_]bool{ true, false }) |softwrap| {
+        for ([_]@FieldType(Text, "width_basis"){ .longest_line, .parent }) |basis| {
+            for ([_]?u16{ 1, 2, 3, 7, 12, 40 }) |width| {
+                for ([_]?u16{ 1, 4, null }) |height| {
+                    const text: Text = .{
+                        .text = "Hello,\tnaïve café 👍🏼 a fairly long word\r\nanother line\n\nx",
+                        .softwrap = softwrap,
+                        .width_basis = basis,
+                    };
+                    const ctx: vxfw.DrawContext = .{
+                        .arena = arena.allocator(),
+                        .min = .{ .width = 0, .height = 2 },
+                        .max = .{ .width = width, .height = height },
+                        .cell_size = .{ .width = 10, .height = 20 },
+                    };
+                    const surface = try text.draw(ctx);
+                    try std.testing.expectEqual(surface.size, try text.measure(ctx));
+                }
+            }
+        }
     }
 }
 
