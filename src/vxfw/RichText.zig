@@ -28,18 +28,21 @@ fn typeErasedDrawFn(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw
     return self.draw(ctx);
 }
 
-pub fn draw(self: *const RichText, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
-    if (ctx.max.width != null and ctx.max.width.? == 0) {
-        return .{
-            .size = ctx.min,
-            .widget = self.widget(),
-            .buffer = &.{},
-            .children = &.{},
-        };
-    }
+/// The size `draw` returns. It wraps all the text as `draw` does, but builds no surface.
+pub fn measure(self: *const RichText, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Size {
+    if (ctx.max.width != null and ctx.max.width.? == 0) return ctx.min;
     var iter = try SoftwrapIterator.init(self.text, ctx);
+    defer iter.deinit();
+    return (try self.layout(ctx, &iter)).size;
+}
 
-    // Wrap once, keeping the lines that fit, then size the surface and draw them.
+const Layout = struct {
+    items: []const SoftwrapIterator.Line,
+    size: vxfw.Size,
+};
+
+/// Wraps the text into the lines that fit the constraints, and finds the size of the surface.
+fn layout(self: *const RichText, ctx: vxfw.DrawContext, iter: *SoftwrapIterator) Allocator.Error!Layout {
     var lines: std.ArrayList(SoftwrapIterator.Line) = .empty;
     var max_line_width: u16 = ctx.min.width;
     while (!ctx.max.outsideHeight(@intCast(lines.items.len))) {
@@ -54,14 +57,30 @@ pub fn draw(self: *const RichText, ctx: vxfw.DrawContext) Allocator.Error!vxfw.S
         try lines.append(ctx.arena, line);
         max_line_width = @max(max_line_width, line.width);
     }
-
-    const container_size: vxfw.Size = .{
-        .width = switch (self.width_basis) {
-            .longest_line => if (ctx.max.width) |max| @min(max, max_line_width) else max_line_width,
-            .parent => ctx.max.width.?,
+    return .{
+        .items = lines.items,
+        .size = .{
+            .width = switch (self.width_basis) {
+                .longest_line => if (ctx.max.width) |max| @min(max, max_line_width) else max_line_width,
+                .parent => ctx.max.width.?,
+            },
+            .height = @max(@as(u16, @intCast(lines.items.len)), ctx.min.height),
         },
-        .height = @max(@as(u16, @intCast(lines.items.len)), ctx.min.height),
     };
+}
+
+pub fn draw(self: *const RichText, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
+    if (ctx.max.width != null and ctx.max.width.? == 0) {
+        return .{
+            .size = ctx.min,
+            .widget = self.widget(),
+            .buffer = &.{},
+            .children = &.{},
+        };
+    }
+    var iter = try SoftwrapIterator.init(self.text, ctx);
+    const lines = try self.layout(ctx, &iter);
+    const container_size = lines.size;
 
     const surface: vxfw.Surface = .{
         .size = container_size,
@@ -419,6 +438,35 @@ test "a grapheme wider than the width takes a row" {
         try std.testing.expectEqualStrings("a", surface.readCell(0, 0).char.grapheme);
         try std.testing.expectEqualStrings("👍", surface.readCell(0, 1).char.grapheme);
         try std.testing.expectEqualStrings("b", surface.readCell(0, 2).char.grapheme);
+    }
+}
+
+test "measure matches the size of the drawn surface" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    vxfw.DrawContext.init(.unicode);
+
+    const spans: []const TextSpan = &.{
+        .{ .text = "Hello,\tnaïve café 👍🏼 " },
+        .{ .text = "a fairly long styled word\r\nanother line\n\n", .style = .{ .bold = true } },
+        .{ .text = "x" },
+    };
+    for ([_]bool{ true, false }) |softwrap| {
+        for ([_]@FieldType(RichText, "width_basis"){ .longest_line, .parent }) |basis| {
+            for ([_]?u16{ 1, 2, 3, 7, 12, 40 }) |width| {
+                for ([_]?u16{ 1, 4, null }) |height| {
+                    const text: RichText = .{ .text = spans, .softwrap = softwrap, .width_basis = basis };
+                    const ctx: vxfw.DrawContext = .{
+                        .arena = arena.allocator(),
+                        .min = .{ .width = 0, .height = 2 },
+                        .max = .{ .width = width, .height = height },
+                        .cell_size = .{ .width = 10, .height = 20 },
+                    };
+                    const surface = try text.draw(ctx);
+                    try std.testing.expectEqual(surface.size, try text.measure(ctx));
+                }
+            }
+        }
     }
 }
 
