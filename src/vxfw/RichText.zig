@@ -48,7 +48,7 @@ pub fn draw(self: *const RichText, ctx: vxfw.DrawContext) Allocator.Error!vxfw.S
         else line: {
             const cells = iter.nextHardBreak() orelse break;
             var w: u16 = 0;
-            for (cells) |cell| w +|= cell.char.width;
+            for (cells) |unit| w +|= unit.width;
             break :line .{ .width = w, .cells = cells };
         };
         try lines.append(ctx.arena, line);
@@ -63,23 +63,25 @@ pub fn draw(self: *const RichText, ctx: vxfw.DrawContext) Allocator.Error!vxfw.S
         .height = @max(@as(u16, @intCast(lines.items.len)), ctx.min.height),
     };
 
-    // Create a surface of target width and max height. We'll trim the result after drawing
-    const surface = try vxfw.Surface.init(
-        ctx.arena,
-        self.widget(),
-        container_size,
-    );
+    const surface: vxfw.Surface = .{
+        .size = container_size,
+        .widget = self.widget(),
+        .buffer = try ctx.arena.alloc(vaxis.Cell, @as(usize, container_size.width) * container_size.height),
+        .children = &.{},
+    };
     const base: vaxis.Cell = .{ .style = self.base_style };
-    @memset(surface.buffer, base);
+    @memset(surface.buffer[@as(usize, container_size.width) * lines.items.len ..], base);
 
     for (lines.items, 0..) |line, i| {
         const row: u16 = @intCast(i);
+        @memset(surface.buffer[i * container_size.width ..][0..container_size.width], base);
         var col: u16 = switch (self.text_align) {
             .left => 0,
             .center => (container_size.width -| line.width) / 2,
             .right => container_size.width -| line.width,
         };
-        for (line.cells) |cell| {
+        for (line.cells) |unit| {
+            const cell = iter.cell(unit);
             if (!self.softwrap and
                 col + cell.char.width >= container_size.width and
                 line.width > container_size.width and
@@ -95,23 +97,33 @@ pub fn draw(self: *const RichText, ctx: vxfw.DrawContext) Allocator.Error!vxfw.S
             col += cell.char.width;
         }
     }
-    return surface.trimHeight(container_size.height);
+    return surface;
 }
 
 pub const SoftwrapIterator = struct {
     arena: std.heap.ArenaAllocator,
     ctx: vxfw.DrawContext,
-    text: []const vaxis.Cell,
-    line: []const vaxis.Cell,
+    spans: []const TextSpan,
+    text: []const Unit,
+    line: []const Unit,
     index: usize = 0,
     // Index of the hard iterator
     hard_index: usize = 0,
 
-    const soft_breaks = " \t";
+    /// One unit of laid-out text: a grapheme of a span, one of the eight spaces of a tab, or a
+    /// zero-width CR or LF.
+    pub const Unit = struct {
+        start: u32,
+        span: u32,
+        /// Zero for a space from an expanded tab.
+        len: u32,
+        width: u8,
+        kind: enum(u8) { other, blank, cr, lf },
+    };
 
     pub const Line = struct {
         width: u16,
-        cells: []const vaxis.Cell,
+        cells: []const Unit,
     };
 
     fn init(spans: []const TextSpan, ctx: vxfw.DrawContext) Allocator.Error!SoftwrapIterator {
@@ -122,35 +134,56 @@ pub const SoftwrapIterator = struct {
         }
         var arena = std.heap.ArenaAllocator.init(ctx.arena);
         const alloc = arena.allocator();
-        var list: std.ArrayList(vaxis.Cell) = try .initCapacity(alloc, len);
+        var list: std.ArrayList(Unit) = try .initCapacity(alloc, len);
 
-        for (spans) |span| {
+        for (spans, 0..) |span, span_index| {
             var iter = ctx.graphemeIterator(span.text);
             while (iter.next()) |grapheme| {
                 const char = grapheme.bytes(span.text);
-                if (std.mem.eql(u8, char, "\t")) {
-                    const cell: vaxis.Cell = .{
-                        .char = .{ .grapheme = " ", .width = 1 },
-                        .style = span.style,
-                        .link = span.link,
-                    };
-                    for (0..8) |_| {
-                        try list.append(alloc, cell);
-                    }
-                    continue;
-                }
-                const width = ctx.stringWidth(char);
-                const cell: vaxis.Cell = .{
-                    .char = .{ .grapheme = char, .width = @intCast(width) },
-                    .style = span.style,
-                    .link = span.link,
+                const unit: Unit = .{
+                    .start = @intCast(grapheme.start),
+                    .span = @intCast(span_index),
+                    .len = @intCast(char.len),
+                    .width = 1,
+                    .kind = .other,
                 };
-                try list.append(alloc, cell);
+                if (char.len == 1) switch (char[0]) {
+                    '\t' => {
+                        try list.appendNTimes(alloc, .{
+                            .start = unit.start,
+                            .span = unit.span,
+                            .len = 0,
+                            .width = 1,
+                            .kind = .blank,
+                        }, 8);
+                        continue;
+                    },
+                    ' ' => {
+                        try list.append(alloc, .{ .start = unit.start, .span = unit.span, .len = 1, .width = 1, .kind = .blank });
+                        continue;
+                    },
+                    '\r' => {
+                        try list.append(alloc, .{ .start = unit.start, .span = unit.span, .len = 1, .width = 0, .kind = .cr });
+                        continue;
+                    },
+                    '\n' => {
+                        try list.append(alloc, .{ .start = unit.start, .span = unit.span, .len = 1, .width = 0, .kind = .lf });
+                        continue;
+                    },
+                    else => if (char[0] >= 0x20 and char[0] < 0x7f) {
+                        try list.append(alloc, unit);
+                        continue;
+                    },
+                };
+                var wide = unit;
+                wide.width = @intCast(ctx.stringWidth(char));
+                try list.append(alloc, wide);
             }
         }
         return .{
             .arena = arena,
             .ctx = ctx,
+            .spans = spans,
             .text = list.items,
             .line = &.{},
         };
@@ -160,16 +193,28 @@ pub const SoftwrapIterator = struct {
         self.arena.deinit();
     }
 
-    fn nextHardBreak(self: *SoftwrapIterator) ?[]const vaxis.Cell {
+    fn cell(self: *const SoftwrapIterator, unit: Unit) vaxis.Cell {
+        const span = self.spans[unit.span];
+        return .{
+            .char = .{
+                .grapheme = if (unit.len == 0) " " else span.text[unit.start..][0..unit.len],
+                .width = unit.width,
+            },
+            .style = span.style,
+            .link = span.link,
+        };
+    }
+
+    fn nextHardBreak(self: *SoftwrapIterator) ?[]const Unit {
         if (self.hard_index >= self.text.len) return null;
         const start = self.hard_index;
         var saw_cr: bool = false;
         while (self.hard_index < self.text.len) : (self.hard_index += 1) {
-            const cell = self.text[self.hard_index];
-            if (std.mem.eql(u8, cell.char.grapheme, "\r")) {
+            const unit = self.text[self.hard_index];
+            if (unit.kind == .cr) {
                 saw_cr = true;
             }
-            if (std.mem.eql(u8, cell.char.grapheme, "\n")) {
+            if (unit.kind == .lf) {
                 self.hard_index += 1;
                 if (saw_cr) {
                     return self.text[start .. self.hard_index - 2];
@@ -184,31 +229,15 @@ pub const SoftwrapIterator = struct {
         } else return self.text[start..];
     }
 
-    fn trimWSPRight(text: []const vaxis.Cell) []const vaxis.Cell {
-        // trim linear whitespace
+    fn trimWSPRight(text: []const Unit) []const Unit {
         var i: usize = text.len;
-        while (i > 0) : (i -= 1) {
-            if (std.mem.eql(u8, text[i - 1].char.grapheme, " ") or
-                std.mem.eql(u8, text[i - 1].char.grapheme, "\t"))
-            {
-                continue;
-            }
-            break;
-        }
+        while (i > 0 and text[i - 1].kind == .blank) i -= 1;
         return text[0..i];
     }
 
-    fn trimWSPLeft(text: []const vaxis.Cell) []const vaxis.Cell {
-        // trim linear whitespace
+    fn trimWSPLeft(text: []const Unit) []const Unit {
         var i: usize = 0;
-        while (i < text.len) : (i += 1) {
-            if (std.mem.eql(u8, text[i].char.grapheme, " ") or
-                std.mem.eql(u8, text[i].char.grapheme, "\t"))
-            {
-                continue;
-            }
-            break;
-        }
+        while (i < text.len and text[i].kind == .blank) i += 1;
         return text[i..];
     }
 
@@ -223,8 +252,8 @@ pub const SoftwrapIterator = struct {
 
         const max_width = self.ctx.max.width orelse {
             var width: u16 = 0;
-            for (self.line) |cell| {
-                width += cell.char.width;
+            for (self.line) |unit| {
+                width += unit.width;
             }
             self.index = self.line.len;
             return .{
@@ -241,8 +270,8 @@ pub const SoftwrapIterator = struct {
             const word = self.line[self.index..idx];
             const next_width = blk: {
                 var w: usize = 0;
-                for (word) |ch| {
-                    w += ch.char.width;
+                for (word) |unit| {
+                    w += unit.width;
                 }
                 break :blk w;
             };
@@ -256,12 +285,12 @@ pub const SoftwrapIterator = struct {
                 const trimmed_width = next_width -| (word.len - trimmed.len);
                 if (trimmed_width > max_width) {
                     // Won't fit on line by itself, so fit as much on this line as we can
-                    for (word) |cell| {
-                        if (cur_width + cell.char.width > max_width) {
+                    for (word) |unit| {
+                        if (cur_width + unit.width > max_width) {
                             const end = self.index;
                             return .{ .width = cur_width, .cells = self.line[start..end] };
                         }
-                        cur_width += @intCast(cell.char.width);
+                        cur_width += unit.width;
                         self.index += 1;
                     }
                 }
@@ -280,28 +309,9 @@ pub const SoftwrapIterator = struct {
 
     fn nextWrap(self: *SoftwrapIterator) usize {
         var i: usize = self.index;
-
-        // Find the first non-whitespace character
-        while (i < self.line.len) : (i += 1) {
-            if (std.mem.eql(u8, self.line[i].char.grapheme, " ") or
-                std.mem.eql(u8, self.line[i].char.grapheme, "\t"))
-            {
-                continue;
-            }
-            break;
-        }
-
-        // Now find the first whitespace
-        while (i < self.line.len) : (i += 1) {
-            if (std.mem.eql(u8, self.line[i].char.grapheme, " ") or
-                std.mem.eql(u8, self.line[i].char.grapheme, "\t"))
-            {
-                return i;
-            }
-            continue;
-        }
-
-        return self.line.len;
+        while (i < self.line.len and self.line[i].kind == .blank) i += 1;
+        while (i < self.line.len and self.line[i].kind != .blank) i += 1;
+        return i;
     }
 };
 
@@ -372,6 +382,24 @@ test "long word wrapping" {
     const surface = try rich_widget.draw(ctx);
     // Height should be length / width
     try std.testing.expectEqual(len / width, surface.size.height);
+}
+
+test "a grapheme longer than 65535 bytes" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    vxfw.DrawContext.init(.unicode);
+
+    var bytes: std.ArrayList(u8) = .empty;
+    try bytes.append(arena.allocator(), 'e');
+    for (0..33000) |_| try bytes.appendSlice(arena.allocator(), "\u{301}");
+    const text: RichText = .{ .text = &.{.{ .text = bytes.items }} };
+    const surface = try text.draw(.{
+        .arena = arena.allocator(),
+        .min = .{},
+        .max = .{ .width = 4, .height = 2 },
+        .cell_size = .{ .width = 10, .height = 20 },
+    });
+    try std.testing.expectEqualStrings(bytes.items, surface.buffer[0].char.grapheme);
 }
 
 test "refAllDecls" {
