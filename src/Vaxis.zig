@@ -563,6 +563,7 @@ pub fn setTerminalVersion(self: *Vaxis, identity: []const u8) void {
 /// draws the screen to the terminal
 pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
     defer self.refresh = false;
+    errdefer self.screen_last.row_hashes_known = false;
     if (self.caps.kitty_graphics != self.rendered_graphics) {
         self.rendered_graphics = self.caps.kitty_graphics;
         self.refresh = true;
@@ -637,6 +638,23 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
     // Reset skip flag on all last_screen cells
     for (self.screen_last.buf) |*last_cell| {
         last_cell.skip = false;
+    }
+
+    if (self.refresh or !self.state.alt_screen) {
+        self.screen_last.row_hashes_known = false;
+    } else {
+        if (self.findScroll()) |shift| {
+            try startRender.run(self, tty, &cursor_pos, &reposition, &started, &sync_active);
+            try tty.print(ctlseqs.scroll_region, .{ shift.top + 1, shift.bottom + 1 });
+            if (shift.rows > 0)
+                try tty.print(ctlseqs.scroll_up, .{shift.rows})
+            else
+                try tty.print(ctlseqs.scroll_down, .{-shift.rows});
+            try tty.writeAll(ctlseqs.scroll_region_reset);
+            cursor_pos = .{};
+            reposition = true;
+            self.screen_last.scrollRows(shift.top, shift.bottom, shift.rows);
+        }
     }
 
     if (needs_render) {
@@ -1680,6 +1698,122 @@ const VirtualPlacements = struct {
     }
 };
 
+const Shift = struct {
+    top: u16,
+    bottom: u16,
+    /// Positive to move rows up.
+    rows: i32,
+};
+
+/// Finds rows of the last frame that the new frame shows moved up or down, when scrolling the
+/// terminal would save redrawing at least a few rows.
+fn findScroll(self: *Vaxis) ?Shift {
+    const height = self.screen.height;
+    const width = self.screen.width;
+    const last_screen = &self.screen_last;
+    const known = last_screen.row_hashes_known;
+    last_screen.row_hashes_known = false;
+    if (height < 4 or width == 0) return null;
+    assert(last_screen.width == width and last_screen.height == height);
+    // A row that moved shows text that another row of the last frame showed. Check a few rows for
+    // that first, to keep other frames cheap.
+    const probes = [_]u16{ 1, height / 4, height / 2, height - height / 4 - 1, height - 2 };
+    search: for (probes) |probe| {
+        const new_row = self.screen.buf[probe * width ..][0..width];
+        if (rowTextEql(last_screen.buf[probe * width ..][0..width], new_row)) continue;
+        for (0..height) |row| {
+            if (row != probe and rowTextEql(last_screen.buf[row * width ..][0..width], new_row)) break :search;
+        }
+    } else return null;
+
+    const new_rows = last_screen.next_row_hashes;
+    for (new_rows, 0..) |*hash, row| {
+        hash.* = rowHash(self.screen.buf[row * width ..][0..width]) orelse return null;
+    }
+    const last_rows = last_screen.row_hashes;
+    if (!known) for (last_rows, 0..) |*hash, row| {
+        hash.* = lastRowHash(last_screen.buf[row * width ..][0..width]) orelse return null;
+    };
+    // The cell diff gives the last frame the text of this one.
+    std.mem.swap([]u64, &last_screen.row_hashes, &last_screen.next_row_hashes);
+    last_screen.row_hashes_known = true;
+
+    var unmoved: u32 = 0;
+    for (new_rows, last_rows) |a, b| unmoved += @intFromBool(a == b);
+    var best: i32 = 0;
+    var best_count: u32 = unmoved;
+    // A shift by `distance` rows matches at most `height - distance` rows.
+    var distance: u16 = 1;
+    while (distance < height and height - distance > best_count) : (distance += 1) {
+        for ([_]i32{ distance, -@as(i32, distance) }) |k| {
+            var count: u32 = 0;
+            for (0..height) |row| {
+                const from = @as(i32, @intCast(row)) + k;
+                if (from < 0 or from >= height) continue;
+                count += @intFromBool(new_rows[row] == last_rows[@intCast(from)]);
+            }
+            if (count > best_count) {
+                best = k;
+                best_count = count;
+            }
+        }
+    }
+    if (best == 0 or best_count < unmoved + 3) return null;
+
+    var first: u16 = height;
+    var last: u16 = 0;
+    for (0..height) |row| {
+        const from = @as(i32, @intCast(row)) + best;
+        if (from < 0 or from >= height or new_rows[row] != last_rows[@intCast(from)]) continue;
+        first = @min(first, @as(u16, @intCast(row)));
+        last = @max(last, @as(u16, @intCast(row)));
+    }
+    return if (best > 0)
+        .{ .top = first, .bottom = @intCast(@min(height - 1, last + best)), .rows = best }
+    else
+        .{ .top = @intCast(first + best), .bottom = last, .rows = best };
+}
+
+fn rowTextEql(last: []const InternalScreen.InternalCell, new: []const Cell) bool {
+    for (last, new) |*last_cell, *cell| {
+        if (!std.mem.eql(u8, last_cell.char.items, cell.char.grapheme)) return false;
+    }
+    return true;
+}
+
+fn mix(hash: u64, word: u64) u64 {
+    return std.math.rotl(u64, (hash ^ word) *% 0x9e3779b97f4a7c15, 29);
+}
+
+fn bytesWord(bytes: []const u8) u64 {
+    if (bytes.len == 1) return 1 | @as(u64, bytes[0]) << 8;
+    var word: u64 = bytes.len;
+    for (bytes[0..@min(bytes.len, 7)], 1..) |byte, i| word |= @as(u64, byte) << @intCast(8 * i);
+    return word;
+}
+
+/// A hash of the text of a row of the new frame, or null when it holds cells that a scroll can't
+/// move. Rows that differ only in style can hash the same, so a scroll can choose rows that need
+/// their styles drawn again.
+fn rowHash(cells: []const Cell) ?u64 {
+    var hash: u64 = 0;
+    for (cells) |*cell| {
+        if (cell.image != null or !cell.scale.eql(.{})) return null;
+        hash = mix(hash, bytesWord(cell.char.grapheme));
+    }
+    return hash;
+}
+
+/// A hash of a row of the last frame, equal to `rowHash` of the same cells.
+fn lastRowHash(cells: []const InternalScreen.InternalCell) ?u64 {
+    var hash: u64 = 0;
+    for (cells) |*cell| {
+        if (cell.image_id != 0 or !cell.scale.eql(.{})) return null;
+        hash = mix(hash, bytesWord(cell.char.items));
+    }
+    return hash;
+}
+
 /// Without graphics, placeholder cells are spaces, since the terminal would
 /// show U+10EEEE as a missing glyph
 fn writeGrapheme(tty: *std.Io.Writer, cell: *const Cell, graphics: bool) std.Io.Writer.Error!void {
@@ -2403,6 +2537,279 @@ test "clipboard: paste events, reads and writes" {
     try std.testing.expect(std.mem.endsWith(u8, written, "\x1b]5522;type=wdata\x1b\\"));
     try std.testing.expectEqual(5, std.mem.count(u8, written, "\x1b]5522;"));
     try std.testing.expectEqual(2, std.mem.count(u8, written, "mime=aW1hZ2UvcG5n;"));
+}
+
+/// A terminal that applies the subset of sequences `render` writes for ASCII text in the alternate
+/// screen, to check that the screen shows what was drawn.
+const TestTerminal = struct {
+    cols: u16,
+    rows: u16,
+    cells: [16][16]u8 = @splat(@splat(' ')),
+    row: u16 = 0,
+    col: u16 = 0,
+    top: u16 = 0,
+    bottom: u16 = 0,
+
+    fn init(cols: u16, rows: u16) TestTerminal {
+        return .{ .cols = cols, .rows = rows, .bottom = rows - 1 };
+    }
+
+    fn apply(self: *TestTerminal, bytes: []const u8) !void {
+        var i: usize = 0;
+        while (i < bytes.len) {
+            const byte = bytes[i];
+            i += 1;
+            switch (byte) {
+                '\r' => self.col = 0,
+                '\n' => self.row = @min(self.row + 1, self.rows - 1),
+                0x1b => {
+                    if (i >= bytes.len) return error.TestUnexpectedResult;
+                    const kind = bytes[i];
+                    i += 1;
+                    if (kind == ']' or kind == 'P' or kind == '_') {
+                        while (i < bytes.len and bytes[i] != 0x07 and !(bytes[i] == 0x1b and i + 1 < bytes.len and bytes[i + 1] == '\\')) i += 1;
+                        i += if (i < bytes.len and bytes[i] == 0x07) 1 else 2;
+                        continue;
+                    }
+                    if (kind != '[') continue;
+                    var params: [16]u16 = @splat(0);
+                    var count: usize = 0;
+                    var private = false;
+                    while (i < bytes.len) : (i += 1) {
+                        const c = bytes[i];
+                        switch (c) {
+                            '0'...'9' => {
+                                if (count == 0) count = 1;
+                                if (count <= params.len) params[count - 1] = params[count - 1] *| 10 +| (c - '0');
+                            },
+                            ';', ':' => count += 1,
+                            '?', '>', '<', '=', ' ' => private = true,
+                            else => break,
+                        }
+                    }
+                    const final = bytes[i];
+                    i += 1;
+                    if (private) continue;
+                    const n = @max(params[0], 1);
+                    switch (final) {
+                        'H' => {
+                            self.row = @max(params[0], 1) - 1;
+                            self.col = @max(params[1], 1) - 1;
+                        },
+                        'C' => self.col += n,
+                        'r' => {
+                            self.top = if (params[0] == 0) 0 else params[0] - 1;
+                            self.bottom = if (params[1] == 0) self.rows - 1 else params[1] - 1;
+                            self.row = 0;
+                            self.col = 0;
+                        },
+                        'S' => self.scroll(@intCast(n)),
+                        'T' => self.scroll(-@as(i32, n)),
+                        'J' => self.cells = @splat(@splat(' ')),
+                        'm' => {},
+                        else => return error.TestUnexpectedResult,
+                    }
+                },
+                else => {
+                    if (byte < 0x20 or byte >= 0x7f) return error.TestUnexpectedResult;
+                    if (self.col >= self.cols) {
+                        self.col = 0;
+                        self.row = @min(self.row + 1, self.rows - 1);
+                    }
+                    self.cells[self.row][self.col] = byte;
+                    self.col += 1;
+                },
+            }
+        }
+    }
+
+    fn scroll(self: *TestTerminal, n: i32) void {
+        const height: i32 = @as(i32, self.bottom) - self.top + 1;
+        const moved = self.cells;
+        var row: i32 = self.top;
+        while (row <= self.bottom) : (row += 1) {
+            const from = row + n;
+            self.cells[@intCast(row)] = if (from >= self.top and from <= self.bottom and @abs(n) < height)
+                moved[@intCast(from)]
+            else
+                @splat(' ');
+        }
+    }
+
+    fn expectRows(self: *const TestTerminal, rows: []const []const u8) !void {
+        for (rows, 0..) |want, row| {
+            const got = std.mem.trimEnd(u8, self.cells[row][0..self.cols], " ");
+            std.testing.expectEqualStrings(want, got) catch |err| {
+                std.debug.print("row {d}\n", .{row});
+                return err;
+            };
+        }
+    }
+};
+
+fn writeRows(vx: *Vaxis, rows: []const []const u8) void {
+    const win = vx.window();
+    win.clear();
+    for (rows, 0..) |text, row| {
+        for (text, 0..) |*byte, col| {
+            win.writeCell(@intCast(col), @intCast(row), .{ .char = .{ .grapheme = byte[0..1], .width = 1 } });
+        }
+    }
+}
+
+test "render: scrolls rows that moved instead of drawing them again" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.state.alt_screen = true;
+    try vx.resize(alloc, &writer.writer, .{ .rows = 8, .cols = 8, .x_pixel = 0, .y_pixel = 0 });
+    var term: TestTerminal = .init(8, 8);
+
+    const first = [_][]const u8{ "head", "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "foot" };
+    writeRows(&vx, &first);
+    try vx.render(&writer.writer);
+    try term.apply(writer.written());
+    try term.expectRows(&first);
+    writer.clearRetainingCapacity();
+
+    const second = [_][]const u8{ "head", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "foot" };
+    writeRows(&vx, &second);
+    try vx.render(&writer.writer);
+    try term.apply(writer.written());
+    try term.expectRows(&second);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1b[2;7r\x1b[1S") != null);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "delta") == null);
+}
+
+test "render: the screen matches after rows move by any amount" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.state.alt_screen = true;
+    try vx.resize(alloc, &writer.writer, .{ .rows = 12, .cols = 10, .x_pixel = 0, .y_pixel = 0 });
+    var term: TestTerminal = .init(10, 12);
+    try term.apply(writer.written());
+    writer.clearRetainingCapacity();
+
+    var prng: std.Random.DefaultPrng = .init(0x5eed);
+    const random = prng.random();
+    var names: [40][10]u8 = undefined;
+    var lines: [40][]const u8 = undefined;
+    for (&names, &lines, 0..) |*name, *line, n| line.* = try std.fmt.bufPrint(name, "item {d}", .{n});
+    var top: usize = 0;
+    var rows: [12][]const u8 = undefined;
+    var scrolls: usize = 0;
+    for (0..200) |_| {
+        const step = random.intRangeAtMost(i32, -5, 5);
+        top = @intCast(std.math.clamp(@as(i32, @intCast(top)) + step, 0, @as(i32, lines.len - 10)));
+        rows[0] = "header";
+        for (rows[1..11], lines[top..][0..10]) |*row, line| row.* = line;
+        rows[11] = if (random.boolean()) "footer" else "status";
+        if (random.intRangeLessThan(u8, 0, 4) == 0) rows[random.intRangeLessThan(usize, 1, 11)] = "changed";
+        writeRows(&vx, &rows);
+        try vx.render(&writer.writer);
+        if (std.mem.indexOf(u8, writer.written(), "\x1b[r") != null) scrolls += 1;
+        try term.apply(writer.written());
+        try term.expectRows(&rows);
+        writer.clearRetainingCapacity();
+    }
+    try std.testing.expect(scrolls > 50);
+}
+
+test "render: scrolls by more than half the screen, and past restyled rows" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.state.alt_screen = true;
+    try vx.resize(alloc, &writer.writer, .{ .rows = 12, .cols = 10, .x_pixel = 0, .y_pixel = 0 });
+    var term: TestTerminal = .init(10, 12);
+
+    var names: [40][10]u8 = undefined;
+    var lines: [40][]const u8 = undefined;
+    for (&names, &lines, 0..) |*name, *line, n| line.* = try std.fmt.bufPrint(name, "item {d}", .{n});
+    for ([_]usize{ 0, 8, 2, 5 }, [_]bool{ false, false, false, true }) |top, restyle| {
+        const rows = lines[top..][0..12];
+        writeRows(&vx, rows);
+        if (restyle) for (vx.screen.buf) |*cell| {
+            cell.style = .{ .reverse = true };
+        };
+        writer.clearRetainingCapacity();
+        try vx.render(&writer.writer);
+        try term.apply(writer.written());
+        try term.expectRows(rows);
+        if (top != 0) try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1b[r") != null);
+    }
+}
+
+test "render: moves no rows outside the alternate screen, or with scaled text" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    try vx.resize(alloc, &writer.writer, .{ .rows = 8, .cols = 8, .x_pixel = 0, .y_pixel = 0 });
+
+    const first = [_][]const u8{ "head", "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "foot" };
+    const second = [_][]const u8{ "head", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "foot" };
+    for ([_]bool{ false, true }) |alt_screen| {
+        vx.state.alt_screen = alt_screen;
+        for ([_][]const []const u8{ &first, &second }) |rows| {
+            writeRows(&vx, rows);
+            if (alt_screen) vx.window().writeCell(6, 0, .{
+                .char = .{ .grapheme = "x", .width = 1 },
+                .scale = .{ .scale = 2 },
+            });
+            writer.clearRetainingCapacity();
+            try vx.render(&writer.writer);
+            try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1b[r") == null);
+        }
+    }
+}
+
+test "render: the screen matches when rows move after a resize" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.state.alt_screen = true;
+    try vx.resize(alloc, &writer.writer, .{ .rows = 8, .cols = 8, .x_pixel = 0, .y_pixel = 0 });
+
+    const before = [_][]const u8{ "head", "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "foot" };
+    writeRows(&vx, &before);
+    try vx.render(&writer.writer);
+    try vx.resize(alloc, &writer.writer, .{ .rows = 10, .cols = 8, .x_pixel = 0, .y_pixel = 0 });
+    var term: TestTerminal = .init(8, 10);
+    writer.clearRetainingCapacity();
+
+    const frames = [_][10][]const u8{
+        .{ "head", "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "foot" },
+        .{ "head", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "foot" },
+        .{ "head", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "foot" },
+    };
+    for (&frames) |*rows| {
+        writeRows(&vx, rows);
+        try vx.render(&writer.writer);
+        try term.apply(writer.written());
+        try term.expectRows(rows);
+        writer.clearRetainingCapacity();
+    }
 }
 
 test "render: no output when no changes" {

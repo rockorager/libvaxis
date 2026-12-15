@@ -71,6 +71,14 @@ width: u16 = 0,
 height: u16 = 0,
 
 buf: []InternalCell,
+/// One row of scratch cells for `scrollRows`.
+spare_row: []InternalCell,
+/// Hashes of the text of each row of `buf`, when `row_hashes_known`, and scratch for the hashes of
+/// the next frame. Render uses them only to choose rows to scroll, so a stale hash costs only extra
+/// drawing.
+row_hashes: []u64,
+next_row_hashes: []u64,
+row_hashes_known: bool = false,
 
 cursor_vis: bool = false,
 cursor_shape: CursorShape = .default,
@@ -86,6 +94,9 @@ pub fn init(gpa: std.mem.Allocator, w: u16, h: u16) !InternalScreen {
     var screen = InternalScreen{
         .arena = arena,
         .buf = try arena.allocator().alloc(InternalCell, @as(usize, @intCast(w)) * h),
+        .spare_row = try arena.allocator().alloc(InternalCell, w),
+        .row_hashes = try arena.allocator().alloc(u64, h),
+        .next_row_hashes = try arena.allocator().alloc(u64, h),
     };
     for (screen.buf, 0..) |_, i| {
         screen.buf[i] = .{
@@ -104,6 +115,47 @@ pub fn deinit(self: *InternalScreen, alloc: std.mem.Allocator) void {
     self.arena.deinit();
     alloc.destroy(self.arena);
     self.* = undefined;
+}
+
+/// Moves rows `top` to `bottom` up by `n` rows, or down when `n` is negative, as a terminal scrolls
+/// a region. Rows moved in from outside the region are blank. `n` must be smaller than the region.
+pub fn scrollRows(self: *InternalScreen, top: u16, bottom: u16, n: i32) void {
+    const width: usize = self.width;
+    const region = self.buf[top * width .. (@as(usize, bottom) + 1) * width];
+    const rows = @as(usize, bottom) - top + 1;
+    assert(n != 0 and @abs(n) < rows);
+    const shift: usize = if (n > 0) @intCast(n) else rows - @abs(n);
+    // Each cycle moves rows to the row `shift` above them, wrapping around.
+    const spare = self.spare_row;
+    const cycles = std.math.gcd(rows, shift);
+    for (0..cycles) |start| {
+        @memcpy(spare, region[start * width ..][0..width]);
+        var row = start;
+        while (true) {
+            const from = (row + shift) % rows;
+            if (from == start) break;
+            @memcpy(region[row * width ..][0..width], region[from * width ..][0..width]);
+            row = from;
+        }
+        @memcpy(region[row * width ..][0..width], spare);
+    }
+    const moved = @abs(n) * width;
+    const blank = if (n > 0) region[region.len - moved ..] else region[0..moved];
+    for (blank) |*cell| {
+        cell.char.clearRetainingCapacity();
+        cell.char.appendAssumeCapacity(' ');
+        cell.uri.clearRetainingCapacity();
+        cell.uri_id.clearRetainingCapacity();
+        cell.style = .{};
+        cell.default = true;
+        cell.skipped = false;
+        cell.skip = false;
+        cell.scale = .{};
+        cell.image_id = 0;
+        cell.image_options = 0;
+        cell.image_stale = false;
+        cell.image_virtual = false;
+    }
 }
 
 /// writes a cell to a location. 0 indexed
