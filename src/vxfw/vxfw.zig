@@ -469,10 +469,22 @@ pub const Surface = struct {
         // render self first
         if (self.buffer.len > 0) {
             assert(self.buffer.len == @as(usize, self.size.width) * self.size.height);
-            for (self.buffer, 0..) |cell, i| {
-                const row = i / self.size.width;
-                const col = i % self.size.width;
-                win.writeCell(@intCast(col), @intCast(row), cell);
+            // Copy the rows and columns that Window.writeCell would keep, a row at a time.
+            const screen = win.screen;
+            const x_off: i32 = win.x_off;
+            const y_off: i32 = win.y_off;
+            const first_row: i32 = @max(0, -y_off, -@as(i32, win.parent_y_off));
+            const end_row: i32 = @min(self.size.height, win.height, @as(i32, screen.height) - y_off);
+            const first_col: i32 = @max(0, -x_off, -@as(i32, win.parent_x_off));
+            const end_col: i32 = @min(self.size.width, win.width, @as(i32, screen.width) - x_off);
+            if (first_col < end_col) {
+                const cols: usize = @intCast(end_col - first_col);
+                var row = first_row;
+                while (row < end_row) : (row += 1) {
+                    const from = @as(usize, @intCast(row)) * self.size.width + @as(usize, @intCast(first_col));
+                    const to = @as(usize, @intCast(row + y_off)) * screen.width + @as(usize, @intCast(first_col + x_off));
+                    @memcpy(screen.buf[to..][0..cols], self.buffer[from..][0..cols]);
+                }
             }
         }
 
@@ -701,6 +713,57 @@ test "Surface: render draws children in z-index order" {
     const root: Surface = .{ .size = size, .widget = undefined, .buffer = &.{}, .children = &children };
     root.render(vx.window(), .{ .userdata = undefined, .drawFn = undefined });
     try testing.expectEqualStrings("a", vx.window().readCell(0, 0).?.char.grapheme);
+}
+
+test "Surface: render clips to the window like writeCell" {
+    const graphemes = [_][]const u8{ "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l" };
+    var cells: [12]vaxis.Cell = undefined;
+    for (&cells, graphemes, 0..) |*cell, grapheme, i| cell.* = .{
+        .char = .{ .grapheme = grapheme, .width = 1 },
+        .style = .{ .fg = .{ .index = @intCast(i) }, .bold = i % 2 == 0 },
+        .link = .{ .uri = if (i % 3 == 0) "https://example.com" else "" },
+    };
+    const surface: Surface = .{ .size = .{ .width = 4, .height = 3 }, .widget = undefined, .buffer = &cells, .children = &.{} };
+    const winsize: vaxis.Winsize = .{ .rows = 5, .cols = 6, .x_pixel = 0, .y_pixel = 0 };
+    var screen = try vaxis.Screen.init(testing.allocator, winsize);
+    defer screen.deinit(testing.allocator);
+    var want = try vaxis.Screen.init(testing.allocator, winsize);
+    defer want.deinit(testing.allocator);
+    const root: vaxis.Window = .{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = 6, .height = 5, .screen = &screen };
+
+    var wins: std.ArrayList(vaxis.Window) = .empty;
+    defer wins.deinit(testing.allocator);
+    var parent_off: i17 = -3;
+    while (parent_off <= 3) : (parent_off += 1) {
+        var x_off: i17 = -5;
+        while (x_off <= 7) : (x_off += 1) {
+            var y_off: i17 = -4;
+            while (y_off <= 6) : (y_off += 1) {
+                for ([_]?u16{ null, 2 }) |size| {
+                    const parent = root.child(.{ .x_off = parent_off, .y_off = -parent_off });
+                    try wins.append(testing.allocator, parent.child(.{ .x_off = x_off, .y_off = y_off, .width = size, .height = size }));
+                }
+            }
+        }
+    }
+    for ([_]i17{ std.math.minInt(i17), std.math.maxInt(i17) - 8 }) |far| {
+        var win = root;
+        win.x_off = far;
+        win.y_off = far;
+        win.parent_x_off = @min(far, 0);
+        win.parent_y_off = @min(far, 0);
+        try wins.append(testing.allocator, win);
+    }
+
+    for (wins.items) |win| {
+        screen.clear();
+        want.clear();
+        surface.render(win, .{ .userdata = undefined, .drawFn = undefined });
+        var want_win = win;
+        want_win.screen = &want;
+        for (cells, 0..) |cell, i| want_win.writeCell(@intCast(i % 4), @intCast(i / 4), cell);
+        try testing.expectEqualDeep(want.buf, screen.buf);
+    }
 }
 
 test "Surface: secondary cursors in screen coordinates" {
