@@ -35,33 +35,42 @@ pub fn draw(self: *const Text, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surfa
             .children = &.{},
         };
     }
-    const container_size = self.findContainerSize(ctx);
+    const lines = try self.layout(ctx);
+    const container_size = lines.size;
 
-    // Create a surface of target width and max height. We'll trim the result after drawing
-    const surface = try vxfw.Surface.init(
-        ctx.arena,
-        self.widget(),
-        container_size,
-    );
+    const surface: vxfw.Surface = .{
+        .size = container_size,
+        .widget = self.widget(),
+        .buffer = try ctx.arena.alloc(vaxis.Cell, @as(usize, container_size.width) * container_size.height),
+        .children = &.{},
+    };
     const base_style: vaxis.Style = .{
         .fg = self.style.fg,
         .bg = self.style.bg,
         .reverse = self.style.reverse,
     };
     const base: vaxis.Cell = .{ .style = base_style };
-    @memset(surface.buffer, base);
+    @memset(surface.buffer[@as(usize, container_size.width) * lines.items.len ..], base);
 
-    var row: u16 = 0;
-    if (self.softwrap) {
-        var iter = SoftwrapIterator.init(self.text, ctx);
-        while (iter.next()) |line| {
-            if (row >= container_size.height) break;
-            defer row += 1;
+    for (lines.items, 0..) |line, index| {
+        const row: u16 = @intCast(index);
+        @memset(surface.buffer[index * container_size.width ..][0..container_size.width], base);
+        if (self.softwrap) {
             var col: u16 = switch (self.text_align) {
                 .left => 0,
                 .center => (container_size.width - line.width) / 2,
                 .right => container_size.width - line.width,
             };
+            if (printable(line.bytes)) {
+                for (0..line.bytes.len) |i| {
+                    surface.writeCell(col, row, .{
+                        .char = .{ .grapheme = line.bytes[i..][0..1], .width = 1 },
+                        .style = self.style,
+                    });
+                    col += 1;
+                }
+                continue;
+            }
             var char_iter = ctx.graphemeIterator(line.bytes);
             while (char_iter.next()) |char| {
                 const grapheme = char.bytes(line.bytes);
@@ -82,24 +91,19 @@ pub fn draw(self: *const Text, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surfa
                 });
                 col += grapheme_width;
             }
-        }
-    } else {
-        var line_iter: LineIterator = .{ .buf = self.text };
-        while (line_iter.next()) |line| {
-            if (row >= container_size.height) break;
+        } else {
             // \t is default 1 wide. We add 7x the count of tab characters to get the full width
-            const line_width = ctx.stringWidth(line) + 7 * std.mem.count(u8, line, "\t");
-            defer row += 1;
+            const line_width = ctx.stringWidth(line.bytes) + 7 * std.mem.count(u8, line.bytes, "\t");
             const resolved_line_width = @min(container_size.width, line_width);
             var col: u16 = switch (self.text_align) {
                 .left => 0,
                 .center => (container_size.width - resolved_line_width) / 2,
                 .right => container_size.width - resolved_line_width,
             };
-            var char_iter = ctx.graphemeIterator(line);
+            var char_iter = ctx.graphemeIterator(line.bytes);
             while (char_iter.next()) |char| {
                 if (col >= container_size.width) break;
-                const grapheme = char.bytes(line);
+                const grapheme = char.bytes(line.bytes);
                 const grapheme_width: u8 = @intCast(ctx.stringWidth(grapheme));
 
                 if (col + grapheme_width >= container_size.width and
@@ -121,29 +125,36 @@ pub fn draw(self: *const Text, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surfa
             }
         }
     }
-    return surface.trimHeight(@max(row, ctx.min.height));
+    return surface;
 }
 
-/// Determines the container size by finding the widest line in the viewable area
-fn findContainerSize(self: Text, ctx: vxfw.DrawContext) vxfw.Size {
-    var row: u16 = 0;
+fn printable(bytes: []const u8) bool {
+    for (bytes) |byte| if (byte < 0x20 or byte >= 0x7f) return false;
+    return true;
+}
+
+const Layout = struct {
+    items: []const SoftwrapIterator.Line,
+    size: vxfw.Size,
+};
+
+/// Wraps the text into the lines that fit the constraints, and finds the size of the widest one.
+fn layout(self: Text, ctx: vxfw.DrawContext) Allocator.Error!Layout {
+    var lines: std.ArrayList(SoftwrapIterator.Line) = .empty;
     var max_width: u16 = ctx.min.width;
     if (self.softwrap) {
         var iter = SoftwrapIterator.init(self.text, ctx);
-        while (iter.next()) |line| {
-            if (ctx.max.outsideHeight(row))
-                break;
-
-            defer row += 1;
+        while (!ctx.max.outsideHeight(@intCast(lines.items.len))) {
+            const line = iter.next() orelse break;
+            try lines.append(ctx.arena, line);
             max_width = @max(max_width, line.width);
         }
     } else {
         var line_iter: LineIterator = .{ .buf = self.text };
-        while (line_iter.next()) |line| {
-            if (ctx.max.outsideHeight(row))
-                break;
+        while (!ctx.max.outsideHeight(@intCast(lines.items.len))) {
+            const line = line_iter.next() orelse break;
             const line_width: u16 = @truncate(ctx.stringWidth(line));
-            defer row += 1;
+            try lines.append(ctx.arena, .{ .width = line_width, .bytes = line });
             const resolved_line_width = if (ctx.max.width) |max|
                 @min(max, line_width)
             else
@@ -163,7 +174,8 @@ fn findContainerSize(self: Text, ctx: vxfw.DrawContext) vxfw.Size {
             break :blk ctx.max.width.?;
         },
     };
-    return .{ .width = result_width, .height = @max(row, ctx.min.height) };
+    const rows: u16 = @intCast(lines.items.len);
+    return .{ .items = lines.items, .size = .{ .width = result_width, .height = @max(rows, ctx.min.height) } };
 }
 
 /// Iterates a slice of bytes by linebreaks. Lines are split by '\r', '\n', or '\r\n'
@@ -488,6 +500,35 @@ test "LineIterator: CRLF breaks with empty line" {
 
     const end = iter.next();
     try std.testing.expect(end == null);
+}
+
+test "draw writes every cell" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    vxfw.DrawContext.init(.unicode);
+    const ctx: vxfw.DrawContext = .{
+        .arena = arena.allocator(),
+        .min = .{ .width = 6, .height = 4 },
+        .max = .{ .width = 6, .height = 6 },
+        .cell_size = .{ .width = 10, .height = 20 },
+    };
+    const style: vaxis.Style = .{ .fg = .{ .index = 3 }, .bold = true };
+    const text: Text = .{ .text = "ab cd\nné\n", .style = style, .text_align = .right };
+    const surface = try text.draw(ctx);
+    try std.testing.expectEqual(vxfw.Size{ .width = 6, .height = 4 }, surface.size);
+    const rows = [_][]const u8{ "_ab cd", "____né", "______", "______" };
+    for (rows, 0..) |want, row| {
+        var col: u16 = 0;
+        var iter = vaxis.unicode.graphemeIterator(want);
+        while (iter.next()) |grapheme| : (col += 1) {
+            const bytes = grapheme.bytes(want);
+            const expected: vaxis.Cell = if (std.mem.eql(u8, bytes, "_"))
+                .{ .style = .{ .fg = style.fg } }
+            else
+                .{ .char = .{ .grapheme = bytes, .width = 1 }, .style = style };
+            try std.testing.expectEqualDeep(expected, surface.readCell(col, @intCast(row)));
+        }
+    }
 }
 
 test Text {
