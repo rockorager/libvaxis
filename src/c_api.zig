@@ -278,6 +278,7 @@ pub const CTransmit = extern struct {
     transient: bool,
     quiet: u8,
     number: u32,
+    id: u32,
 };
 pub const CFrame = extern struct {
     source: i32,
@@ -1218,6 +1219,10 @@ pub fn runtime_transmit_image_base64(runtime: ?*CRuntime, data: ?[*]const u8, le
     out.?.* = handle;
     return .ok;
 }
+pub fn runtime_reserve_image_id(runtime: ?*CRuntime) callconv(.c) u32 {
+    const r = runtime orelse return 0;
+    return r.vx.?.reserveImageId();
+}
 pub fn runtime_transmit(runtime: ?*CRuntime, transmit: ?*const CTransmit, out: ?*?*CImage) callconv(.c) Result {
     const r = runtime orelse return .err_invalid;
     const t = transmit orelse return .err_invalid;
@@ -1228,7 +1233,7 @@ pub fn runtime_transmit(runtime: ?*CRuntime, transmit: ?*const CTransmit, out: ?
         allocator.destroy(handle);
         return switch (err) {
             error.OutOfMemory => .err_oom,
-            error.InvalidImageSize, error.CompressionNeedsBytes, error.ImageTooLarge => .err_invalid,
+            error.InvalidImageSize, error.CompressionNeedsBytes, error.ImageTooLarge, error.InvalidImageId => .err_invalid,
             error.NoGraphicsCapability => .err_state,
             else => .err_io,
         };
@@ -1255,6 +1260,7 @@ pub fn runtime_add_frame(runtime: ?*CRuntime, image: ?*const CImage, frame: ?*co
         .transient = false,
         .quiet = 1,
         .number = 0,
+        .id = 0,
     }) orelse return .err_invalid;
     r.vx.?.addFrame(r.allocator.get(), r.tty.tty.?.writer(), i.image, args.source, .{
         .format = args.opts.format,
@@ -1345,13 +1351,14 @@ fn transmitArgs(t: CTransmit) ?struct { source: Vaxis.TransmitSource, opts: Vaxi
             .transient = t.transient,
             .quiet = @fromBackingInt(@intCast(t.quiet)),
             .number = if (t.number == 0) null else t.number,
+            .id = if (t.id == 0) null else t.id,
         },
     };
 }
 
 test "transmitArgs" {
     const path = "/tmp/x";
-    const base: CTransmit = .{ .source = 2, .data = path, .length = path.len, .size = 10, .offset = 0, .format = 1, .width = 3, .height = 2, .compress = false, .transient = true, .quiet = 1, .number = 0 };
+    const base: CTransmit = .{ .source = 2, .data = path, .length = path.len, .size = 10, .offset = 0, .format = 1, .width = 3, .height = 2, .compress = false, .transient = true, .quiet = 1, .number = 0, .id = 0 };
     const args = transmitArgs(base).?;
     try testing.expectEqualDeep(Vaxis.TransmitSource{ .file = .{ .path = path, .size = 10 } }, args.source);
     try testing.expectEqualDeep(Vaxis.TransmitOptions{ .format = .rgba, .width = 3, .height = 2, .transient = true }, args.opts);
@@ -1368,6 +1375,9 @@ test "transmitArgs" {
     try testing.expectEqual(kitty.Quiet.all, transmitArgs(t).?.opts.quiet);
     t.quiet = 3;
     try testing.expectEqual(null, transmitArgs(t));
+    t = base;
+    t.id = 0x0100_0101;
+    try testing.expectEqual(0x0100_0101, transmitArgs(t).?.opts.id);
     t = base;
     try testing.expectEqual(null, transmitArgs(t).?.opts.number);
     t.number = 7;

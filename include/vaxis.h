@@ -573,7 +573,14 @@ typedef struct {
    * the id and replies with it, and quiet is ignored. The image's id is 0
    * until vaxis_image_resolve reads that reply. */
   uint32_t number;
+  /* The image id, from vaxis_runtime_reserve_image_id or picked by the
+   * app, or 0 to let vaxis pick one. Not with a number. An id the app
+   * picks itself can collide with one vaxis hands out later. */
+  uint32_t id;
 } vaxis_transmit;
+/* Returns an image id for a later vaxis_runtime_transmit, without writing
+ * anything. Returns 0 if runtime is NULL. */
+uint32_t vaxis_runtime_reserve_image_id(vaxis_runtime *runtime);
 vaxis_result vaxis_runtime_transmit(vaxis_runtime *runtime,
                                     const vaxis_transmit *transmit,
                                     vaxis_image **image);

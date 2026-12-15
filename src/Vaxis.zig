@@ -1298,7 +1298,20 @@ pub const TransmitOptions = struct {
     /// `Image.resolve` reads that reply. Images waiting for their id need
     /// distinct numbers, since a reply names only the number.
     number: ?u32 = null,
+    /// The image id, by default the next one from `reserveImageId`. An
+    /// id the app picks itself can collide with one vaxis hands out
+    /// later. It can't be 0, vaxis's query ids or used with `number`.
+    id: ?u32 = null,
 };
+
+/// Returns an image id for a later `transmit`, without writing anything.
+/// Cells can then refer to the image before it is sent.
+pub fn reserveImageId(self: *Vaxis) u32 {
+    const id = self.next_img_id;
+    std.debug.assert(validImageId(id));
+    self.next_img_id = nextImageId(id);
+    return id;
+}
 
 /// Transmit an image. For `.rgb` and `.rgba`, the data is `width` by `height`
 /// pixels with no padding between rows. The terminal decodes the image; vaxis
@@ -1312,6 +1325,8 @@ pub fn transmit(
 ) !Image {
     if (!self.caps.kitty_graphics) return error.NoGraphicsCapability;
     if (opts.number == 0) return error.InvalidImageNumber;
+    if (opts.id) |id| if (id == 0 or id >= ctlseqs.kitty_graphics_feature_query_id or opts.number != null)
+        return error.InvalidImageId;
 
     var t = transmission(opts);
     const payload = try encodePayload(alloc, source, &t, opts.format, opts.width, opts.height, opts.compress);
@@ -1483,9 +1498,7 @@ fn sendTransmission(self: *Vaxis, tty: *std.Io.Writer, t: kitty.Transmission, en
         try tty.flush();
         return .{ .id = 0, .number = number, .width = opts.width, .height = opts.height };
     }
-    const id = self.next_img_id;
-    std.debug.assert(validImageId(id));
-    self.next_img_id = nextImageId(id);
+    const id = opts.id orelse self.reserveImageId();
     const cmd: kitty.Command = .{
         .tmux = self.tmux,
         .op = .{ .transmit = t },
@@ -2603,6 +2616,36 @@ fn expectCompressed(alloc: std.mem.Allocator, written: []const u8, keys: []const
     const got = try decompress.reader.allocRemaining(alloc, .unlimited);
     defer alloc.free(got);
     try std.testing.expectEqualSlices(u8, want, got);
+}
+
+test "reserveImageId: transmit sends a reserved id" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.caps.kitty_graphics = true;
+    vx.next_img_id = 0x0100_0101;
+
+    const first = vx.reserveImageId();
+    const second = vx.reserveImageId();
+    try std.testing.expectEqual(0x0100_0101, first);
+    try std.testing.expectEqual(0x0100_0102, second);
+    try std.testing.expectEqualStrings("", writer.written());
+
+    const img = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .id = first });
+    try std.testing.expectEqual(first, img.id);
+    try std.testing.expectEqualStrings("\x1b_Gf=24,s=1,v=1,i=16777473,q=1;AAAA\x1b\\", writer.written());
+
+    // Transmitting without an id doesn't hand out a reserved one
+    const next = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1 });
+    try std.testing.expectEqual(0x0100_0103, next.id);
+
+    try std.testing.expectError(error.InvalidImageId, vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .id = 0 }));
+    try std.testing.expectError(error.InvalidImageId, vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .id = ctlseqs.kitty_graphics_feature_query_id }));
+    try std.testing.expectError(error.InvalidImageId, vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .id = first, .number = 7 }));
 }
 
 test "transmitPreEncodedImage: a payload of exactly one chunk ends the transfer" {
