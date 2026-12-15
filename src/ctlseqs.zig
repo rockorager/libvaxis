@@ -73,6 +73,10 @@ pub const csi_u_pop = "\x1b[<u";
 // Cursor
 pub const home = "\x1b[H";
 pub const cup = "\x1b[{d};{d}H";
+pub const scroll_region = "\x1b[{d};{d}r";
+pub const scroll_region_reset = "\x1b[r";
+pub const scroll_up = "\x1b[{d}S";
+pub const scroll_down = "\x1b[{d}T";
 pub const hide_cursor = "\x1b[?25l";
 pub const show_cursor = "\x1b[?25h";
 pub const cursor_shape = "\x1b[{d} q";
