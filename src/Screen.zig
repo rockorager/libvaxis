@@ -38,6 +38,9 @@ cursor_secondary: std.ArrayList(SecondaryCursor) = .empty,
 
 width_method: Method = .wcwidth,
 
+/// Draw every image with Unicode placeholders
+image_placeholders: bool = false,
+
 mouse_shape: MouseShape = .default,
 cursor_shape: Cell.CursorShape = .default,
 

@@ -47,10 +47,19 @@ pub const Harness = struct {
 
     /// Flushes, then sends DA1 and returns the events that arrive before
     /// its reply. Every terminal answers DA1, so an event that has not
-    /// arrived by then will not arrive.
+    /// arrived by then will not arrive. In tmux the DA1 goes to the outer
+    /// terminal, since tmux answers its own at once.
     pub fn sync(h: *Harness) ![]const vaxis.Event {
-        try h.writer().writeAll(vaxis.ctlseqs.primary_device_attrs);
+        if (h.vx.tmux)
+            try vaxis.graphics.kitty.writePassthrough(h.writer(), vaxis.ctlseqs.primary_device_attrs)
+        else
+            try h.writer().writeAll(vaxis.ctlseqs.primary_device_attrs);
         try h.writer().flush();
+        return h.waitDeviceAttributes();
+    }
+
+    /// Returns the events that arrive before a DA1 reply
+    fn waitDeviceAttributes(h: *Harness) ![]const vaxis.Event {
         var events: std.ArrayList(vaxis.Event) = .empty;
         while (true) {
             const event = try h.nextEvent(2000) orelse return error.NoDeviceAttributes;
@@ -207,6 +216,22 @@ fn runChecks(init: std.process.Init, checks: []const Check, opts: Options, ident
         .vx = &vx,
         .visual = opts.visual,
     };
+
+    // The outer terminal's graphics replies arrive after tmux's own DA1,
+    // and end with the outer DA1 that queryTerminal sent
+    if (vx.tmux) {
+        if (h.waitDeviceAttributes()) |events| {
+            for (events) |event| switch (event) {
+                .cap_kitty_graphics => vx.caps.kitty_graphics = true,
+                .cap_kitty_graphics_features => |features| vx.addGraphicsFeatures(features),
+                else => {},
+            };
+            vx.finishQueries();
+        } else |err| switch (err) {
+            error.NoDeviceAttributes => identity.* = try std.fmt.allocPrint(persistent, "{s}, passthrough off", .{identity.*}),
+            else => return err,
+        }
+    }
 
     var outcomes: std.ArrayList(Outcome) = .empty;
     for (checks) |check| {

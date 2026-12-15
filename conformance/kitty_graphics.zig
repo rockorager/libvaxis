@@ -82,6 +82,7 @@ fn featureQuery(h: *Harness) !Result {
 fn replyOk(h: *Harness) !Result {
     if (!h.vx.caps.kitty_graphics) return no_graphics;
     const cmd: kitty.Command = .{
+        .tmux = h.vx.tmux,
         .op = .{ .transmit = .{ .format = .rgb, .width = 1, .height = 1 } },
         .image_id = raw_id,
     };
@@ -94,7 +95,7 @@ fn quietLevels(h: *Harness) !Result {
     if (!h.vx.caps.kitty_graphics) return no_graphics;
     const missing: kitty.Status = .{ .image_id = raw_id + 1, .err = .not_found };
     for ([_]kitty.Quiet{ .none, .ok, .all }) |quiet| {
-        const cmd: kitty.Command = .{ .op = .{ .place = .{} }, .image_id = missing.image_id, .quiet = quiet };
+        const cmd: kitty.Command = .{ .tmux = h.vx.tmux, .op = .{ .place = .{} }, .image_id = missing.image_id, .quiet = quiet };
         try cmd.write(h.writer(), null);
         const result = try expectReplies(h, if (quiet == .all) &.{} else &.{missing});
         if (result != .pass) return .{ .fail = try std.fmt.allocPrint(h.arena, "q={d}: {s}", .{ @backingInt(quiet), result.fail }) };
@@ -234,7 +235,7 @@ fn free(h: *Harness) !Result {
     const pixels: [4 * 4 * 4]u8 = @splat(0x80);
     const img = try h.vx.transmitImage(h.arena, h.writer(), &pixels, 4, 4, .rgba);
     h.vx.freeImage(h.writer(), img.id);
-    const cmd: kitty.Command = .{ .op = .{ .place = .{} }, .image_id = img.id };
+    const cmd: kitty.Command = .{ .tmux = h.vx.tmux, .op = .{ .place = .{} }, .image_id = img.id };
     try cmd.write(h.writer(), null);
     return expectReplies(h, &.{.{ .image_id = img.id, .err = .not_found }});
 }
@@ -307,7 +308,7 @@ fn deleteKeepsData(h: *Harness) !Result {
     const img = try transmitSquare(h);
     defer h.vx.freeImage(h.writer(), img.id);
     try h.vx.deleteImages(h.writer(), .{ .image = .{ .id = img.id } }, .{});
-    const cmd: kitty.Command = .{ .op = .{ .place = .{ .cursor = .stay } }, .image_id = img.id, .placement_id = 1 };
+    const cmd: kitty.Command = .{ .tmux = h.vx.tmux, .op = .{ .place = .{ .cursor = .stay } }, .image_id = img.id, .placement_id = 1 };
     try cmd.write(h.writer(), null);
     const result = try expectReplies(h, &.{.{ .image_id = img.id, .placement_id = 1 }});
     try h.vx.deleteImages(h.writer(), .{ .image = .{ .id = img.id, .placement_id = 1 } }, .{});
@@ -322,7 +323,7 @@ fn deleteRange(h: *Harness) !Result {
     defer h.vx.freeImage(h.writer(), after.id);
     try h.vx.deleteImages(h.writer(), .{ .id_range = .{ .first = first.id, .last = last.id } }, .{ .free = true });
     for ([_]u32{ first.id, last.id, after.id }) |id| {
-        const cmd: kitty.Command = .{ .op = .{ .place = .{ .cursor = .stay } }, .image_id = id };
+        const cmd: kitty.Command = .{ .tmux = h.vx.tmux, .op = .{ .place = .{ .cursor = .stay } }, .image_id = id };
         try cmd.write(h.writer(), null);
     }
     return expectReplies(h, &.{
@@ -343,6 +344,7 @@ fn deleteSelectors(h: *Harness) !Result {
     for (spots, 1..) |spot, p| {
         try h.writer().print("\x1b[{d};{d}H", .{ spot[1] + 1, spot[0] + 1 });
         const cmd: kitty.Command = .{
+            .tmux = h.vx.tmux,
             .op = .{ .place = .{ .cursor = .stay } },
             .image_id = img.id,
             .placement_id = @intCast(p),
@@ -491,6 +493,7 @@ fn relativeNoParent(h: *Harness) !Result {
 fn placeRoot(h: *Harness, img: vaxis.Image) !void {
     try h.writer().writeAll("\x1b7\x1b[H");
     const cmd: kitty.Command = .{
+        .tmux = h.vx.tmux,
         .op = .{ .place = .{ .cursor = .stay, .rows = 1, .columns = 2 } },
         .image_id = img.id,
         .placement_id = 1,
@@ -542,6 +545,7 @@ fn relativeVirtualChild(h: *Harness) !Result {
     try placeRoot(h, img);
     _ = try h.sync();
     const cmd: kitty.Command = .{
+        .tmux = h.vx.tmux,
         .op = .{ .place = .{ .virtual = true, .rows = 1, .columns = 1, .parent = .{ .image_id = img.id, .placement_id = 1 } } },
         .image_id = img.id,
         .placement_id = 2,

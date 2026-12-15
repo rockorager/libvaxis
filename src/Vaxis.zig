@@ -84,6 +84,9 @@ opts: Options = .{},
 
 /// if we should redraw the entire screen on the next render
 refresh: bool = false,
+/// caps.kitty_graphics as of the last render. Placeholder cells draw
+/// differently once graphics turn up, so render redraws everything then.
+rendered_graphics: bool = false,
 
 /// blocks the main thread until a DA1 query has been received, or the
 /// futex times out
@@ -108,6 +111,19 @@ cursor_position_requests: CursorPositionRequests,
 /// and nonzero middle bytes. That leaves 8-bit and 24-bit ids to programs
 /// that cannot write all of an id in a Unicode placeholder.
 next_img_id: u32 = 1,
+
+/// Running inside tmux, from $TMUX. Set it before the first resize.
+/// Graphics commands go through tmux's passthrough, and images draw with
+/// Unicode placeholders, since placements would land in the wrong spot.
+/// Passthrough needs `set -g allow-passthrough all`: with `on`, tmux drops
+/// commands sent while it redraws the window, such as right after
+/// enterAltScreen. tmux inside tmux gets no graphics.
+///
+/// queryTerminal also sends a DA1 to the outer terminal, so its graphics
+/// replies, and then a second DA1 reply, arrive after queryTerminal
+/// returns. The Loop posts cap_kitty_graphics when graphics turn up then,
+/// if the app's Event has that field. The next render shows the images.
+tmux: bool = false,
 
 sgr: enum {
     standard,
@@ -152,6 +168,7 @@ pub fn init(io: std.Io, alloc: std.mem.Allocator, env_map: *std.process.Environ.
         .screen_last = try .init(alloc, 0, 0),
         .cursor_position_requests = .{ .io = io },
         .next_img_id = randomImageId(io),
+        .tmux = env_map.get("TMUX") != null,
     };
 }
 
@@ -251,12 +268,13 @@ pub fn resize(
     log.debug("resizing screen: width={d} height={d}", .{ winsize.cols, winsize.rows });
     for (self.screen_last.buf, 0..) |cell, i| {
         if (cell.image_id == 0 or cell.image_virtual) continue;
-        try deletePlacement(tty, cell.image_id, @intCast(i + 1));
+        try deletePlacement(tty, cell.image_id, @intCast(i + 1), self.tmux);
     }
     const replacements = blk: {
         var screen = try Screen.init(alloc, winsize);
         errdefer screen.deinit(alloc);
         screen.width_method = self.caps.unicode;
+        screen.image_placeholders = self.tmux;
         var screen_last = try InternalScreen.init(alloc, winsize.cols, winsize.rows);
         errdefer screen_last.deinit(alloc);
         break :blk .{ .screen = screen, .screen_last = screen_last };
@@ -437,18 +455,24 @@ pub fn queryTerminalSend(vx: *Vaxis, tty: *std.Io.Writer) !void {
         ctlseqs.multi_cursor_query ++
         ctlseqs.cursor_position_request ++
         ctlseqs.xtversion ++
-        ctlseqs.csi_u_query ++
-        ctlseqs.kitty_graphics_query);
-    try writeGraphicsFeatureQueries(tty);
+        ctlseqs.csi_u_query);
+    if (vx.tmux)
+        try kitty.writePassthrough(tty, ctlseqs.kitty_graphics_query)
+    else
+        try tty.writeAll(ctlseqs.kitty_graphics_query);
+    try writeGraphicsFeatureQueries(tty, vx.tmux);
     // Must precede DA1: a DA1 reply arriving first means no support
     try tty.writeAll(ctlseqs.program_status_query ++ ctlseqs.primary_device_attrs);
+    // tmux answers DA1 itself. The outer terminal's DA1 arrives after its
+    // graphics replies, and finishes the graphics queries.
+    if (vx.tmux) try kitty.writePassthrough(tty, ctlseqs.primary_device_attrs);
 
     try tty.flush();
 }
 
 /// Asks which graphics features the terminal has, one action at a time. Each
 /// query names the keys to check, and the reply echoes those it supports.
-fn writeGraphicsFeatureQueries(tty: *std.Io.Writer) std.Io.Writer.Error!void {
+fn writeGraphicsFeatureQueries(tty: *std.Io.Writer, tmux: bool) std.Io.Writer.Error!void {
     const queries = [_]kitty.Query{
         .{ .feature = .transmit_and_place, .placement = .{ .virtual = true } },
         .{ .feature = .place, .placement = .{ .parent = .{ .image_id = 1 } } },
@@ -458,7 +482,7 @@ fn writeGraphicsFeatureQueries(tty: *std.Io.Writer) std.Io.Writer.Error!void {
         .{ .feature = .transmit, .transmission = .{ .format = .indexed, .compression = .zlib, .hints = .{ .transient = true } } },
     };
     for (queries) |query| {
-        const cmd: kitty.Command = .{ .op = .{ .query = query }, .image_id = ctlseqs.kitty_graphics_feature_query_id };
+        const cmd: kitty.Command = .{ .op = .{ .query = query }, .image_id = ctlseqs.kitty_graphics_feature_query_id, .tmux = tmux };
         try cmd.write(tty, null);
     }
 }
@@ -539,6 +563,10 @@ pub fn setTerminalVersion(self: *Vaxis, identity: []const u8) void {
 /// draws the screen to the terminal
 pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
     defer self.refresh = false;
+    if (self.caps.kitty_graphics != self.rendered_graphics) {
+        self.rendered_graphics = self.caps.kitty_graphics;
+        self.refresh = true;
+    }
     assert(self.screen.buf.len == @as(usize, @intCast(self.screen.width)) * self.screen.height); // correct size
     assert(self.screen.buf.len == self.screen_last.buf.len); // same size
 
@@ -722,16 +750,16 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         const image_id = self.screen_last.buf[i].image_id;
         const virtual = self.screen_last.buf[i].image_virtual;
         if (last_image_id != 0 and !last_image_virtual and (last_image_id != image_id or virtual))
-            try deletePlacement(tty, last_image_id, placement_id);
+            try deletePlacement(tty, last_image_id, placement_id, self.tmux);
         if (cell.image) |img| {
             if (virtual)
-                try virtual_placements.send(tty, img)
+                try virtual_placements.send(tty, img, self)
             else if (self.refresh or
                 last_skipped or
                 last_image_stale or
                 last_image_id != image_id or
                 last_image_options != self.screen_last.buf[i].image_options)
-                try writePlacement(tty, img, placement_id);
+                try writePlacement(tty, img, placement_id, self.tmux);
         }
 
         // something is different, so let's loop through everything and
@@ -935,7 +963,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         if (self.caps.explicit_width and w > 1) {
             try tty.print(ctlseqs.explicit_width, .{ w, cell.char.grapheme });
         } else {
-            try writeGrapheme(tty, cell);
+            try writeGrapheme(tty, cell, self.caps.kitty_graphics);
         }
         cursor_pos.col = col + w;
         cursor_pos.row = row;
@@ -1411,7 +1439,7 @@ pub fn addFrame(
     };
     const payload = try encodePayload(alloc, source, &frame.transmission, opts.format, opts.width, opts.height, opts.compress);
     defer payload.deinit(alloc);
-    const cmd: kitty.Command = .{ .op = .{ .frame = frame }, .image_id = img.id, .quiet = .ok };
+    const cmd: kitty.Command = .{ .op = .{ .frame = frame }, .image_id = img.id, .quiet = .ok, .tmux = self.tmux };
     try cmd.writeChunked(tty, payload.encoded);
     try tty.flush();
 }
@@ -1422,7 +1450,7 @@ pub fn addFrame(
 pub fn animate(self: *Vaxis, tty: *std.Io.Writer, img: Image, opts: kitty.Animation) !void {
     if (!self.caps.kitty_graphics) return error.NoGraphicsCapability;
     if (img.id == 0) return error.NoImageId;
-    const cmd: kitty.Command = .{ .op = .{ .animate = opts }, .image_id = img.id, .quiet = .ok };
+    const cmd: kitty.Command = .{ .op = .{ .animate = opts }, .image_id = img.id, .quiet = .ok, .tmux = self.tmux };
     try cmd.write(tty, null);
     try tty.flush();
 }
@@ -1433,7 +1461,7 @@ pub fn animate(self: *Vaxis, tty: *std.Io.Writer, img: Image, opts: kitty.Animat
 pub fn composeFrames(self: *Vaxis, tty: *std.Io.Writer, img: Image, opts: kitty.Composition) !void {
     if (!self.caps.kitty_graphics) return error.NoGraphicsCapability;
     if (img.id == 0) return error.NoImageId;
-    const cmd: kitty.Command = .{ .op = .{ .compose = opts }, .image_id = img.id, .quiet = .ok };
+    const cmd: kitty.Command = .{ .op = .{ .compose = opts }, .image_id = img.id, .quiet = .ok, .tmux = self.tmux };
     try cmd.write(tty, null);
     try tty.flush();
 }
@@ -1450,7 +1478,7 @@ fn transmission(opts: TransmitOptions) kitty.Transmission {
 
 fn sendTransmission(self: *Vaxis, tty: *std.Io.Writer, t: kitty.Transmission, encoded: []const u8, opts: TransmitOptions) !Image {
     if (opts.number) |number| {
-        const cmd: kitty.Command = .{ .op = .{ .transmit = t }, .image_number = number };
+        const cmd: kitty.Command = .{ .op = .{ .transmit = t }, .image_number = number, .tmux = self.tmux };
         try cmd.writeChunked(tty, encoded);
         try tty.flush();
         return .{ .id = 0, .number = number, .width = opts.width, .height = opts.height };
@@ -1459,6 +1487,7 @@ fn sendTransmission(self: *Vaxis, tty: *std.Io.Writer, t: kitty.Transmission, en
     std.debug.assert(validImageId(id));
     self.next_img_id = nextImageId(id);
     const cmd: kitty.Command = .{
+        .tmux = self.tmux,
         .op = .{ .transmit = t },
         .image_id = id,
         .quiet = opts.quiet,
@@ -1577,12 +1606,13 @@ fn graphicsFormat(format: Image.TransmitFormat) kitty.Format {
     };
 }
 
-fn writePlacement(tty: *std.Io.Writer, img: Image.Placement, placement_id: ?u32) std.Io.Writer.Error!void {
+fn writePlacement(tty: *std.Io.Writer, img: Image.Placement, placement_id: ?u32, tmux: bool) std.Io.Writer.Error!void {
     const opts = img.options;
     const offset = opts.pixel_offset;
     const clip = opts.clip_region orelse @as(@TypeOf(opts.clip_region.?), .{});
     const size = opts.size orelse @as(@TypeOf(opts.size.?), .{});
     const cmd: kitty.Command = .{
+        .tmux = tmux,
         .op = .{ .place = .{
             .offset_x = widen(if (offset) |o| o.x else null),
             .offset_y = widen(if (offset) |o| o.y else null),
@@ -1608,7 +1638,8 @@ fn writePlacement(tty: *std.Io.Writer, img: Image.Placement, placement_id: ?u32)
 const VirtualPlacements = struct {
     sent: [256]u64 = @splat(0),
 
-    fn send(self: *VirtualPlacements, tty: *std.Io.Writer, img: Image.Placement) std.Io.Writer.Error!void {
+    fn send(self: *VirtualPlacements, tty: *std.Io.Writer, img: Image.Placement, vx: *const Vaxis) std.Io.Writer.Error!void {
+        if (!vx.caps.kitty_graphics) return;
         const key = @as(u64, img.img_id) << 32 | img.virtualId();
         const start = std.hash.int(key) % self.sent.len;
         for (0..self.sent.len) |n| {
@@ -1621,6 +1652,7 @@ const VirtualPlacements = struct {
         }
         const size = img.options.size orelse return;
         const cmd: kitty.Command = .{
+            .tmux = vx.tmux,
             .op = .{ .place = .{
                 .rows = widen(size.rows),
                 .columns = widen(size.cols),
@@ -1634,17 +1666,20 @@ const VirtualPlacements = struct {
     }
 };
 
-fn writeGrapheme(tty: *std.Io.Writer, cell: *const Cell) std.Io.Writer.Error!void {
+/// Without graphics, placeholder cells are spaces, since the terminal would
+/// show U+10EEEE as a missing glyph
+fn writeGrapheme(tty: *std.Io.Writer, cell: *const Cell, graphics: bool) std.Io.Writer.Error!void {
     if (cell.image) |img| if (img.placeholder) |p| {
         const max = kitty.placeholder_diacritics.len;
-        if (p.row < max and p.col < max) return kitty.writePlaceholder(tty, p.row, p.col, img.img_id);
+        if (graphics and p.row < max and p.col < max) return kitty.writePlaceholder(tty, p.row, p.col, img.img_id);
         return tty.writeByte(' ');
     };
     try tty.writeAll(cell.char.grapheme);
 }
 
-fn deletePlacement(tty: *std.Io.Writer, image_id: u32, placement_id: u32) std.Io.Writer.Error!void {
+fn deletePlacement(tty: *std.Io.Writer, image_id: u32, placement_id: u32, tmux: bool) std.Io.Writer.Error!void {
     const cmd: kitty.Command = .{
+        .tmux = tmux,
         .op = .{ .delete = .{ .target = .image } },
         .image_id = image_id,
         .placement_id = placement_id,
@@ -1678,10 +1713,11 @@ pub const RelativeOptions = struct {
 /// that. Errors such as ENOPARENT come back as graphics replies. Places
 /// nothing while the image's id is 0. Check
 /// caps.kitty_graphics_features.relative first.
-pub fn placeRelative(_: *Vaxis, tty: *std.Io.Writer, img: Image, opts: RelativeOptions) std.Io.Writer.Error!void {
+pub fn placeRelative(self: *Vaxis, tty: *std.Io.Writer, img: Image, opts: RelativeOptions) std.Io.Writer.Error!void {
     if (img.id == 0) return;
     const size = opts.size orelse @as(@TypeOf(opts.size.?), .{});
     const cmd: kitty.Command = .{
+        .tmux = self.tmux,
         .op = .{ .place = .{
             .rows = widen(size.rows),
             .columns = widen(size.cols),
@@ -1738,6 +1774,7 @@ pub const DeleteOptions = struct {
 /// ones they don't support.
 pub fn deleteImages(self: *Vaxis, tty: *std.Io.Writer, target: DeleteTarget, opts: DeleteOptions) std.Io.Writer.Error!void {
     var cmd: kitty.Command = .{
+        .tmux = self.tmux,
         .op = .{ .delete = .{ .free = opts.free } },
         .quiet = .ok,
     };
@@ -2063,9 +2100,9 @@ pub fn prettyPrint(self: *Vaxis, tty: *std.Io.Writer) !void {
 
         if (cell.image) |img| {
             if (img.placeholder != null)
-                try virtual_placements.send(tty, img)
+                try virtual_placements.send(tty, img, self)
             else
-                try writePlacement(tty, img, null);
+                try writePlacement(tty, img, null, self.tmux);
         }
 
         // something is different, so let's loop through everything and
@@ -2232,7 +2269,7 @@ pub fn prettyPrint(self: *Vaxis, tty: *std.Io.Writer) !void {
             }
             try tty.print(ctlseqs.osc8, .{ ps, cell.link.uri });
         }
-        try writeGrapheme(tty, cell);
+        try writeGrapheme(tty, cell, self.caps.kitty_graphics);
         cursor_pos.col = col + w;
         cursor_pos.row = row;
     }
@@ -3079,6 +3116,71 @@ test "enableDetectedFeatures: COLORTERM enables RGB" {
         try vx.enableDetectedFeatures(&writer.writer);
         try std.testing.expectEqual(case[1], vx.caps.rgb);
     }
+}
+
+test "queryTerminalSend: sends graphics queries through tmux" {
+    var env = try std.testing.environ.createMap(std.testing.allocator);
+    defer env.deinit();
+    try env.put("TMUX", "/tmp/tmux-501/default,1,0");
+    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env, .{});
+    var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer writer.deinit();
+    defer vx.deinit(std.testing.allocator, &writer.writer);
+    try std.testing.expect(vx.tmux);
+
+    try vx.queryTerminalSend(&writer.writer);
+    const out = writer.written();
+    try std.testing.expect(std.mem.indexOf(u8, out, ctlseqs.kitty_graphics_query) == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "\x1bPtmux;\x1b\x1b_Gi=4294967295,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\x1b\\\x1b\\") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "\x1bPtmux;\x1b\x1b_Ga=q,e=c,i=4294967294\x1b\x1b\\\x1b\\") != null);
+    // The outer terminal's DA1 follows its graphics replies
+    try std.testing.expect(std.mem.endsWith(u8, out, ctlseqs.primary_device_attrs ++ "\x1bPtmux;\x1b\x1b[c\x1b\\"));
+}
+
+test "render: writes spaces for placeholders without graphics" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.tmux = true;
+
+    try vx.resize(alloc, &writer.writer, .{ .rows = 1, .cols = 2, .x_pixel = 20, .y_pixel = 20 });
+    writer.clearRetainingCapacity();
+    const img: Image = .init(0x0102_0304, 10, 10);
+    try img.draw(vx.window(), .{ .size = .{ .rows = 1, .cols = 1 } });
+    try vx.render(&writer.writer);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "_G") == null);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\u{10eeee}") == null);
+
+    // Graphics found later show the image on the next render
+    vx.caps.kitty_graphics = true;
+    writer.clearRetainingCapacity();
+    try vx.render(&writer.writer);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "U=1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\u{10eeee}") != null);
+}
+
+test "render: draws images with placeholders in tmux" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.caps.kitty_graphics = true;
+    vx.tmux = true;
+
+    try vx.resize(alloc, &writer.writer, .{ .rows = 1, .cols = 2, .x_pixel = 20, .y_pixel = 20 });
+    writer.clearRetainingCapacity();
+    const img: Image = .init(0x0102_0304, 10, 10);
+    try img.draw(vx.window(), .{ .size = .{ .rows = 1, .cols = 1 } });
+    try vx.render(&writer.writer);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1bPtmux;\x1b\x1b_Ga=p,i=16909060,p=8389121,r=1,c=1,U=1,q=2\x1b\x1b\\\x1b\\") != null);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "C=1") == null);
 }
 
 test "queryTerminalSend: program status query precedes DA1" {
