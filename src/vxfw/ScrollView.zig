@@ -23,6 +23,25 @@ pub const Source = union(enum) {
     builder: Builder,
 };
 
+pub const Heights = struct {
+    userdata: *const anyopaque,
+    /// Rows of items `0 .. idx` at a content width of `width`. Must not decrease as `idx`
+    /// increases. `idx` can be the item count.
+    rowsBeforeFn: *const fn (*const anyopaque, idx: u32, width: u16) u32,
+};
+
+pub const Demand = struct {
+    /// More content is wanted before item 0.
+    before: bool = false,
+    /// More content is wanted after the last item.
+    after: bool = false,
+    /// While a drag holds the scroll thumb in a pending extent: the target as a fraction of that
+    /// extent, from 0 (its start) to 1 (its end).
+    seek: ?Seek = null,
+
+    pub const Seek = union(enum) { before: f32, after: f32 };
+};
+
 const Scroll = struct {
     /// Index of the first fully-in-view widget.
     top: u32 = 0,
@@ -78,6 +97,18 @@ item_count: ?u32 = null,
 
 /// scroll position
 scroll: Scroll = .{},
+
+/// Estimated rows of content before item 0 that are not loaded.
+pending_before: u32 = 0,
+/// Estimated rows of content after the last item that are not loaded.
+pending_after: u32 = 0,
+/// Row positions of the loaded items. When null, each item counts as one row.
+heights: ?Heights = null,
+/// Rows from a loaded edge within which `demand` requests more content. 0 uses the height of the
+/// view.
+prefetch_rows: u16 = 0,
+/// Set by `draw`: the pending content to load next. Read-only for the app.
+demand: Demand = .{},
 
 pub fn widget(self: *const ScrollView) vxfw.Widget {
     return .{
@@ -255,6 +286,50 @@ pub fn prevItem(self: *ScrollView, ctx: *vxfw.EventContext) void {
     // Reset scroll
     self.ensureScroll();
     return ctx.consumeAndRedraw();
+}
+
+/// Records that `count` items were inserted before item 0. Moves `scroll.top` and `cursor` so
+/// the same content stays in view. The app updates `item_count`.
+pub fn insertedBefore(self: *ScrollView, count: u32) void {
+    self.scroll.top += count;
+    self.cursor += count;
+}
+
+/// Records that `count` items were removed from before item 0. The items must not be in view. The
+/// app updates `item_count`.
+pub fn removedBefore(self: *ScrollView, count: u32) void {
+    assert(self.scroll.top >= count);
+    self.scroll.top -= count;
+    self.cursor -|= count;
+}
+
+/// Rows of items `0 .. idx` in a view `width` columns wide.
+pub fn rowsBefore(self: *const ScrollView, idx: u32, width: u16) u32 {
+    const h = self.heights orelse return idx;
+    const cursor_cols: u16 = if (self.draw_cursor) 2 else 0;
+    return h.rowsBeforeFn(h.userdata, idx, width -| cursor_cols);
+}
+
+/// The number of loaded items.
+pub fn itemCount(self: *const ScrollView) u32 {
+    if (self.item_count) |count| return count;
+    switch (self.children) {
+        .slice => |slice| return @intCast(slice.len),
+        .builder => |builder| {
+            var count: u32 = 0;
+            while (builder.itemAtIdx(count, self.cursor)) |_| count += 1;
+            return count;
+        },
+    }
+}
+
+fn updateDemand(self: *ScrollView, size: vxfw.Size) void {
+    const prefetch: u32 = if (self.prefetch_rows == 0) size.height else self.prefetch_rows;
+    const offset: u32 = @intCast(@max(self.scroll.vertical_offset, 0));
+    const above = self.rowsBefore(self.scroll.top, size.width) + offset;
+    self.demand.before = self.pending_before > 0 and above < prefetch;
+    self.demand.after = self.pending_after > 0 and
+        self.rowsBefore(self.itemCount(), size.width) -| (above + size.height) < prefetch;
 }
 
 // Only call when cursor state has changed, or we want to ensure the cursored item is in view
@@ -560,6 +635,9 @@ fn drawBuilder(self: *ScrollView, ctx: vxfw.DrawContext, builder: Builder) Alloc
     }
 
     surface.children = child_list.items;
+
+    self.updateDemand(max_size);
+    if (self.pending_after > 0) self.scroll.has_more_vertical = true;
 
     // Update last known height.
     // If the bits from total_height don't fit u8 we won't get the right value from @intCast or
@@ -1082,6 +1160,91 @@ test "ScrollView: uneven scroll" {
     try std.testing.expectEqual(1, scroll_view.scroll.top);
     try std.testing.expectEqual(0, scroll_view.scroll.vertical_offset);
     try std.testing.expectEqual(4, surface.children.len);
+}
+
+test "ScrollView: demand" {
+    const Text = @import("Text.zig");
+    const Rows = struct {
+        text: Text = .{ .text = "x" },
+        count: u32,
+
+        fn build(ptr: *const anyopaque, idx: usize, _: usize) ?vxfw.Widget {
+            const self: *const @This() = @ptrCast(@alignCast(ptr));
+            if (idx >= self.count) return null;
+            return self.text.widget();
+        }
+
+        fn rowsBefore(_: *const anyopaque, idx: u32, _: u16) u32 {
+            return idx;
+        }
+    };
+    const rows: Rows = .{ .count = 100 };
+    var view: ScrollView = .{
+        .children = .{ .builder = .{ .userdata = &rows, .buildFn = Rows.build } },
+        .heights = .{ .userdata = &rows, .rowsBeforeFn = Rows.rowsBefore },
+        .prefetch_rows = 5,
+        .pending_before = 900,
+    };
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    vxfw.DrawContext.init(.unicode);
+    const draw_ctx: vxfw.DrawContext = .{
+        .arena = arena.allocator(),
+        .min = .{},
+        .max = .{ .width = 5, .height = 10 },
+        .cell_size = .{ .width = 10, .height = 20 },
+    };
+
+    view.scroll.top = 3;
+    _ = try view.draw(draw_ctx);
+    try std.testing.expect(view.demand.before);
+    try std.testing.expect(!view.demand.after);
+
+    view.scroll.top = 10;
+    _ = try view.draw(draw_ctx);
+    try std.testing.expect(!view.demand.before);
+
+    view.pending_before = 0;
+    view.scroll.top = 0;
+    _ = try view.draw(draw_ctx);
+    try std.testing.expect(!view.demand.before);
+
+    // With prefetch_rows at 0, the view height is the threshold.
+    view.prefetch_rows = 0;
+    view.pending_after = 50;
+    view.scroll.top = 80;
+    _ = try view.draw(draw_ctx);
+    try std.testing.expect(!view.demand.after);
+    view.scroll.top = 85;
+    _ = try view.draw(draw_ctx);
+    try std.testing.expect(view.demand.after);
+
+    // Without heights, each item counts as one row.
+    view.heights = null;
+    view.pending_after = 0;
+    view.pending_before = 900;
+    view.prefetch_rows = 5;
+    view.scroll.top = 3;
+    _ = try view.draw(draw_ctx);
+    try std.testing.expect(view.demand.before);
+    view.heights = .{ .userdata = &rows, .rowsBeforeFn = Rows.rowsBefore };
+    view.prefetch_rows = 0;
+    view.pending_before = 0;
+    view.pending_after = 50;
+
+    // Pending rows after the last item are more content to scroll to.
+    view.scroll.top = 90;
+    _ = try view.draw(draw_ctx);
+    try std.testing.expect(view.scroll.has_more_vertical);
+    view.pending_after = 0;
+    _ = try view.draw(draw_ctx);
+    try std.testing.expect(!view.scroll.has_more_vertical);
+
+    view.cursor = 5;
+    view.removedBefore(10);
+    try std.testing.expectEqual(80, view.scroll.top);
+    try std.testing.expectEqual(0, view.cursor);
 }
 
 test "refAllDecls" {
