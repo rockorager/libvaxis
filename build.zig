@@ -122,6 +122,7 @@ pub fn build(b: *std.Build) void {
         cli,
         counter,
         fuzzy,
+        animation,
         image,
         main,
         scroll,

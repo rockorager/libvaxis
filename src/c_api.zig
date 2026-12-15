@@ -279,6 +279,43 @@ pub const CTransmit = extern struct {
     quiet: u8,
     number: u32,
 };
+pub const CFrame = extern struct {
+    source: i32,
+    data: ?[*]const u8,
+    length: usize,
+    size: u32,
+    offset: u32,
+    format: i32,
+    width: u16,
+    height: u16,
+    x: u32,
+    y: u32,
+    base_frame: u32,
+    frame: u32,
+    background: u32,
+    gap: i32,
+    has_background: bool,
+    overwrite: bool,
+    compress: bool,
+};
+pub const CAnimation = extern struct {
+    state: i32,
+    loops: u32,
+    current_frame: u32,
+    frame: u32,
+    gap: i32,
+};
+pub const CComposition = extern struct {
+    source_frame: u32,
+    dest_frame: u32,
+    dest_x: u32,
+    dest_y: u32,
+    source_x: u32,
+    source_y: u32,
+    width: u32,
+    height: u32,
+    overwrite: bool,
+};
 pub const CImageDelete = extern struct {
     target: i32,
     id: u32,
@@ -1188,6 +1225,87 @@ pub fn runtime_transmit(runtime: ?*CRuntime, transmit: ?*const CTransmit, out: ?
     return .ok;
 }
 
+pub fn runtime_add_frame(runtime: ?*CRuntime, image: ?*const CImage, frame: ?*const CFrame) callconv(.c) Result {
+    const r = runtime orelse return .err_invalid;
+    const i = image orelse return .err_invalid;
+    const f = frame orelse return .err_invalid;
+    const args = transmitArgs(.{
+        .source = f.source,
+        .data = f.data,
+        .length = f.length,
+        .size = f.size,
+        .offset = f.offset,
+        .format = f.format,
+        .width = f.width,
+        .height = f.height,
+        .compress = f.compress,
+        .transient = false,
+        .quiet = 1,
+        .number = 0,
+    }) orelse return .err_invalid;
+    r.vx.?.addFrame(r.allocator.get(), r.tty.tty.?.writer(), i.image, args.source, .{
+        .format = args.opts.format,
+        .width = f.width,
+        .height = f.height,
+        .x = nonZero(f.x),
+        .y = nonZero(f.y),
+        .base_frame = nonZero(f.base_frame),
+        .frame = nonZero(f.frame),
+        .overwrite = f.overwrite,
+        .background = if (f.has_background) f.background else null,
+        .gap = nonZero(f.gap),
+        .compress = f.compress,
+    }) catch |err| return animationError(err);
+    return .ok;
+}
+
+pub fn runtime_animate(runtime: ?*CRuntime, image: ?*const CImage, animation: ?*const CAnimation) callconv(.c) Result {
+    const r = runtime orelse return .err_invalid;
+    const i = image orelse return .err_invalid;
+    const a = animation orelse return .err_invalid;
+    if (a.state < 0 or a.state > 3) return .err_invalid;
+    r.vx.?.animate(r.tty.tty.?.writer(), i.image, .{
+        .state = if (a.state == 0) null else @fromBackingInt(@intCast(a.state)),
+        .loops = nonZero(a.loops),
+        .current_frame = nonZero(a.current_frame),
+        .frame = nonZero(a.frame),
+        .gap = nonZero(a.gap),
+    }) catch |err| return animationError(err);
+    return .ok;
+}
+
+pub fn runtime_compose_frames(runtime: ?*CRuntime, image: ?*const CImage, composition: ?*const CComposition) callconv(.c) Result {
+    const r = runtime orelse return .err_invalid;
+    const i = image orelse return .err_invalid;
+    const c = composition orelse return .err_invalid;
+    if (c.source_frame == 0 or c.dest_frame == 0) return .err_invalid;
+    r.vx.?.composeFrames(r.tty.tty.?.writer(), i.image, .{
+        .source_frame = c.source_frame,
+        .dest_frame = c.dest_frame,
+        .dest_x = nonZero(c.dest_x),
+        .dest_y = nonZero(c.dest_y),
+        .source_x = nonZero(c.source_x),
+        .source_y = nonZero(c.source_y),
+        .width = nonZero(c.width),
+        .height = nonZero(c.height),
+        .overwrite = c.overwrite,
+    }) catch |err| return animationError(err);
+    return .ok;
+}
+
+fn animationError(err: anyerror) Result {
+    return switch (err) {
+        error.OutOfMemory => .err_oom,
+        error.InvalidImageSize, error.CompressionNeedsBytes, error.ImageTooLarge => .err_invalid,
+        error.NoGraphicsCapability, error.NoImageId => .err_state,
+        else => .err_io,
+    };
+}
+
+fn nonZero(value: anytype) ?@TypeOf(value) {
+    return if (value == 0) null else value;
+}
+
 fn transmitArgs(t: CTransmit) ?struct { source: Vaxis.TransmitSource, opts: Vaxis.TransmitOptions } {
     const data = sliceFrom(t.data, t.length) orelse return null;
     if (t.format < 0 or t.format > 2 or t.quiet > 2) return null;
@@ -1800,6 +1918,20 @@ test "c api: conformance with vaxis.h" {
     inline for (@typeInfo(CImageDelete).@"struct".field_names) |name| {
         try testing.expectEqual(@offsetOf(c.vaxis_image_delete, name), @offsetOf(CImageDelete, name));
     }
+
+    inline for (.{
+        .{ c.vaxis_frame, CFrame },
+        .{ c.vaxis_animation, CAnimation },
+        .{ c.vaxis_composition, CComposition },
+    }) |pair| {
+        try testing.expectEqual(@sizeOf(pair[0]), @sizeOf(pair[1]));
+        inline for (@typeInfo(pair[1]).@"struct".field_names) |name| {
+            try testing.expectEqual(@offsetOf(pair[0], name), @offsetOf(pair[1], name));
+        }
+    }
+    try testing.expectEqual(1, c.VAXIS_ANIMATION_STOP);
+    try testing.expectEqual(2, c.VAXIS_ANIMATION_WAIT);
+    try testing.expectEqual(3, c.VAXIS_ANIMATION_LOOP);
 
     // program status fields, states, and kinds (offset by KIND_NONE = 0)
     inline for (@typeInfo(CProgramStatus).@"struct".field_names) |name| {
