@@ -671,9 +671,27 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
             if (!cell.wrapped)
                 reposition = true;
         }
+        const last = &self.screen_last.buf[i];
+        // The terminal wraps scaled text that doesn't fit on the line, so
+        // draw it plainly instead
+        const scaled = self.caps.scaled_text and !cell.scale.eql(.{}) and
+            col + cell.scale.scale * w <= self.screen.width and
+            row + cell.scale.scale <= self.screen.height;
+        // Scaled text covers the cells below and right of it. Mark them
+        // every frame, also when this cell is unchanged.
+        if (scaled and cell.scale.scale > 1 and !last.skip) {
+            for (0..cell.scale.scale) |covered_row| {
+                for (0..cell.scale.scale * w) |covered_col| {
+                    if (covered_row == 0 and covered_col == 0) continue;
+                    const covered = &self.screen_last.buf[(row + covered_row) * self.screen_last.width + col + covered_col];
+                    covered.skip = true;
+                    // Draw the cell again once nothing covers it
+                    covered.skipped = true;
+                }
+            }
+        }
         // If cell is the same as our last frame, we don't need to do
         // anything
-        const last = &self.screen_last.buf[i];
         if ((!self.refresh and
             last.eql(cell) and
             !last.skipped) or
@@ -702,24 +720,6 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         const last_image_virtual = last.image_virtual;
         // Set this cell in the last frame
         self.screen_last.writeCell(col, row, cell.*);
-
-        // If we support scaled text, we set the flags now
-        if (self.caps.scaled_text and cell.scale.scale > 1) {
-            // The cell is scaled. Set appropriate skips. We only need to do this if the scale factor is
-            // > 1
-            assert(cell.char.width > 0);
-            const cols = cell.scale.scale * cell.char.width;
-            const rows = cell.scale.scale;
-            for (0..rows) |skipped_row| {
-                for (0..cols) |skipped_col| {
-                    if (skipped_row == 0 and skipped_col == 0) {
-                        continue;
-                    }
-                    const skipped_i = (@as(usize, @intCast(skipped_row + row)) * self.screen_last.width) + (skipped_col + col);
-                    self.screen_last.buf[skipped_i].skip = true;
-                }
-            }
-        }
 
         // reposition the cursor, if needed
         if (reposition) {
@@ -925,7 +925,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         }
 
         // scale
-        if (self.caps.scaled_text and !cell.scale.eql(.{})) {
+        if (scaled) {
             const scale = cell.scale;
             // We have a scaled cell.
             switch (cell.scale.denominator) {
@@ -949,6 +949,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
                             scale.numerator,
                             scale.denominator,
                             @backingInt(scale.vertical_alignment),
+                            @backingInt(scale.horizontal_alignment),
                             cell.char.grapheme,
                         },
                     );
@@ -2433,6 +2434,115 @@ test "render: sends the mouse shape by name" {
     vx.setMouseShape(.grabbing);
     try vx.render(&writer.writer);
     try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1b]22;grabbing\x1b\\") != null);
+}
+
+fn scaledTextTest(vx: *Vaxis, alloc: std.mem.Allocator, writer: *std.Io.Writer.Allocating, cols: u16, rows: u16) !void {
+    vx.caps.scaled_text = true;
+    vx.state.alt_screen = true;
+    try vx.resize(alloc, &writer.writer, .{ .rows = rows, .cols = cols, .x_pixel = 0, .y_pixel = 0 });
+    try vx.render(&writer.writer);
+    writer.clearRetainingCapacity();
+}
+
+test "render: scaled text that doesn't fit is drawn plainly" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    try scaledTextTest(&vx, alloc, &writer, 4, 2);
+
+    const win = vx.window();
+    // Too wide for the line, and too tall for the screen
+    win.writeCell(3, 0, .{ .char = .{ .grapheme = "A", .width = 1 }, .scale = .{ .scale = 2 } });
+    win.writeCell(0, 1, .{ .char = .{ .grapheme = "B", .width = 1 }, .scale = .{ .scale = 2 } });
+    try vx.render(&writer.writer);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "]66;") == null);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1b[1;4HA") != null);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "B") != null);
+}
+
+test "render: wide scaled text covers twice its width" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    try scaledTextTest(&vx, alloc, &writer, 5, 2);
+
+    const win = vx.window();
+    win.writeCell(0, 0, .{ .char = .{ .grapheme = "中", .width = 2 }, .scale = .{ .scale = 2 } });
+    win.writeCell(3, 1, .{ .char = .{ .grapheme = "x", .width = 1 } });
+    win.writeCell(4, 1, .{ .char = .{ .grapheme = "y", .width = 1 } });
+    try vx.render(&writer.writer);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1b]66;s=2:w=2;中\x1b\\") != null);
+    // The fourth column is covered, the fifth is not
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "x") == null);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "y") != null);
+}
+
+test "render: cells under unchanged scaled text stay hidden" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    try scaledTextTest(&vx, alloc, &writer, 4, 2);
+
+    const win = vx.window();
+    win.writeCell(0, 0, .{ .char = .{ .grapheme = "A", .width = 1 }, .scale = .{ .scale = 2 } });
+    try vx.render(&writer.writer);
+    writer.clearRetainingCapacity();
+
+    win.writeCell(1, 0, .{ .char = .{ .grapheme = "x", .width = 1 } });
+    win.writeCell(1, 1, .{ .char = .{ .grapheme = "y", .width = 1 } });
+    try vx.render(&writer.writer);
+    try std.testing.expect(std.mem.indexOfAny(u8, writer.written(), "xy") == null);
+}
+
+test "render: replacing scaled text redraws the cells it covered" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    try scaledTextTest(&vx, alloc, &writer, 4, 2);
+
+    const win = vx.window();
+    win.writeCell(0, 0, .{ .char = .{ .grapheme = "A", .width = 1 }, .scale = .{ .scale = 2 } });
+    try vx.render(&writer.writer);
+    writer.clearRetainingCapacity();
+
+    win.clear();
+    try vx.render(&writer.writer);
+    // The second row's covered cells are written again
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1b[2;1H") != null);
+}
+
+test "render: scaled text with horizontal alignment" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    try scaledTextTest(&vx, alloc, &writer, 4, 2);
+
+    vx.window().writeCell(0, 0, .{
+        .char = .{ .grapheme = "A", .width = 1 },
+        .scale = .{ .denominator = 2, .vertical_alignment = .center, .horizontal_alignment = .center },
+    });
+    try vx.render(&writer.writer);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1b]66;s=1:w=1:n=1:d=2:v=2:h=2;A\x1b\\") != null);
 }
 
 test "render: no output when nothing changed and the cursor is visible" {
