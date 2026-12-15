@@ -54,10 +54,15 @@ pub const Scale = packed struct {
         bottom = 1,
         center = 2,
     } = .top,
+    horizontal_alignment: enum(u2) {
+        left = 0,
+        right = 1,
+        center = 2,
+    } = .left,
 
     pub fn eql(self: Scale, other: Scale) bool {
-        const a_scale: u13 = @bitCast(self);
-        const b_scale: u13 = @bitCast(other);
+        const a_scale: u15 = @bitCast(self);
+        const b_scale: u15 = @bitCast(other);
         return a_scale == b_scale;
     }
 };

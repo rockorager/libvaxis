@@ -53,7 +53,7 @@ pub const explicit_width = "\x1b]66;w={d};{s}\x1b\\";
 
 // text sizing
 pub const scaled_text = "\x1b]66;s={d}:w={d};{s}\x1b\\";
-pub const scaled_text_with_fractions = "\x1b]66;s={d}:w={d}:n={d}:d={d}:v={d};{s}\x1b\\";
+pub const scaled_text_with_fractions = "\x1b]66;s={d}:w={d}:n={d}:d={d}:v={d}:h={d};{s}\x1b\\";
 
 // bracketed paste
 pub const bp_set = "\x1b[?2004h";
