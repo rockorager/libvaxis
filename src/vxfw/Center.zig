@@ -13,12 +13,17 @@ pub fn widget(self: *const Center) vxfw.Widget {
     return .{
         .userdata = @constCast(self),
         .drawFn = typeErasedDrawFn,
+        .measureFn = typeErasedMeasureFn,
     };
 }
 
 fn typeErasedDrawFn(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
     const self: *const Center = @ptrCast(@alignCast(ptr));
     return self.draw(ctx);
+}
+
+fn typeErasedMeasureFn(_: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Size {
+    return ctx.max.size();
 }
 
 /// Cannot have unbounded constraints

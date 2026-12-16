@@ -277,6 +277,8 @@ pub const Widget = struct {
     captureHandler: ?*const fn (userdata: *anyopaque, ctx: *EventContext, event: Event) anyerror!void = null,
     eventHandler: ?*const fn (userdata: *anyopaque, ctx: *EventContext, event: Event) anyerror!void = null,
     drawFn: *const fn (userdata: *anyopaque, ctx: DrawContext) Allocator.Error!Surface,
+    /// Returns the size `drawFn` would return. Null means `measure` draws to find the size.
+    measureFn: ?*const fn (userdata: *anyopaque, ctx: DrawContext) Allocator.Error!Size = null,
 
     pub fn captureEvent(self: Widget, ctx: *EventContext, event: Event) anyerror!void {
         if (self.captureHandler) |handle| {
@@ -292,6 +294,18 @@ pub const Widget = struct {
 
     pub fn draw(self: Widget, ctx: DrawContext) Allocator.Error!Surface {
         return self.drawFn(self.userdata, ctx);
+    }
+
+    /// The size `draw` returns for `ctx`.
+    pub fn measure(self: Widget, ctx: DrawContext) Allocator.Error!Size {
+        if (self.measureFn) |measure_fn| return measure_fn(self.userdata, ctx);
+        return (try self.draw(ctx)).size;
+    }
+
+    /// Fails unless `measure` returns the size of the surface `draw` returns for `ctx`.
+    pub fn expectMeasureMatchesDraw(self: Widget, ctx: DrawContext) !void {
+        const drawn = try self.draw(ctx);
+        try std.testing.expectEqual(drawn.size, try self.measure(ctx));
     }
 
     /// Returns true if the Widgets point to the same widget instance. To be considered the same,
@@ -576,6 +590,54 @@ test "SubSurface: containsPoint" {
     try testing.expect(!surf.containsPoint(.{ .row = 12, .col = 12 }));
     try testing.expect(!surf.containsPoint(.{ .row = 2, .col = 12 }));
     try testing.expect(!surf.containsPoint(.{ .row = 12, .col = 2 }));
+}
+
+test "Widget: measure matches draw" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    DrawContext.init(.unicode);
+
+    const text: Text = .{ .text = "a few words\tto wrap, with 世界" };
+    const rich: RichText = .{ .text = &.{ .{ .text = "rich text " }, .{ .text = "in two spans" } } };
+    const padding: Padding = .{ .child = text.widget(), .padding = .{ .left = 1, .right = 2, .top = 1, .bottom = 1 } };
+    const sized: SizedBox = .{ .child = rich.widget(), .size = .{ .width = 6, .height = 3 } };
+    const center: Center = .{ .child = text.widget() };
+    const border: Border = .{ .child = padding.widget() };
+    const framed: Border = .{ .child = rich.widget() };
+    const column: FlexColumn = .{ .children = &.{ .{ .widget = text.widget() }, .{ .widget = framed.widget(), .flex = 1 } } };
+    const row: FlexRow = .{ .children = &.{ .{ .widget = text.widget() }, .{ .widget = rich.widget(), .flex = 1 } } };
+    var drawn_only = padding.widget();
+    drawn_only.measureFn = null;
+
+    const bounded = [_]Widget{
+        text.widget(),
+        rich.widget(),
+        padding.widget(),
+        sized.widget(),
+        center.widget(),
+        border.widget(),
+        column.widget(),
+        row.widget(),
+        drawn_only,
+    };
+    for ([_]u16{ 1, 5, 12, 40 }) |width| {
+        for ([_]u16{ 1, 4, 20 }) |height| {
+            for (bounded) |widget| try widget.expectMeasureMatchesDraw(.{
+                .arena = arena.allocator(),
+                .min = .{},
+                .max = .{ .width = width, .height = height },
+                .cell_size = .{ .width = 10, .height = 20 },
+            });
+        }
+        for ([_]Widget{ text.widget(), rich.widget(), sized.widget(), framed.widget() }) |widget| {
+            try widget.expectMeasureMatchesDraw(.{
+                .arena = arena.allocator(),
+                .min = .{ .width = 2, .height = 2 },
+                .max = .{ .width = width, .height = null },
+                .cell_size = .{ .width = 10, .height = 20 },
+            });
+        }
+    }
 }
 
 test "refAllDecls" {

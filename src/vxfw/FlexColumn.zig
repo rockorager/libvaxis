@@ -42,10 +42,10 @@ pub fn draw(self: *const FlexColumn, ctx: vxfw.DrawContext) Allocator.Error!vxfw
     var first_pass_height: u16 = 0;
     var total_flex: u32 = 0;
     for (self.children, 0..) |child, i| {
-        const surf = try child.widget.draw(layout_ctx);
-        first_pass_height +|= surf.size.height;
+        const size = try child.widget.measure(layout_ctx);
+        first_pass_height +|= size.height;
         total_flex +|= child.flex;
-        size_list[i] = surf.size.height;
+        size_list[i] = size.height;
     }
 
     // We are done with the layout arena
