@@ -14,6 +14,7 @@ text_align: enum { left, center, right } = .left,
 base_style: vaxis.Style = .{},
 softwrap: bool = true,
 overflow: enum { ellipsis, clip } = .ellipsis,
+/// `parent` takes the maximum width, or the longest line's width when there is no maximum.
 width_basis: enum { parent, longest_line } = .longest_line,
 
 pub fn widget(self: *const RichText) vxfw.Widget {
@@ -62,7 +63,7 @@ fn layout(self: *const RichText, ctx: vxfw.DrawContext, iter: *SoftwrapIterator)
         .size = .{
             .width = switch (self.width_basis) {
                 .longest_line => if (ctx.max.width) |max| @min(max, max_line_width) else max_line_width,
-                .parent => ctx.max.width.?,
+                .parent => ctx.max.width orelse max_line_width,
             },
             .height = @max(@as(u16, @intCast(lines.items.len)), ctx.min.height),
         },
@@ -453,7 +454,7 @@ test "measure matches the size of the drawn surface" {
     };
     for ([_]bool{ true, false }) |softwrap| {
         for ([_]@FieldType(RichText, "width_basis"){ .longest_line, .parent }) |basis| {
-            for ([_]?u16{ 1, 2, 3, 7, 12, 40 }) |width| {
+            for ([_]?u16{ 1, 2, 3, 7, 12, 40, null }) |width| {
                 for ([_]?u16{ 1, 4, null }) |height| {
                     const text: RichText = .{ .text = spans, .softwrap = softwrap, .width_basis = basis };
                     const ctx: vxfw.DrawContext = .{
@@ -468,6 +469,21 @@ test "measure matches the size of the drawn surface" {
             }
         }
     }
+}
+
+test "width_basis parent without a max width takes the longest line" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    vxfw.DrawContext.init(.unicode);
+
+    const text: RichText = .{ .text = &.{.{ .text = "abc\nde" }}, .width_basis = .parent };
+    const surface = try text.draw(.{
+        .arena = arena.allocator(),
+        .min = .{},
+        .max = .{ .width = null, .height = null },
+        .cell_size = .{ .width = 10, .height = 20 },
+    });
+    try std.testing.expectEqual(vxfw.Size{ .width = 3, .height = 2 }, surface.size);
 }
 
 test "refAllDecls" {

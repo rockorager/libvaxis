@@ -12,6 +12,7 @@ style: vaxis.Style = .{},
 text_align: enum { left, center, right } = .left,
 softwrap: bool = true,
 overflow: enum { ellipsis, clip } = .ellipsis,
+/// `parent` takes the maximum width, or the longest line's width when there is no maximum.
 width_basis: enum { parent, longest_line } = .longest_line,
 
 pub fn widget(self: *const Text) vxfw.Widget {
@@ -175,10 +176,7 @@ fn layout(self: Text, ctx: vxfw.DrawContext) Allocator.Error!Layout {
             else
                 break :blk max_width;
         },
-        .parent => blk: {
-            std.debug.assert(ctx.max.width != null);
-            break :blk ctx.max.width.?;
-        },
+        .parent => ctx.max.width orelse max_width,
     };
     const rows: u16 = @intCast(lines.items.len);
     return .{ .items = lines.items, .size = .{ .width = result_width, .height = @max(rows, ctx.min.height) } };
@@ -597,7 +595,7 @@ test "measure matches the size of the drawn surface" {
 
     for ([_]bool{ true, false }) |softwrap| {
         for ([_]@FieldType(Text, "width_basis"){ .longest_line, .parent }) |basis| {
-            for ([_]?u16{ 1, 2, 3, 7, 12, 40 }) |width| {
+            for ([_]?u16{ 1, 2, 3, 7, 12, 40, null }) |width| {
                 for ([_]?u16{ 1, 4, null }) |height| {
                     const text: Text = .{
                         .text = "Hello,\tnaïve café 👍🏼 a fairly long word\r\nanother line\n\nx",
@@ -616,6 +614,21 @@ test "measure matches the size of the drawn surface" {
             }
         }
     }
+}
+
+test "width_basis parent without a max width takes the longest line" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    vxfw.DrawContext.init(.unicode);
+
+    const text: Text = .{ .text = "abc\nde", .width_basis = .parent };
+    const surface = try text.draw(.{
+        .arena = arena.allocator(),
+        .min = .{},
+        .max = .{ .width = null, .height = null },
+        .cell_size = .{ .width = 10, .height = 20 },
+    });
+    try std.testing.expectEqual(vxfw.Size{ .width = 3, .height = 2 }, surface.size);
 }
 
 test "refAllDecls" {
