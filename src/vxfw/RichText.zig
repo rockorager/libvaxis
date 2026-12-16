@@ -35,12 +35,196 @@ fn typeErasedDrawFn(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw
     return self.draw(ctx);
 }
 
-/// The size `draw` returns. It wraps all the text as `draw` does, but builds no surface.
+/// The size `draw` returns. It wraps all the text as `draw` does, but builds no surface. Each
+/// hard line becomes a list of widths and kinds, without the span and byte offsets that `draw`
+/// needs.
 pub fn measure(self: *const RichText, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Size {
     if (ctx.max.width != null and ctx.max.width.? == 0) return ctx.min;
-    var iter = try SoftwrapIterator.init(self.text, ctx);
-    defer iter.deinit();
-    return (try self.layout(ctx, &iter)).size;
+    var count: LineCount = .{ .rich = self, .ctx = ctx, .widest = ctx.min.width };
+    defer count.line.deinit(ctx.arena);
+    spans: for (self.text) |span| {
+        if (SoftwrapIterator.ascii(span.text)) {
+            const text = span.text;
+            var i: usize = 0;
+            while (i < text.len) {
+                const start = i;
+                const kind: Kind = switch (text[i]) {
+                    0x21...0x7e => .other,
+                    ' ' => .blank,
+                    else => {
+                        const crlf = text[i] == '\r' and i + 1 < text.len and text[i + 1] == '\n';
+                        i += if (crlf) 2 else 1;
+                        if (try count.add(text[start..i])) break :spans;
+                        continue;
+                    },
+                };
+                while (i < text.len and (if (kind == .blank) text[i] == ' ' else text[i] >= 0x21 and text[i] < 0x7f)) i += 1;
+                try count.line.appendNTimes(ctx.arena, .{ .width = 1, .kind = kind }, i - start);
+                count.after_cr = false;
+                count.pending = true;
+            }
+        } else {
+            var iter = ctx.graphemeIterator(span.text);
+            while (iter.next()) |grapheme| {
+                if (try count.add(grapheme.bytes(span.text))) break :spans;
+            }
+        }
+    } else if (count.pending) _ = count.end();
+    return .{
+        .width = switch (self.width_basis) {
+            .longest_line => if (ctx.max.width) |max| @min(max, count.widest) else count.widest,
+            .parent => ctx.max.width orelse count.widest,
+        },
+        .height = @max(count.lines, ctx.min.height),
+    };
+}
+
+/// Counts the rows and the widest row of text, one grapheme at a time.
+const LineCount = struct {
+    rich: *const RichText,
+    ctx: vxfw.DrawContext,
+    line: std.ArrayList(Extent) = .empty,
+    lines: u16 = 0,
+    widest: u16,
+    pending: bool = false,
+    after_cr: bool = false,
+
+    /// Adds a grapheme. Returns true once the rows reach the maximum height.
+    fn add(self: *LineCount, char: []const u8) Allocator.Error!bool {
+        const kind: Kind = if (char.len == 1) switch (char[0]) {
+            '\r' => .cr,
+            '\n' => .lf,
+            ' ', '\t' => .blank,
+            else => .other,
+        } else if (std.mem.eql(u8, char, "\r\n")) .lf else .other;
+        switch (kind) {
+            .cr, .lf => {
+                // A CR ends a line together with an lf unit after it.
+                if (kind == .lf and self.after_cr) {
+                    self.after_cr = false;
+                    return false;
+                }
+                self.after_cr = kind == .cr;
+                return self.end();
+            },
+            .blank => try self.line.appendNTimes(self.ctx.arena, .{ .width = 1, .kind = .blank }, if (char[0] == '\t') 8 else 1),
+            .other => {
+                const width: u8 = if (char.len == 1 and char[0] >= 0x21 and char[0] < 0x7f)
+                    1
+                else
+                    @intCast(self.ctx.stringWidth(char));
+                try self.line.append(self.ctx.arena, .{ .width = width, .kind = .other });
+            },
+        }
+        self.after_cr = false;
+        self.pending = true;
+        return false;
+    }
+
+    /// Ends a hard line. Returns true once the rows reach the maximum height.
+    fn end(self: *LineCount) bool {
+        defer self.line.clearRetainingCapacity();
+        self.pending = false;
+        return self.rich.countLines(self.ctx, self.line.items, &self.lines, &self.widest);
+    }
+};
+
+/// Counts the rows of one hard line as `layout` does. Returns true once the rows reach the
+/// maximum height.
+fn countLines(self: *const RichText, ctx: vxfw.DrawContext, hard: []const Extent, lines: *u16, widest: *u16) bool {
+    if (ctx.max.outsideHeight(lines.*)) return true;
+    if (!self.softwrap) {
+        var width: u16 = 0;
+        for (hard) |unit| width +|= unit.width;
+        lines.* += 1;
+        widest.* = @max(widest.*, width);
+        return false;
+    }
+    const line = trimRight(Extent, hard);
+    var index: usize = 0;
+    while (true) {
+        if (ctx.max.outsideHeight(lines.*)) return true;
+        const wrapped = nextWrapped(Extent, line, &index, ctx.max.width);
+        lines.* += 1;
+        widest.* = @max(widest.*, wrapped.width);
+        if (index == line.len) return false;
+    }
+}
+
+const Kind = enum(u8) { other, blank, cr, lf };
+
+/// The width and kind of a unit, which are all that wrapping reads.
+const Extent = struct {
+    width: u8,
+    kind: Kind,
+};
+
+fn trimRight(comptime U: type, text: []const U) []const U {
+    var i: usize = text.len;
+    while (i > 0 and text[i - 1].kind == .blank) i -= 1;
+    return text[0..i];
+}
+
+fn trimLeft(comptime U: type, text: []const U) []const U {
+    var i: usize = 0;
+    while (i < text.len and text[i].kind == .blank) i += 1;
+    return text[i..];
+}
+
+/// The end of the word that starts at `index`, after any blanks before it.
+fn wordEnd(comptime U: type, line: []const U, index: usize) usize {
+    var i: usize = index;
+    while (i < line.len and line[i].kind == .blank) i += 1;
+    while (i < line.len and line[i].kind != .blank) i += 1;
+    return i;
+}
+
+const Wrapped = struct {
+    start: usize,
+    end: usize,
+    width: u16,
+};
+
+/// Finds the row that starts at `index.*` in a hard line, and moves `index.*` to the start of
+/// the next row. A word that does not fit moves to the next row, and a word wider than
+/// `max_width` breaks between units.
+fn nextWrapped(comptime U: type, line: []const U, index: *usize, max_width: ?u16) Wrapped {
+    const start = index.*;
+    const max = max_width orelse {
+        var width: u16 = 0;
+        for (line[start..]) |unit| width += unit.width;
+        index.* = line.len;
+        return .{ .start = start, .end = line.len, .width = width };
+    };
+    var cur_width: u16 = 0;
+    while (index.* < line.len) {
+        const idx = wordEnd(U, line, index.*);
+        const word = line[index.*..idx];
+        var next_width: usize = 0;
+        for (word) |unit| next_width += unit.width;
+
+        if (cur_width + next_width > max) {
+            const trimmed = trimLeft(U, word);
+            // Only blanks are trimmed, and each blank is one cell wide.
+            const trimmed_width = next_width -| (word.len - trimmed.len);
+            if (trimmed_width > max) {
+                for (word) |unit| {
+                    if (cur_width + unit.width > max and index.* > start) {
+                        return .{ .start = start, .end = index.*, .width = cur_width };
+                    }
+                    cur_width += unit.width;
+                    index.* += 1;
+                }
+            }
+            const end = index.*;
+            index.* += word.len - trimmed.len;
+            return .{ .start = start, .end = end, .width = cur_width };
+        }
+
+        index.* = idx;
+        cur_width += @intCast(next_width);
+    }
+    return .{ .start = start, .end = line.len, .width = cur_width };
 }
 
 const Layout = struct {
@@ -144,7 +328,7 @@ pub const SoftwrapIterator = struct {
         /// Zero for a space from an expanded tab.
         len: u32,
         width: u8,
-        kind: enum(u8) { other, blank, cr, lf },
+        kind: Kind,
     };
 
     pub const Line = struct {
@@ -294,89 +478,13 @@ pub const SoftwrapIterator = struct {
         return self.text[start..];
     }
 
-    fn trimWSPRight(text: []const Unit) []const Unit {
-        var i: usize = text.len;
-        while (i > 0 and text[i - 1].kind == .blank) i -= 1;
-        return text[0..i];
-    }
-
-    fn trimWSPLeft(text: []const Unit) []const Unit {
-        var i: usize = 0;
-        while (i < text.len and text[i].kind == .blank) i += 1;
-        return text[i..];
-    }
-
     fn next(self: *SoftwrapIterator) ?Line {
-        // Advance the hard iterator
         if (self.index == self.line.len) {
-            self.line = self.nextHardBreak() orelse return null;
-            // trim linear whitespace
-            self.line = trimWSPRight(self.line);
+            self.line = trimRight(Unit, self.nextHardBreak() orelse return null);
             self.index = 0;
         }
-
-        const max_width = self.ctx.max.width orelse {
-            var width: u16 = 0;
-            for (self.line) |unit| {
-                width += unit.width;
-            }
-            self.index = self.line.len;
-            return .{
-                .width = width,
-                .cells = self.line,
-            };
-        };
-
-        const start = self.index;
-        var cur_width: u16 = 0;
-        while (self.index < self.line.len) {
-            // Find the width from current position to next word break
-            const idx = self.nextWrap();
-            const word = self.line[self.index..idx];
-            const next_width = blk: {
-                var w: usize = 0;
-                for (word) |unit| {
-                    w += unit.width;
-                }
-                break :blk w;
-            };
-
-            if (cur_width + next_width > max_width) {
-                // Trim the word to see if it can fit on a line by itself
-                const trimmed = trimWSPLeft(word);
-                // New width is the previous width minus the number of cells we trimmed because we
-                // are only trimming cells that would have been 1 wide (' ' and '\t' both measure as
-                // 1 wide)
-                const trimmed_width = next_width -| (word.len - trimmed.len);
-                if (trimmed_width > max_width) {
-                    // Won't fit on line by itself, so fit as much on this line as we can
-                    for (word) |unit| {
-                        if (cur_width + unit.width > max_width and self.index > start) {
-                            const end = self.index;
-                            return .{ .width = cur_width, .cells = self.line[start..end] };
-                        }
-                        cur_width += unit.width;
-                        self.index += 1;
-                    }
-                }
-                const end = self.index;
-                // We are softwrapping, advance index to the start of the next word. This is equal
-                // to the difference in our word length and trimmed word length
-                self.index += (word.len - trimmed.len);
-                return .{ .width = cur_width, .cells = self.line[start..end] };
-            }
-
-            self.index = idx;
-            cur_width += @intCast(next_width);
-        }
-        return .{ .width = cur_width, .cells = self.line[start..] };
-    }
-
-    fn nextWrap(self: *SoftwrapIterator) usize {
-        var i: usize = self.index;
-        while (i < self.line.len and self.line[i].kind == .blank) i += 1;
-        while (i < self.line.len and self.line[i].kind != .blank) i += 1;
-        return i;
+        const wrapped = nextWrapped(Unit, self.line, &self.index, self.ctx.max.width);
+        return .{ .width = wrapped.width, .cells = self.line[wrapped.start..wrapped.end] };
     }
 };
 
@@ -513,6 +621,45 @@ test "measure matches the size of the drawn surface" {
                 }
             }
         }
+    }
+
+    const pieces = [_][]const u8{
+        "a",        "bc", "word", "longerword", " ", "  ", "\t", "\r", "\n", "\r\n", "\x01", "-",
+        "é",
+        "e\u{301}",
+        "中文",
+        "👍🏼",
+    };
+    var prng: std.Random.DefaultPrng = .init(1);
+    const random = prng.random();
+    for (0..400) |_| {
+        var text: [3]std.ArrayList(u8) = @splat(.empty);
+        for (0..random.intRangeAtMost(usize, 0, 24)) |_| {
+            const piece = pieces[random.uintLessThan(usize, pieces.len)];
+            try text[random.uintLessThan(usize, text.len)].appendSlice(arena.allocator(), piece);
+        }
+        const generated: []const TextSpan = &.{
+            .{ .text = text[0].items },
+            .{ .text = text[1].items },
+            .{ .text = text[2].items },
+        };
+        const widths = [_]?u16{ 1, 2, 3, 5, 8, 13, null };
+        const heights = [_]?u16{ 1, 3, null };
+        const rich: RichText = .{
+            .text = generated,
+            .softwrap = random.boolean(),
+            .width_basis = if (random.boolean()) .longest_line else .parent,
+        };
+        const ctx: vxfw.DrawContext = .{
+            .arena = arena.allocator(),
+            .min = .{ .width = random.uintLessThan(u16, 3), .height = random.uintLessThan(u16, 3) },
+            .max = .{
+                .width = widths[random.uintLessThan(usize, widths.len)],
+                .height = heights[random.uintLessThan(usize, heights.len)],
+            },
+            .cell_size = .{ .width = 10, .height = 20 },
+        };
+        try std.testing.expectEqual((try rich.draw(ctx)).size, try rich.measure(ctx));
     }
 }
 
