@@ -30,6 +30,173 @@ pub const Heights = struct {
     rowsBeforeFn: *const fn (*const anyopaque, idx: u32, width: u16) u32,
 };
 
+/// The rows of each loaded item, kept between frames. Set `ScrollView.row_cache` to use it.
+///
+/// `draw` records the rows of each item it draws. An item that has not been drawn or measured
+/// counts as the average rows of the known items. With `mode` set to `eager`, `draw` also
+/// measures every unknown item with `Widget.measure`. Call `invalidate` when an item changes
+/// while it is out of view, and `invalidateAll` when a change affects many items.
+///
+/// Items added or removed at the end need no call. For items inserted or removed before item 0,
+/// call `ScrollView.insertedBefore` or `ScrollView.removedBefore`. After inserting or removing
+/// items anywhere else, call `invalidateAll`.
+pub const RowCache = struct {
+    gpa: Allocator,
+    mode: Mode = .lazy,
+    /// Rows of each item. `unknown` until the item is drawn or measured.
+    rows: std.ArrayList(u32) = .empty,
+    /// Rows before each item, and the total at the end.
+    before: std.ArrayList(u32) = .empty,
+    width: ?u16 = null,
+    known_rows: u64 = 0,
+    known_count: u32 = 0,
+    /// The estimate that `before` used for unknown items.
+    estimate: u32 = 1,
+    dirty: bool = true,
+    /// Counts drawn items whose rows differed from their known rows, since `init`. An app that
+    /// invalidates every changed item keeps this at zero.
+    corrections: u32 = 0,
+    inserted: u32 = 0,
+    removed: u32 = 0,
+
+    pub const Mode = enum {
+        /// Know an item's rows once it is drawn.
+        lazy,
+        /// Measure every item, so the rows are exact.
+        eager,
+    };
+
+    const unknown = std.math.maxInt(u32);
+
+    pub fn init(gpa: Allocator) RowCache {
+        return .{ .gpa = gpa };
+    }
+
+    pub fn deinit(self: *RowCache) void {
+        self.rows.deinit(self.gpa);
+        self.before.deinit(self.gpa);
+        self.* = undefined;
+    }
+
+    /// Rows of items `0 .. idx`, as of the last `draw`.
+    pub fn rowsBefore(self: *const RowCache, idx: u32) u32 {
+        if (self.before.items.len == 0) return idx;
+        return self.before.items[@min(idx, self.before.items.len - 1)];
+    }
+
+    /// The rows that `rowsBefore` counts for each unknown item, as of the last `draw`: the
+    /// average rows of the known items, or 1 when none was known.
+    pub fn averageRows(self: *const RowCache) u32 {
+        return self.estimate;
+    }
+
+    fn knownAverage(self: *const RowCache) u32 {
+        if (self.known_count == 0) return 1;
+        return @intCast((self.known_rows + self.known_count / 2) / self.known_count);
+    }
+
+    /// Clears the rows of the item at `idx`.
+    pub fn invalidate(self: *RowCache, idx: u32) void {
+        if (idx >= self.rows.items.len) return;
+        self.set(idx, unknown);
+    }
+
+    /// Clears the rows of every item.
+    pub fn invalidateAll(self: *RowCache) void {
+        @memset(self.rows.items, unknown);
+        self.known_rows = 0;
+        self.known_count = 0;
+        self.dirty = true;
+    }
+
+    fn set(self: *RowCache, idx: usize, rows: u32) void {
+        const old = self.rows.items[idx];
+        if (old == rows) return;
+        if (old != unknown) {
+            self.known_rows -= old;
+            self.known_count -= 1;
+        }
+        if (rows != unknown) {
+            self.known_rows += rows;
+            self.known_count += 1;
+        }
+        self.rows.items[idx] = rows;
+        self.dirty = true;
+    }
+
+    /// Readies the cache for a frame of `count` items at `width`.
+    fn begin(self: *RowCache, ctx: vxfw.DrawContext, count: u32, width: u16) Allocator.Error!void {
+        const removed = @min(self.removed, self.rows.items.len);
+        self.removed = 0;
+        for (self.rows.items[0..removed], 0..) |_, idx| self.set(idx, unknown);
+        if (removed > 0) {
+            std.mem.copyForwards(u32, self.rows.items, self.rows.items[removed..]);
+            self.rows.shrinkRetainingCapacity(self.rows.items.len - removed);
+            self.dirty = true;
+        }
+        if (self.inserted > 0) {
+            try self.rows.insertSlice(self.gpa, 0, try ctx.arena.alloc(u32, self.inserted));
+            @memset(self.rows.items[0..self.inserted], unknown);
+            self.inserted = 0;
+            self.dirty = true;
+        }
+        if (self.width != width) {
+            self.width = width;
+            self.invalidateAll();
+        }
+        if (count < self.rows.items.len) {
+            for (self.rows.items[count..], count..) |_, idx| self.set(idx, unknown);
+            self.rows.shrinkRetainingCapacity(count);
+            self.dirty = true;
+        } else if (count > self.rows.items.len) {
+            const old = self.rows.items.len;
+            try self.rows.resize(self.gpa, count);
+            @memset(self.rows.items[old..], unknown);
+            self.dirty = true;
+        }
+    }
+
+    /// Records the rows of the item at `idx`, as drawn.
+    fn drawn(self: *RowCache, idx: usize, rows: u32) void {
+        if (idx >= self.rows.items.len) return;
+        const old = self.rows.items[idx];
+        if (old != unknown and old != rows) self.corrections +|= 1;
+        self.set(idx, rows);
+    }
+
+    /// Measures unknown items in eager mode, and updates `before`.
+    fn end(self: *RowCache, ctx: vxfw.DrawContext, builder: Builder, cursor: u32) Allocator.Error!void {
+        if (self.mode == .eager and self.known_count < self.rows.items.len) {
+            var scratch: std.heap.ArenaAllocator = .init(self.gpa);
+            defer scratch.deinit();
+            const measure_ctx: vxfw.DrawContext = .{
+                .arena = scratch.allocator(),
+                .min = .{ .width = self.width.?, .height = 0 },
+                .max = .{ .width = null, .height = null },
+                .cell_size = ctx.cell_size,
+            };
+            for (self.rows.items, 0..) |rows, idx| {
+                if (rows != unknown) continue;
+                _ = scratch.reset(.retain_capacity);
+                const child = builder.itemAtIdx(idx, cursor) orelse continue;
+                self.set(idx, (try child.measure(measure_ctx)).height);
+            }
+        }
+        const estimate = self.knownAverage();
+        const any_unknown = self.known_count < self.rows.items.len;
+        if (!self.dirty and !(any_unknown and estimate != self.estimate)) return;
+        self.dirty = false;
+        self.estimate = estimate;
+        try self.before.resize(self.gpa, self.rows.items.len + 1);
+        var sum: u32 = 0;
+        for (self.rows.items, 0..) |rows, idx| {
+            self.before.items[idx] = sum;
+            sum +|= if (rows == unknown) estimate else rows;
+        }
+        self.before.items[self.rows.items.len] = sum;
+    }
+};
+
 pub const Demand = struct {
     /// More content is wanted before item 0.
     before: bool = false,
@@ -104,6 +271,9 @@ pending_before: u32 = 0,
 pending_after: u32 = 0,
 /// Row positions of the loaded items. When null, each item counts as one row.
 heights: ?Heights = null,
+/// Rows of the loaded items, kept between frames. Takes the place of `heights` when set. It must
+/// outlive the view's use of it.
+row_cache: ?*RowCache = null,
 /// Rows from a loaded edge within which `demand` requests more content. 0 uses the height of the
 /// view.
 prefetch_rows: u16 = 0,
@@ -293,6 +463,7 @@ pub fn prevItem(self: *ScrollView, ctx: *vxfw.EventContext) void {
 pub fn insertedBefore(self: *ScrollView, count: u32) void {
     self.scroll.top += count;
     self.cursor += count;
+    if (self.row_cache) |cache| cache.inserted += count;
 }
 
 /// Records that `count` items were removed from before item 0. The items must not be in view. The
@@ -301,13 +472,21 @@ pub fn removedBefore(self: *ScrollView, count: u32) void {
     assert(self.scroll.top >= count);
     self.scroll.top -= count;
     self.cursor -|= count;
+    if (self.row_cache) |cache| cache.removed += count;
 }
 
-/// Rows of items `0 .. idx` in a view `width` columns wide.
+/// Rows of items `0 .. idx` in a view `width` columns wide. With `row_cache` set, these are the
+/// rows as of the last draw, and `width` is not used.
 pub fn rowsBefore(self: *const ScrollView, idx: u32, width: u16) u32 {
+    if (self.row_cache) |cache| return cache.rowsBefore(idx);
     const h = self.heights orelse return idx;
     const cursor_cols: u16 = if (self.draw_cursor) 2 else 0;
     return h.rowsBeforeFn(h.userdata, idx, width -| cursor_cols);
+}
+
+/// Whether the view knows the rows of its items, from `heights` or `row_cache`.
+pub fn knowsRows(self: *const ScrollView) bool {
+    return self.heights != null or self.row_cache != null;
 }
 
 /// The number of loaded items.
@@ -323,13 +502,14 @@ pub fn itemCount(self: *const ScrollView) u32 {
     }
 }
 
-fn updateDemand(self: *ScrollView, size: vxfw.Size) void {
+/// `count` is the number of loaded items, when the caller already knows it.
+fn updateDemand(self: *ScrollView, size: vxfw.Size, count: ?u32) void {
     const prefetch: u32 = if (self.prefetch_rows == 0) size.height else self.prefetch_rows;
     const offset: u32 = @intCast(@max(self.scroll.vertical_offset, 0));
     const above = self.rowsBefore(self.scroll.top, size.width) + offset;
     self.demand.before = self.pending_before > 0 and above < prefetch;
     self.demand.after = self.pending_after > 0 and
-        self.rowsBefore(self.itemCount(), size.width) -| (above + size.height) < prefetch;
+        self.rowsBefore(count orelse self.itemCount(), size.width) -| (above + size.height) < prefetch;
 }
 
 // Only call when cursor state has changed, or we want to ensure the cursored item is in view
@@ -368,6 +548,7 @@ fn insertChildren(
 
         // Draw the child
         const surf = try child.draw(child_ctx);
+        if (self.row_cache) |cache| cache.drawn(self.scroll.top, surf.size.height);
 
         // Accumulate the height. Traversing backward so do this before setting origin
         upheight -= surf.size.height;
@@ -425,6 +606,13 @@ fn drawBuilder(self: *ScrollView, ctx: vxfw.DrawContext, builder: Builder) Alloc
     {
         // Assume we have more. We only know we don't after drawing
         self.scroll.has_more_vertical = true;
+    }
+
+    // Walking a builder to count its items is costly, so count them at most once.
+    const count: ?u32 = if (self.row_cache != null) self.itemCount() else null;
+    if (self.row_cache) |cache| {
+        const child_offset: u16 = if (self.draw_cursor) 2 else 0;
+        try cache.begin(ctx, count.?, max_size.width - child_offset);
     }
 
     var child_list: std.ArrayList(vxfw.SubSurface) = .empty;
@@ -486,6 +674,7 @@ fn drawBuilder(self: *ScrollView, ctx: vxfw.DrawContext, builder: Builder) Alloc
 
         // Draw the child
         const surf = try child.draw(child_ctx);
+        if (self.row_cache) |cache| cache.drawn(i, surf.size.height);
 
         // Add the child surface to our list. It's offset from parent is the accumulated height
         try child_list.append(ctx.arena, .{
@@ -636,7 +825,8 @@ fn drawBuilder(self: *ScrollView, ctx: vxfw.DrawContext, builder: Builder) Alloc
 
     surface.children = child_list.items;
 
-    self.updateDemand(max_size);
+    if (self.row_cache) |cache| try cache.end(ctx, builder, self.cursor);
+    self.updateDemand(max_size, count);
     if (self.pending_after > 0) self.scroll.has_more_vertical = true;
 
     // Update last known height.
@@ -1245,6 +1435,114 @@ test "ScrollView: demand" {
     view.removedBefore(10);
     try std.testing.expectEqual(80, view.scroll.top);
     try std.testing.expectEqual(0, view.cursor);
+}
+
+test "ScrollView: row cache records drawn rows and estimates the rest" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    vxfw.DrawContext.init(.unicode);
+    const Text = @import("Text.zig");
+
+    const Counted = struct {
+        text: Text,
+        measures: *u32,
+
+        fn widget(self: *const @This()) vxfw.Widget {
+            return .{ .userdata = @constCast(self), .drawFn = drawText, .measureFn = measureText };
+        }
+
+        fn drawText(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
+            const self: *const @This() = @ptrCast(@alignCast(ptr));
+            return self.text.draw(ctx);
+        }
+
+        fn measureText(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Size {
+            const self: *const @This() = @ptrCast(@alignCast(ptr));
+            self.measures.* += 1;
+            return self.text.measure(ctx);
+        }
+    };
+    const Items = struct {
+        items: std.ArrayList(Counted) = .empty,
+
+        fn build(ptr: *const anyopaque, idx: usize, _: usize) ?vxfw.Widget {
+            const self: *const @This() = @ptrCast(@alignCast(ptr));
+            if (idx >= self.items.items.len) return null;
+            return self.items.items[idx].widget();
+        }
+    };
+
+    const alloc = arena.allocator();
+    var measures: u32 = 0;
+    var items: Items = .{};
+    for ([_][]const u8{ "a\nb", "c\nd", "x", "y", "z" }) |text| {
+        try items.items.append(alloc, .{ .text = .{ .text = text }, .measures = &measures });
+    }
+    var cache: RowCache = .init(std.testing.allocator);
+    defer cache.deinit();
+    var view: ScrollView = .{
+        .children = .{ .builder = .{ .userdata = &items, .buildFn = Items.build } },
+        .row_cache = &cache,
+    };
+    const Check = struct {
+        fn frame(v: *ScrollView, a: Allocator, width: u16, want: []const u32) !void {
+            v.item_count = @intCast(want.len - 1);
+            _ = try v.draw(.{
+                .arena = a,
+                .min = .{},
+                .max = .{ .width = width, .height = 4 },
+                .cell_size = .{},
+            });
+            for (want, 0..) |rows, idx| try std.testing.expectEqual(rows, v.rowsBefore(@intCast(idx), width));
+        }
+    };
+
+    // Lazy: the first two items fill the view, and the rest count as their average of 2 rows.
+    try Check.frame(&view, alloc, 10, &.{ 0, 2, 4, 6, 8, 10 });
+    try std.testing.expectEqual(0, measures);
+
+    // The rest are drawn once scrolled into view, and the average follows.
+    view.scroll.top = 2;
+    try Check.frame(&view, alloc, 10, &.{ 0, 2, 4, 5, 6, 7 });
+    try std.testing.expectEqual(0, measures);
+
+    // A change out of view shows once invalidated and drawn again.
+    items.items.items[0].text = .{ .text = "a" };
+    cache.invalidate(0);
+    try std.testing.expectEqual(0, cache.corrections);
+    view.scroll.top = 0;
+    try Check.frame(&view, alloc, 10, &.{ 0, 1, 3, 4, 5, 6 });
+
+    // Eager: unknown items are measured, and each only once.
+    cache.mode = .eager;
+    cache.invalidateAll();
+    view.scroll.top = 0;
+    try Check.frame(&view, alloc, 20, &.{ 0, 1, 3, 4, 5, 6 });
+    const after_first = measures;
+    try std.testing.expect(after_first > 0 and after_first < 5);
+    try Check.frame(&view, alloc, 20, &.{ 0, 1, 3, 4, 5, 6 });
+    try std.testing.expectEqual(after_first, measures);
+
+    items.items.items[4].text = .{ .text = "z\nw" };
+    cache.invalidate(4);
+    try Check.frame(&view, alloc, 20, &.{ 0, 1, 3, 4, 5, 7 });
+    try std.testing.expectEqual(after_first + 1, measures);
+
+    try items.items.insert(alloc, 0, .{ .text = .{ .text = "new" }, .measures = &measures });
+    view.insertedBefore(1);
+    try Check.frame(&view, alloc, 20, &.{ 0, 1, 2, 4, 5, 6, 8 });
+
+    _ = items.items.orderedRemove(0);
+    view.scroll.top = 1;
+    view.removedBefore(1);
+    try Check.frame(&view, alloc, 20, &.{ 0, 1, 3, 4, 5, 7 });
+    try std.testing.expectEqual(0, cache.corrections);
+
+    // A change that is not invalidated is corrected when drawn, and counted.
+    items.items.items[0].text = .{ .text = "a\nb\nc" };
+    view.scroll.top = 0;
+    try Check.frame(&view, alloc, 20, &.{ 0, 3, 5, 6, 7, 9 });
+    try std.testing.expectEqual(1, cache.corrections);
 }
 
 test "refAllDecls" {
