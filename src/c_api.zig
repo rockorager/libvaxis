@@ -139,6 +139,7 @@ pub const EventType = enum(c_int) {
     cap_clipboard = 27,
     graphics_reply = 28,
     cap_kitty_graphics_features = 29,
+    clipboard_write = 30,
 };
 
 /// C: vaxis_graphics_error. Values are ABI: append only, never reorder.

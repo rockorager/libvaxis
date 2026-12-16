@@ -98,6 +98,7 @@ typedef enum VAXIS_ENUM_TYPED {
   VAXIS_EVENT_CAP_CLIPBOARD = 27, /* DECRPM 5522 */
   VAXIS_EVENT_GRAPHICS_REPLY = 28, /* kitty graphics reply (APC G) */
   VAXIS_EVENT_CAP_KITTY_GRAPHICS_FEATURES = 29, /* a feature query reply */
+  VAXIS_EVENT_CLIPBOARD_WRITE = 30, /* OSC 5522 write reply; no status accessor yet */
 
   /* Sentinel to pin the enum to int width; never produced. */
   VAXIS_EVENT_TYPE_MAX_VALUE = VAXIS_ENUM_MAX_VALUE,

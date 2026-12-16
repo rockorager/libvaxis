@@ -329,6 +329,12 @@ pub fn handleEventGeneric(self: anytype, vx: *Vaxis, cache: *GraphemeCache, Even
             }
             return;
         },
+        .clipboard_write => |status| {
+            if (@hasField(Event, "clipboard_write")) {
+                return self.postEvent(.{ .clipboard_write = status });
+            }
+            return;
+        },
         .cap_clipboard => {
             log.info("clipboard capability detected", .{});
             vx.caps.clipboard = true;
@@ -449,6 +455,7 @@ pub fn handleEventGeneric(self: anytype, vx: *Vaxis, cache: *GraphemeCache, Even
                 .clipboard,
                 .clipboard_types,
                 .clipboard_error,
+                .clipboard_write,
                 .cap_clipboard,
                 => unreachable, // handled above on all platforms
                 .color_scheme => |scheme| {

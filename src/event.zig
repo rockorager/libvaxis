@@ -29,6 +29,8 @@ pub const Event = union(enum) {
     clipboard_types: clipboard.Types,
     /// A clipboard read failed (OSC 5522)
     clipboard_error: clipboard.Error,
+    /// The terminal's reply to a clipboard write (OSC 5522)
+    clipboard_write: clipboard.WriteStatus,
     /// A terminal's reply to a kitty graphics command
     graphics_reply: kitty.Status,
 
