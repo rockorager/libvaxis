@@ -929,20 +929,24 @@ fn parseOsc(self: *Parser, input: []const u8, paste_allocator: ?std.mem.Allocato
         },
         52 => {
             const alloc = paste_allocator orelse return null_event;
-            // OSC 52 ; c ; <base64 payload>
-            if (semicolon_idx + 1 >= payload_end or sequence[semicolon_idx + 1] != 'c') return null_event;
+            // OSC 52 ; c|p ; <base64 payload>
             if (semicolon_idx + 3 > payload_end or sequence[semicolon_idx + 2] != ';') return null_event;
-            const payload = sequence[semicolon_idx + 3 .. payload_end];
-            const decoder = std.base64.standard.Decoder;
-            const size = decoder.calcSizeForSlice(payload) catch return null_event;
-            const text = try alloc.alloc(u8, size);
-            decoder.decode(text, payload) catch {
-                alloc.free(text);
-                return null_event;
+            const location: clipboard.Location = switch (sequence[semicolon_idx + 1]) {
+                'c' => .clipboard,
+                'p' => .primary,
+                else => return null_event,
             };
-            log.debug("decoded paste: {s}", .{text});
+            const text = decodeBase64(alloc, sequence[semicolon_idx + 3 .. payload_end]) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return null_event,
+            };
+            errdefer alloc.free(text);
+            const mime = try alloc.dupe(u8, "text/plain");
+            errdefer alloc.free(mime);
+            const items = try alloc.alloc(clipboard.Item, 1);
+            items[0] = .{ .mime = mime, .data = text };
             return .{
-                .event = .{ .paste = text },
+                .event = .{ .clipboard = .{ .location = location, .items = items } },
                 .n = sequence.len,
             };
         },
@@ -1758,30 +1762,38 @@ test "parse: bracketed paste without an allocator arrives as keys" {
     try testing.expect(parser.paste == null);
 }
 
-test "parse: osc52 paste" {
-    const alloc = testing.allocator_instance.allocator();
+test "parse: osc 52 reply is a clipboard event" {
+    const alloc = testing.allocator;
     const input = "\x1b]52;c;b3NjNTIgcGFzdGU=\x1b\\";
-    const expected_text = "osc52 paste";
     var parser: Parser = .{};
-    const result = try parser.parse(input, alloc);
+    defer parser.deinit();
+    var events: [1]Event = undefined;
 
-    try testing.expectEqual(25, result.n);
-    switch (result.event.?) {
-        .paste => |text| {
-            defer alloc.free(text);
-            try testing.expectEqualStrings(expected_text, text);
-        },
-        else => try testing.expect(false),
-    }
+    try testing.expectEqual(1, try parseAll(&parser, input, alloc, &events));
+    try expectClipboardText(events[0], .clipboard, "osc52 paste");
 
     // A reply longer than the read buffer arrives in pieces. Each piece is
     // consumed, so the buffer never fills with one sequence.
-    var events: [1]Event = undefined;
     try testing.expectEqual(0, try parseAll(&parser, input[0..10], alloc, &events));
     try testing.expectEqual(0, try parseAll(&parser, input[10..23], alloc, &events));
     try testing.expectEqual(1, try parseAll(&parser, input[23..], alloc, &events));
-    try expectPaste(events[0], expected_text);
+    try expectClipboardText(events[0], .clipboard, "osc52 paste");
     try testing.expect(parser.osc == null);
+
+    // The primary selection
+    try testing.expectEqual(1, try parseAll(&parser, "\x1b]52;p;aGk=\x1b\\", alloc, &events));
+    try expectClipboardText(events[0], .primary, "hi");
+}
+
+fn expectClipboardText(event: Event, location: clipboard.Location, expected: []const u8) !void {
+    const contents = switch (event) {
+        .clipboard => |contents| contents,
+        else => return error.NotAClipboardReply,
+    };
+    defer contents.deinit(testing.allocator);
+    try testing.expectEqual(location, contents.location);
+    try testing.expectEqual(1, contents.items.len);
+    try testing.expectEqualStrings(expected, contents.get("text/plain").?);
 }
 
 test "parse: an osc spanning reads ends at a new escape or the limit" {

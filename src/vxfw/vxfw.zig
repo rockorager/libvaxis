@@ -40,7 +40,8 @@ pub const Event = union(enum) {
     mouse: vaxis.Mouse,
     focus_in, // window has gained focus
     focus_out, // window has lost focus
-    paste: []const u8, // bracketed or OSC 52 paste, valid only while the event is handled
+    paste: []const u8, // bracketed paste, valid only while the event is handled
+    clipboard: vaxis.clipboard.Contents, // the reply to a clipboard read, valid only while the event is handled
     color_report: vaxis.Color.Report, // osc 4, 10, 11, 12 response
     color_scheme: vaxis.Color.Scheme, // light / dark OS theme changes
     winsize: vaxis.Winsize, // the window size has changed. This event is always sent when the loop is started
@@ -74,9 +75,9 @@ fn dupeClipboardItem(alloc: Allocator, item: vaxis.clipboard.Item) Allocator.Err
 pub fn freeClipboardCopy(alloc: Allocator, content: vaxis.clipboard.Copy) void {
     switch (content) {
         .text => |text| alloc.free(text),
-        .mime => |items| {
-            for (items) |item| freeClipboardItem(alloc, item);
-            alloc.free(items);
+        .mime => |copy| {
+            for (copy.items) |item| freeClipboardItem(alloc, item);
+            alloc.free(copy.items);
         },
     }
 }
@@ -209,7 +210,7 @@ pub const EventContext = struct {
             owned[len] = try dupeClipboardItem(self.alloc, item);
             len += 1;
         }
-        try self.addCmd(.{ .copy_to_clipboard = .{ .mime = owned } });
+        try self.addCmd(.{ .copy_to_clipboard = .{ .mime = .{ .items = owned } } });
     }
 
     /// Set window title.
@@ -946,7 +947,7 @@ test "EventContext: copy commands own their content" {
     defer for (ctx.cmds.items) |cmd| freeClipboardCopy(testing.allocator, cmd.copy_to_clipboard);
     data[0] = 'x';
 
-    const items = ctx.cmds.items[0].copy_to_clipboard.mime;
+    const items = ctx.cmds.items[0].copy_to_clipboard.mime.items;
     try testing.expectEqual(2, items.len);
     try testing.expectEqualStrings("text/markdown", items[1].mime);
     try testing.expectEqualStrings("md", items[1].data);

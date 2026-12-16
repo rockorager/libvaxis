@@ -13,17 +13,44 @@ pub const Item = struct {
     aliases: []const []const u8 = &.{},
 };
 
+/// Reports whether `mime` is text/plain, with or without parameters such as
+/// a charset. The match ignores case.
+pub fn isPlainText(mime: []const u8) bool {
+    const prefix = "text/plain";
+    if (!std.ascii.startsWithIgnoreCase(mime, prefix)) return false;
+    return mime.len == prefix.len or mime[prefix.len] == ';';
+}
+
 /// What to put on the clipboard
 pub const Copy = union(enum) {
-    /// Text, written with OSC 52
+    /// Text, written to the clipboard with OSC 52
     text: []const u8,
     /// One item for each MIME type, written with OSC 5522 when the terminal
     /// supports it
-    mime: []const Item,
+    mime: struct {
+        items: []const Item,
+        location: Location = .clipboard,
+    },
 };
 
-/// The reply to a clipboard read. Free it with deinit, using the paste
-/// allocator.
+/// What to read from the clipboard. The reply arrives as a clipboard event.
+pub const Request = union(enum) {
+    /// Text from the clipboard, read with OSC 52
+    text,
+    /// The data in each of `types` that the selection has, read with OSC 5522
+    /// when the terminal supports it
+    mime: struct {
+        /// MIME types, separated by spaces
+        types: []const u8,
+        location: Location = .clipboard,
+        /// The password from a clipboard_types event, which reads a paste
+        /// without a permission prompt. OSC 52 has no password.
+        password: ?[]const u8 = null,
+    },
+};
+
+/// The reply to a clipboard read. An OSC 52 reply has one text/plain item.
+/// Free it with deinit, using the paste allocator.
 pub const Contents = struct {
     location: Location = .clipboard,
     items: []const Item,

@@ -74,7 +74,7 @@ typedef enum VAXIS_ENUM_TYPED {
   VAXIS_EVENT_MOUSE_LEAVE = 4,
   VAXIS_EVENT_FOCUS_IN = 5,
   VAXIS_EVENT_FOCUS_OUT = 6,
-  VAXIS_EVENT_PASTE = 9, /* bracketed or OSC 52 paste */
+  VAXIS_EVENT_PASTE = 9, /* bracketed paste */
   VAXIS_EVENT_COLOR_REPORT = 10, /* OSC 4/10/11/12 response */
   VAXIS_EVENT_COLOR_SCHEME = 11, /* light/dark scheme report */
   VAXIS_EVENT_WINSIZE = 12, /* in-band window resize */
@@ -92,7 +92,7 @@ typedef enum VAXIS_ENUM_TYPED {
   VAXIS_EVENT_CURSOR_POSITION = 21,
   VAXIS_EVENT_CAP_PROGRAM_STATUS = 22, /* OSC 7501 program status */
   VAXIS_EVENT_TERMINAL_VERSION = 23, /* XTVERSION reply (DCS > | ...) */
-  VAXIS_EVENT_CLIPBOARD = 24, /* OSC 5522 read reply; no data accessor yet */
+  VAXIS_EVENT_CLIPBOARD = 24, /* OSC 5522 or OSC 52 read reply */
   VAXIS_EVENT_CLIPBOARD_TYPES = 25, /* OSC 5522 MIME types; no data accessor yet */
   VAXIS_EVENT_CLIPBOARD_ERROR = 26, /* OSC 5522 read failed */
   VAXIS_EVENT_CAP_CLIPBOARD = 27, /* DECRPM 5522 */
@@ -765,6 +765,10 @@ uint8_t vaxis_event_mouse_type(const vaxis_event *event);
 
 /* Paste accessor (VAXIS_EVENT_PASTE). */
 vaxis_string vaxis_event_paste_text(const vaxis_event *event);
+
+/* Clipboard read reply accessor (VAXIS_EVENT_CLIPBOARD): the text/plain
+ * data, or an empty string when the reply has none. */
+vaxis_string vaxis_event_clipboard_text(const vaxis_event *event);
 
 /* Terminal identification accessor (VAXIS_EVENT_TERMINAL_VERSION). */
 vaxis_string vaxis_event_terminal_version(const vaxis_event *event);

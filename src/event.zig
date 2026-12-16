@@ -13,7 +13,7 @@ pub const Event = union(enum) {
     mouse_leave,
     focus_in,
     focus_out,
-    paste: []const u8, // bracketed or OSC 52 paste, caller must free
+    paste: []const u8, // bracketed paste, caller must free
     color_report: Color.Report, // osc 4, 10, 11, 12 response
     color_scheme: Color.Scheme,
     winsize: Winsize,
@@ -23,7 +23,7 @@ pub const Event = union(enum) {
     /// parser's input and is valid only until the next parse, so consumers must
     /// copy it. vaxis handles this event internally and never posts it.
     terminal_version: []const u8,
-    /// The reply to a clipboard read (OSC 5522). The caller frees it.
+    /// The reply to a clipboard read (OSC 5522 or OSC 52). The caller frees it.
     clipboard: clipboard.Contents,
     /// The MIME types on the clipboard (OSC 5522). The caller frees them.
     clipboard_types: clipboard.Types,
