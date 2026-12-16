@@ -481,7 +481,12 @@ pub fn handleEventGeneric(self: anytype, vx: *Vaxis, cache: *GraphemeCache, Even
                             return self.postEvent(.cap_kitty_graphics);
                     }
                 },
-                .cap_kitty_graphics_features => |features| vx.addGraphicsFeatures(features),
+                .cap_kitty_graphics_features => |features| {
+                    vx.addGraphicsFeatures(features);
+                    // Wake the app for features confirmed after the queries
+                    if (@hasField(Event, "cap_kitty_graphics_features") and vx.queries_done.load(.unordered))
+                        return self.postEvent(.{ .cap_kitty_graphics_features = features });
+                },
                 .cap_rgb => {
                     log.info("rgb capability detected", .{});
                     vx.caps.rgb = true;

@@ -37,7 +37,9 @@ pub const Capabilities = struct {
     /// Graphics features beyond the basics
     kitty_graphics_features: kitty.Features = .{},
     /// The terminal answered no feature query, so the features are those of
-    /// kitty 0.28, assumed and not confirmed
+    /// kitty 0.28, assumed and not confirmed. enableDetectedFeatures then
+    /// probes animation and placeholders, and their replies replace the
+    /// guess.
     kitty_graphics_features_guessed: bool = false,
     no_color: bool = false,
     rgb: bool = false,
@@ -166,6 +168,8 @@ state: struct {
     graphics_features_answered: bool = false,
     /// resize started a synchronized update that the next render ends
     sync_open: bool = false,
+    /// enableDetectedFeatures sent the graphics probes
+    graphics_probes_sent: bool = false,
 } = .{},
 
 /// Initialize Vaxis with runtime options
@@ -563,6 +567,17 @@ pub fn enableDetectedFeatures(self: *Vaxis, tty: *std.Io.Writer) !void {
                 try tty.writeAll(ctlseqs.unicode_set);
             }
         },
+    }
+
+    // The replies arrive as cap_kitty_graphics_features events and
+    // replace the guess.
+    if (self.caps.kitty_graphics and self.caps.kitty_graphics_features_guessed and
+        !self.state.graphics_probes_sent)
+    {
+        self.state.graphics_probes_sent = true;
+        for (ctlseqs.kitty_graphics_probes) |probe| {
+            if (self.tmux) try kitty.writePassthrough(tty, probe) else try tty.writeAll(probe);
+        }
     }
 
     try tty.flush();
@@ -4063,6 +4078,58 @@ test "render: draws images with placeholders in tmux" {
     try vx.render(&writer.writer);
     try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1bPtmux;\x1b\x1b_Ga=p,i=16909060,p=8389121,r=1,c=1,U=1,q=2\x1b\x1b\\\x1b\\") != null);
     try std.testing.expect(std.mem.indexOf(u8, writer.written(), "C=1") == null);
+}
+
+test "enableDetectedFeatures: probes graphics features only when the queries went unanswered" {
+    const probes = "\x1b_Ga=t,i=4294967293,s=1,v=1,f=24,q=2;AAAA\x1b\\" ++
+        "\x1b_Ga=f,i=4294967293,s=1,v=1,f=24;AAAA\x1b\\" ++
+        "\x1b_Ga=p,i=4294967293,p=1,U=1,c=1,r=1,C=1\x1b\\" ++
+        "\x1b_Ga=d,d=I,i=4294967293,q=2\x1b\\";
+    var env = try std.testing.environ.createMap(std.testing.allocator);
+    defer env.deinit();
+    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env, .{});
+    var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer writer.deinit();
+    defer vx.deinit(std.testing.allocator, &writer.writer);
+
+    // No graphics
+    try vx.queryTerminalSend(&writer.writer);
+    vx.finishQueries();
+    writer.clearRetainingCapacity();
+    try vx.enableDetectedFeatures(&writer.writer);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "4294967293") == null);
+
+    // Graphics, and no feature query answered
+    try vx.queryTerminalSend(&writer.writer);
+    vx.caps.kitty_graphics = true;
+    vx.finishQueries();
+    writer.clearRetainingCapacity();
+    try vx.enableDetectedFeatures(&writer.writer);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), probes) != null);
+
+    // Once per session
+    writer.clearRetainingCapacity();
+    try vx.enableDetectedFeatures(&writer.writer);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "4294967293") == null);
+
+    // A probe reply replaces the guess.
+    vx.addGraphicsFeatures(.{ .animation = true });
+    vx.addGraphicsFeatures(.{ .placeholders = true });
+    try std.testing.expectEqual(kitty.Features{ .animation = true, .placeholders = true }, vx.caps.kitty_graphics_features);
+    try std.testing.expect(!vx.caps.kitty_graphics_features_guessed);
+
+    // Graphics, and a feature query answered
+    writer.clearRetainingCapacity();
+    try vx.enableDetectedFeatures(&writer.writer);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "4294967293") == null);
+
+    // Through tmux
+    vx.tmux = true;
+    vx.caps.kitty_graphics_features_guessed = true;
+    vx.state.graphics_probes_sent = false;
+    writer.clearRetainingCapacity();
+    try vx.enableDetectedFeatures(&writer.writer);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1bPtmux;\x1b\x1b_Ga=f,i=4294967293,s=1,v=1,f=24;AAAA\x1b\x1b\\\x1b\\") != null);
 }
 
 test "queryTerminalSend: program status query precedes DA1" {
