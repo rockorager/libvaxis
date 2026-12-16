@@ -42,34 +42,35 @@ pub fn measure(self: *const RichText, ctx: vxfw.DrawContext) Allocator.Error!vxf
     if (ctx.max.width != null and ctx.max.width.? == 0) return ctx.min;
     var count: LineCount = .{ .rich = self, .ctx = ctx, .widest = ctx.min.width };
     defer count.line.deinit(ctx.arena);
+    defer count.printable.deinit(ctx.arena);
     spans: for (self.text) |span| {
-        if (SoftwrapIterator.ascii(span.text)) {
-            const text = span.text;
-            var i: usize = 0;
-            while (i < text.len) {
-                const start = i;
-                const kind: Kind = switch (text[i]) {
-                    0x21...0x7e => .other,
-                    ' ' => .blank,
-                    else => {
-                        const crlf = text[i] == '\r' and i + 1 < text.len and text[i + 1] == '\n';
-                        i += if (crlf) 2 else 1;
-                        if (try count.add(text[start..i])) break :spans;
-                        continue;
-                    },
-                };
-                while (i < text.len and (if (kind == .blank) text[i] == ' ' else text[i] >= 0x21 and text[i] < 0x7f)) i += 1;
-                try count.line.appendNTimes(ctx.arena, .{ .width = 1, .kind = kind }, i - start);
-                count.after_cr = false;
-                count.pending = true;
+        const text = span.text;
+        var i: usize = 0;
+        while (i < text.len) {
+            const start = i;
+            i = printableEnd(text, i);
+            // The byte before a non-ASCII byte can start a longer grapheme.
+            if (i < text.len and text[i] >= 0x80 and i > start) i -= 1;
+            if (i > start) try count.addPrintable(text[start..i]);
+            if (i == text.len) break;
+            if (text[i] < 0x80 and (i + 1 == text.len or text[i + 1] < 0x80)) {
+                const crlf = text[i] == '\r' and i + 1 < text.len and text[i + 1] == '\n';
+                const control = i;
+                i += if (crlf) 2 else 1;
+                if (try count.add(text[control..i])) break :spans;
+                continue;
             }
-        } else {
-            var iter = ctx.graphemeIterator(span.text);
+            // Take graphemes until one is a single printable byte, which no later byte can join.
+            const rest = text[i..];
+            var iter = ctx.graphemeIterator(rest);
             while (iter.next()) |grapheme| {
-                if (try count.add(grapheme.bytes(span.text))) break :spans;
+                const bytes = grapheme.bytes(rest);
+                i += bytes.len;
+                if (try count.add(bytes)) break :spans;
+                if (bytes.len == 1 and bytes[0] >= 0x20 and bytes[0] < 0x7f) break;
             }
         }
-    } else if (count.pending) _ = count.end();
+    } else if (count.pending) _ = try count.end();
     return .{
         .width = switch (self.width_basis) {
             .longest_line => if (ctx.max.width) |max| @min(max, count.widest) else count.widest,
@@ -79,13 +80,32 @@ pub fn measure(self: *const RichText, ctx: vxfw.DrawContext) Allocator.Error!vxf
     };
 }
 
-/// Counts the rows and the widest row of text, one grapheme at a time.
+/// The end of the run of printable ASCII, spaces included, that starts at `start`.
+fn printableEnd(text: []const u8, start: usize) usize {
+    const lanes = 16;
+    const Chunk = @Vector(lanes, u8);
+    var i = start;
+    while (i + lanes <= text.len) : (i += lanes) {
+        const chunk: Chunk = text[i..][0..lanes].*;
+        const outside = (chunk < @as(Chunk, @splat(0x20))) | (chunk > @as(Chunk, @splat(0x7e)));
+        const mask: u16 = @bitCast(outside);
+        if (mask != 0) return i + @ctz(mask);
+    }
+    while (i < text.len and text[i] >= 0x20 and text[i] < 0x7f) i += 1;
+    return i;
+}
+
+/// Counts the rows and the widest row of text, a run of printable ASCII or a grapheme at a time.
 const LineCount = struct {
     rich: *const RichText,
     ctx: vxfw.DrawContext,
     line: std.ArrayList(Extent) = .empty,
+    /// Runs of printable ASCII after `line`, which become extents only when the line wraps.
+    printable: std.ArrayList([]const u8) = .empty,
     lines: u16 = 0,
     widest: u16,
+    /// The width of the current hard line.
+    width: u32 = 0,
     pending: bool = false,
     after_cr: bool = false,
 
@@ -105,15 +125,22 @@ const LineCount = struct {
                     return false;
                 }
                 self.after_cr = kind == .cr;
-                return self.end();
+                return try self.end();
             },
-            .blank => try self.line.appendNTimes(self.ctx.arena, .{ .width = 1, .kind = .blank }, if (char[0] == '\t') 8 else 1),
+            .blank => {
+                try self.flush();
+                const n: u8 = if (char[0] == '\t') 8 else 1;
+                try self.line.appendNTimes(self.ctx.arena, .{ .width = 1, .kind = .blank }, n);
+                self.width += n;
+            },
             .other => {
+                try self.flush();
                 const width: u8 = if (char.len == 1 and char[0] >= 0x21 and char[0] < 0x7f)
                     1
                 else
                     @intCast(self.ctx.stringWidth(char));
                 try self.line.append(self.ctx.arena, .{ .width = width, .kind = .other });
+                self.width += width;
             },
         }
         self.after_cr = false;
@@ -121,25 +148,66 @@ const LineCount = struct {
         return false;
     }
 
+    fn addPrintable(self: *LineCount, text: []const u8) Allocator.Error!void {
+        try self.printable.append(self.ctx.arena, text);
+        self.width += @intCast(text.len);
+        self.after_cr = false;
+        self.pending = true;
+    }
+
+    /// Turns the printable runs into extents.
+    fn flush(self: *LineCount) Allocator.Error!void {
+        for (self.printable.items) |text| {
+            var i: usize = 0;
+            while (i < text.len) {
+                const start = i;
+                const kind: Kind = if (text[i] == ' ') .blank else .other;
+                while (i < text.len and (text[i] == ' ') == (kind == .blank)) i += 1;
+                try self.line.appendNTimes(self.ctx.arena, .{ .width = 1, .kind = kind }, i - start);
+            }
+        }
+        self.printable.clearRetainingCapacity();
+    }
+
+    /// The number of blanks at the end of the line, each one cell wide.
+    fn trailingBlanks(self: *const LineCount) usize {
+        var count: usize = 0;
+        var index = self.printable.items.len;
+        while (index > 0) {
+            index -= 1;
+            const text = self.printable.items[index];
+            const kept = std.mem.trimEnd(u8, text, " ").len;
+            count += text.len - kept;
+            if (kept > 0) return count;
+        }
+        return count + self.line.items.len - trimRight(Extent, self.line.items).len;
+    }
+
     /// Ends a hard line. Returns true once the rows reach the maximum height.
-    fn end(self: *LineCount) bool {
-        defer self.line.clearRetainingCapacity();
+    fn end(self: *LineCount) Allocator.Error!bool {
+        defer {
+            self.line.clearRetainingCapacity();
+            self.printable.clearRetainingCapacity();
+            self.width = 0;
+        }
         self.pending = false;
-        return self.rich.countLines(self.ctx, self.line.items, &self.lines, &self.widest);
+        const ctx = self.ctx;
+        if (ctx.max.outsideHeight(self.lines)) return true;
+        const softwrap = self.rich.softwrap;
+        const width = if (softwrap) self.width - self.trailingBlanks() else self.width;
+        if (!softwrap or ctx.max.width == null or width <= ctx.max.width.?) {
+            self.lines += 1;
+            self.widest = @max(self.widest, std.math.lossyCast(u16, width));
+            return false;
+        }
+        try self.flush();
+        return countLines(ctx, self.line.items, &self.lines, &self.widest);
     }
 };
 
 /// Counts the rows of one hard line as `layout` does. Returns true once the rows reach the
 /// maximum height.
-fn countLines(self: *const RichText, ctx: vxfw.DrawContext, hard: []const Extent, lines: *u16, widest: *u16) bool {
-    if (ctx.max.outsideHeight(lines.*)) return true;
-    if (!self.softwrap) {
-        var width: u16 = 0;
-        for (hard) |unit| width +|= unit.width;
-        lines.* += 1;
-        widest.* = @max(widest.*, width);
-        return false;
-    }
+fn countLines(ctx: vxfw.DrawContext, hard: []const Extent, lines: *u16, widest: *u16) bool {
     const line = trimRight(Extent, hard);
     var index: usize = 0;
     while (true) {
