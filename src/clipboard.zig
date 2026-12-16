@@ -1,4 +1,5 @@
-//! Replies from the kitty clipboard protocol (OSC 5522)
+//! Clipboard contents and replies for OSC 52 and the kitty clipboard protocol
+//! (OSC 5522)
 const std = @import("std");
 
 /// The selection a reply is for
@@ -10,6 +11,15 @@ pub const Item = struct {
     data: []const u8,
     /// More MIME types for the same data. Only writes send them.
     aliases: []const []const u8 = &.{},
+};
+
+/// What to put on the clipboard
+pub const Copy = union(enum) {
+    /// Text, written with OSC 52
+    text: []const u8,
+    /// One item for each MIME type, written with OSC 5522 when the terminal
+    /// supports it
+    mime: []const Item,
 };
 
 /// The reply to a clipboard read. Free it with deinit, using the paste
