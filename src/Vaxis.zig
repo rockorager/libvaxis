@@ -2035,7 +2035,8 @@ pub fn requestClipboard(
 }
 
 /// Put `items` on the clipboard, one for each MIME type, with the kitty
-/// clipboard protocol (OSC 5522)
+/// clipboard protocol (OSC 5522). An item's aliases offer its data under more
+/// types without sending it again.
 pub fn writeClipboard(_: *const Vaxis, tty: *std.Io.Writer, location: clipboard.Location, items: []const clipboard.Item) !void {
     const chunk_size = 4096;
     try tty.writeAll(if (location == .primary) "\x1b]5522;type=write:loc=primary\x1b\\" else "\x1b]5522;type=write\x1b\\");
@@ -2051,9 +2052,37 @@ pub fn writeClipboard(_: *const Vaxis, tty: *std.Io.Writer, location: clipboard.
             try tty.writeAll("\x1b\\");
             if (rest.len == 0) break;
         }
+        if (item.aliases.len > 0) {
+            try tty.writeAll("\x1b]5522;type=walias:mime=");
+            try base64Encoder.encodeWriter(tty, item.mime);
+            try tty.writeByte(';');
+            try encodeBase64Words(tty, item.aliases);
+            try tty.writeAll("\x1b\\");
+        }
     }
     try tty.writeAll("\x1b]5522;type=wdata\x1b\\");
     try tty.flush();
+}
+
+/// Writes `words`, separated by spaces, as one base64 string
+fn encodeBase64Words(tty: *std.Io.Writer, words: []const []const u8) !void {
+    // Each encodeWriter call pads its own output, so only the last call may
+    // see a length that is not a multiple of 3.
+    var buf: [96]u8 = undefined;
+    comptime std.debug.assert(buf.len % 3 == 0);
+    var len: usize = 0;
+    for (words, 0..) |word, i| {
+        const parts = [_][]const u8{ if (i > 0) " " else "", word };
+        for (parts) |part| for (part) |byte| {
+            buf[len] = byte;
+            len += 1;
+            if (len == buf.len) {
+                try base64Encoder.encodeWriter(tty, &buf);
+                len = 0;
+            }
+        };
+    }
+    try base64Encoder.encodeWriter(tty, buf[0..len]);
 }
 
 /// Set the default terminal foreground color
@@ -2535,6 +2564,26 @@ test "clipboard: paste events, reads and writes" {
 
     try vx.copyToSystemClipboard(&writer.writer, "hello");
     try std.testing.expectEqualStrings("\x1b]52;c;aGVsbG8=\x1b\\", writer.written());
+    writer.clearRetainingCapacity();
+
+    // An alias offers an item's data under more types.
+    try vx.writeClipboard(&writer.writer, .clipboard, &.{
+        .{ .mime = "text/markdown", .data = "hi", .aliases = &.{ "text/plain", "text/x-markdown" } },
+    });
+    try std.testing.expectEqualStrings("\x1b]5522;type=write\x1b\\" ++
+        "\x1b]5522;type=wdata:mime=dGV4dC9tYXJrZG93bg==;aGk=\x1b\\" ++
+        "\x1b]5522;type=walias:mime=dGV4dC9tYXJrZG93bg==;dGV4dC9wbGFpbiB0ZXh0L3gtbWFya2Rvd24=\x1b\\" ++
+        "\x1b]5522;type=wdata\x1b\\", writer.written());
+    writer.clearRetainingCapacity();
+
+    // A list longer than the encoder's buffer is still one base64 string.
+    const words: [40][]const u8 = @splat("text/plain");
+    try encodeBase64Words(&writer.writer, &words);
+    const joined = try std.mem.join(std.testing.allocator, " ", &words);
+    defer std.testing.allocator.free(joined);
+    const want = try std.testing.allocator.alloc(u8, base64Encoder.calcSize(joined.len));
+    defer std.testing.allocator.free(want);
+    try std.testing.expectEqualStrings(base64Encoder.encode(want, joined), writer.written());
 }
 
 /// A terminal that applies the subset of sequences `render` writes for ASCII text in the alternate
