@@ -1971,17 +1971,11 @@ pub fn freeImage(self: *Vaxis, tty: *std.Io.Writer, id: u32) void {
     };
 }
 
-pub fn copyToSystemClipboard(_: *const Vaxis, tty: *std.Io.Writer, text: []const u8, encode_allocator: std.mem.Allocator) !void {
-    const encoder = std.base64.standard.Encoder;
-    const size = encoder.calcSize(text.len);
-    const buf = try encode_allocator.alloc(u8, size);
-    const b64 = encoder.encode(buf, text);
-    defer encode_allocator.free(buf);
-    try tty.print(
-        ctlseqs.osc52_clipboard_copy,
-        .{b64},
-    );
-
+/// Put `text` on the clipboard with OSC 52
+pub fn copyToSystemClipboard(_: *const Vaxis, tty: *std.Io.Writer, text: []const u8) !void {
+    try tty.writeAll(ctlseqs.osc52_clipboard_copy);
+    try base64Encoder.encodeWriter(tty, text);
+    try tty.writeAll("\x1b\\");
     try tty.flush();
 }
 
@@ -2537,6 +2531,10 @@ test "clipboard: paste events, reads and writes" {
     try std.testing.expect(std.mem.endsWith(u8, written, "\x1b]5522;type=wdata\x1b\\"));
     try std.testing.expectEqual(5, std.mem.count(u8, written, "\x1b]5522;"));
     try std.testing.expectEqual(2, std.mem.count(u8, written, "mime=aW1hZ2UvcG5n;"));
+    writer.clearRetainingCapacity();
+
+    try vx.copyToSystemClipboard(&writer.writer, "hello");
+    try std.testing.expectEqualStrings("\x1b]52;c;aGVsbG8=\x1b\\", writer.written());
 }
 
 /// A terminal that applies the subset of sequences `render` writes for ASCII text in the alternate
