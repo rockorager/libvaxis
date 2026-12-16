@@ -159,7 +159,7 @@ pub const osc9_notify = "\x1b]9;{s}\x1b\\";
 pub const osc777_notify = "\x1b]777;notify;{s};{s}\x1b\\";
 pub const osc7501_program_status = "\x1b]7501;state={s}"; // followed by :key=value pairs and ST
 pub const osc22_mouse_shape = "\x1b]22;{s}\x1b\\";
-pub const osc52_clipboard_copy = "\x1b]52;c;{s}\x1b\\";
+pub const osc52_clipboard_copy = "\x1b]52;c;";
 pub const osc52_clipboard_request = "\x1b]52;c;?\x1b\\";
 
 // kitty clipboard protocol
