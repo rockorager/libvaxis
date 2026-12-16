@@ -408,7 +408,13 @@ pub const SoftwrapIterator = struct {
     }
 
     fn ascii(bytes: []const u8) bool {
-        for (bytes) |byte| if (byte >= 0x80) return false;
+        const lanes = 16;
+        var i: usize = 0;
+        while (i + lanes <= bytes.len) : (i += lanes) {
+            const chunk: @Vector(lanes, u8) = bytes[i..][0..lanes].*;
+            if (@reduce(.Or, chunk) >= 0x80) return false;
+        }
+        for (bytes[i..]) |byte| if (byte >= 0x80) return false;
         return true;
     }
 
