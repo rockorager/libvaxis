@@ -49,7 +49,44 @@ pub const Event = union(enum) {
     init, // sent when the application starts
     mouse_leave, // The mouse has left the widget
     mouse_enter, // The mouse has entered the widget
+    clipboard_write: vaxis.clipboard.WriteStatus, // the terminal's reply to a clipboard write
 };
+
+fn dupeClipboardItem(alloc: Allocator, item: vaxis.clipboard.Item) Allocator.Error!vaxis.clipboard.Item {
+    const mime = try alloc.dupe(u8, item.mime);
+    errdefer alloc.free(mime);
+    const data = try alloc.dupe(u8, item.data);
+    errdefer alloc.free(data);
+    const aliases = try alloc.alloc([]const u8, item.aliases.len);
+    var len: usize = 0;
+    errdefer {
+        for (aliases[0..len]) |alias| alloc.free(alias);
+        alloc.free(aliases);
+    }
+    for (item.aliases) |alias| {
+        aliases[len] = try alloc.dupe(u8, alias);
+        len += 1;
+    }
+    return .{ .mime = mime, .data = data, .aliases = aliases };
+}
+
+/// Frees the content of a copy_to_clipboard command
+pub fn freeClipboardCopy(alloc: Allocator, content: vaxis.clipboard.Copy) void {
+    switch (content) {
+        .text => |text| alloc.free(text),
+        .mime => |items| {
+            for (items) |item| freeClipboardItem(alloc, item);
+            alloc.free(items);
+        },
+    }
+}
+
+fn freeClipboardItem(alloc: Allocator, item: vaxis.clipboard.Item) void {
+    alloc.free(item.mime);
+    alloc.free(item.data);
+    for (item.aliases) |alias| alloc.free(alias);
+    alloc.free(item.aliases);
+}
 
 pub const Tick = struct {
     deadline: std.Io.Timestamp,
@@ -79,9 +116,10 @@ pub const Command = union(enum) {
     /// Request that this widget receives focus
     request_focus: Widget,
 
-    /// Try to copy the provided text to the host clipboard. Uses OSC 52. Silently fails if terminal
-    /// doesn't support OSC 52
-    copy_to_clipboard: []const u8,
+    /// Copy to the host clipboard with Vaxis.copyToSystemClipboard. App frees
+    /// the content with freeClipboardCopy, so build it with copyToClipboard
+    /// or copyItems.
+    copy_to_clipboard: vaxis.clipboard.Copy,
 
     /// Set the title of the terminal
     set_title: []const u8,
@@ -146,11 +184,32 @@ pub const EventContext = struct {
         try self.addCmd(.{ .request_focus = widget });
     }
 
-    /// Copy content to clipboard.
+    /// Copy content to clipboard as plain text, with OSC 52.
     /// content is duplicated using self.alloc.
     /// Caller retains ownership of their copy of content.
     pub fn copyToClipboard(self: *EventContext, content: []const u8) Allocator.Error!void {
-        try self.addCmd(.{ .copy_to_clipboard = try self.alloc.dupe(u8, content) });
+        const text = try self.alloc.dupe(u8, content);
+        errdefer self.alloc.free(text);
+        try self.addCmd(.{ .copy_to_clipboard = .{ .text = text } });
+    }
+
+    /// Copy items to the clipboard, one for each MIME type. The terminal
+    /// gets all of them when it supports the kitty clipboard protocol, and
+    /// the text/plain item otherwise.
+    /// items are duplicated using self.alloc.
+    /// Caller retains ownership of their copy of items.
+    pub fn copyItems(self: *EventContext, items: []const vaxis.clipboard.Item) Allocator.Error!void {
+        const owned = try self.alloc.alloc(vaxis.clipboard.Item, items.len);
+        var len: usize = 0;
+        errdefer {
+            for (owned[0..len]) |item| freeClipboardItem(self.alloc, item);
+            self.alloc.free(owned);
+        }
+        for (items) |item| {
+            owned[len] = try dupeClipboardItem(self.alloc, item);
+            len += 1;
+        }
+        try self.addCmd(.{ .copy_to_clipboard = .{ .mime = owned } });
     }
 
     /// Set window title.
@@ -873,6 +932,42 @@ test "EventContext: commands with an implicit redraw" {
     ctx.redraw = false;
     try ctx.addCmd(.{ .query_color = .fg });
     try testing.expect(!ctx.redraw);
+}
+
+test "EventContext: copy commands own their content" {
+    var ctx: EventContext = .{ .io = testing.io, .alloc = testing.allocator, .cmds = .empty };
+    defer ctx.cmds.deinit(testing.allocator);
+    var data = "md".*;
+    try ctx.copyItems(&.{
+        .{ .mime = "text/html", .data = "<b>md</b>" },
+        .{ .mime = "text/markdown", .data = &data, .aliases = &.{"text/plain"} },
+    });
+    try ctx.copyToClipboard("plain");
+    defer for (ctx.cmds.items) |cmd| freeClipboardCopy(testing.allocator, cmd.copy_to_clipboard);
+    data[0] = 'x';
+
+    const items = ctx.cmds.items[0].copy_to_clipboard.mime;
+    try testing.expectEqual(2, items.len);
+    try testing.expectEqualStrings("text/markdown", items[1].mime);
+    try testing.expectEqualStrings("md", items[1].data);
+    try testing.expectEqualStrings("text/plain", items[1].aliases[0]);
+
+    try testing.expectEqualStrings("plain", ctx.cmds.items[1].copy_to_clipboard.text);
+
+    // A failed allocation frees what was copied so far.
+    const Copy = struct {
+        fn run(alloc: Allocator) !void {
+            var c: EventContext = .{ .io = testing.io, .alloc = alloc, .cmds = .empty };
+            defer c.cmds.deinit(alloc);
+            defer for (c.cmds.items) |cmd| freeClipboardCopy(alloc, cmd.copy_to_clipboard);
+            try c.copyToClipboard("text");
+            try c.copyItems(&.{
+                .{ .mime = "text/html", .data = "<b>md</b>" },
+                .{ .mime = "text/markdown", .data = "md", .aliases = &.{ "text/plain", "text/x-markdown" } },
+            });
+        }
+    };
+    try testing.checkAllAllocationFailures(testing.allocator, Copy.run, .{});
 }
 
 test "Surface: buffer over 65535 cells" {
