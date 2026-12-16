@@ -215,6 +215,13 @@ fn dispatchEvents(
                 try self.vx.resize(self.allocator, self.tty.writer(), ws);
                 ctx.redraw = true;
             },
+            .clipboard_write => |status| {
+                self.vx.handleClipboardWrite(self.tty.writer(), status) catch |err| {
+                    std.log.err("copy error: {}", .{err});
+                };
+                try focus_handler.handleEvent(ctx, event);
+                try self.handleCommand(&ctx.cmds);
+            },
             else => {
                 try focus_handler.handleEvent(ctx, event);
                 try self.handleCommand(&ctx.cmds);
@@ -283,9 +290,10 @@ fn handleCommand(self: *App, cmds: *vxfw.CommandList) Allocator.Error!void {
             .set_mouse_shape => |shape| self.vx.setMouseShape(shape),
             .request_focus => |widget| self.wants_focus = widget,
             .copy_to_clipboard => |content| {
-                defer self.allocator.free(content);
-                self.vx.copyToSystemClipboard(self.tty.writer(), null, .{ .text = content }) catch |err| {
-                    std.log.err("copy error: {}", .{err});
+                defer vxfw.freeClipboardCopy(self.allocator, content);
+                self.vx.copyToSystemClipboard(self.tty.writer(), self.allocator, content) catch |err| switch (err) {
+                    error.OutOfMemory => return Allocator.Error.OutOfMemory,
+                    else => std.log.err("copy error: {}", .{err}),
                 };
             },
             .set_title => |title| {
