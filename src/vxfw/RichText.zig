@@ -286,7 +286,7 @@ pub const SoftwrapIterator = struct {
                 if (trimmed_width > max_width) {
                     // Won't fit on line by itself, so fit as much on this line as we can
                     for (word) |unit| {
-                        if (cur_width + unit.width > max_width) {
+                        if (cur_width + unit.width > max_width and self.index > start) {
                             const end = self.index;
                             return .{ .width = cur_width, .cells = self.line[start..end] };
                         }
@@ -400,6 +400,26 @@ test "a grapheme longer than 65535 bytes" {
         .cell_size = .{ .width = 10, .height = 20 },
     });
     try std.testing.expectEqualStrings(bytes.items, surface.buffer[0].char.grapheme);
+}
+
+test "a grapheme wider than the width takes a row" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    vxfw.DrawContext.init(.unicode);
+
+    for ([_]@FieldType(RichText, "text_align"){ .left, .center, .right }) |text_align| {
+        const text: RichText = .{ .text = &.{.{ .text = "a👍b" }}, .text_align = text_align };
+        const surface = try text.draw(.{
+            .arena = arena.allocator(),
+            .min = .{},
+            .max = .{ .width = 1, .height = null },
+            .cell_size = .{ .width = 10, .height = 20 },
+        });
+        try std.testing.expectEqual(vxfw.Size{ .width = 1, .height = 3 }, surface.size);
+        try std.testing.expectEqualStrings("a", surface.readCell(0, 0).char.grapheme);
+        try std.testing.expectEqualStrings("👍", surface.readCell(0, 1).char.grapheme);
+        try std.testing.expectEqualStrings("b", surface.readCell(0, 2).char.grapheme);
+    }
 }
 
 test "refAllDecls" {

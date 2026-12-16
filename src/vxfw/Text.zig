@@ -58,8 +58,8 @@ pub fn draw(self: *const Text, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surfa
         if (self.softwrap) {
             var col: u16 = switch (self.text_align) {
                 .left => 0,
-                .center => (container_size.width - line.width) / 2,
-                .right => container_size.width - line.width,
+                .center => (container_size.width -| line.width) / 2,
+                .right => container_size.width -| line.width,
             };
             if (printable(line.bytes)) {
                 for (0..line.bytes.len) |i| {
@@ -257,7 +257,7 @@ pub const SoftwrapIterator = struct {
                         while (iter.next()) |item| {
                             const grapheme = item.bytes(word);
                             const w = self.ctx.stringWidth(grapheme);
-                            if (cur_width + w > max) {
+                            if (cur_width + w > max and self.index > start) {
                                 const end = self.index;
                                 return .{ .width = cur_width, .bytes = self.line[start..end] };
                             }
@@ -561,6 +561,26 @@ test Text {
         try std.testing.expectEqual(@as(vxfw.Size, .{ .width = 7, .height = 1 }), surface.size);
         // The last character will be an ellipsis
         try std.testing.expectEqualStrings("…", surface.buffer[surface.buffer.len - 1].char.grapheme);
+    }
+}
+
+test "a grapheme wider than the width takes a row" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    vxfw.DrawContext.init(.unicode);
+
+    for ([_]@FieldType(Text, "text_align"){ .left, .center, .right }) |text_align| {
+        const text: Text = .{ .text = "a👍b", .text_align = text_align };
+        const surface = try text.draw(.{
+            .arena = arena.allocator(),
+            .min = .{},
+            .max = .{ .width = 1, .height = null },
+            .cell_size = .{ .width = 10, .height = 20 },
+        });
+        try std.testing.expectEqual(vxfw.Size{ .width = 1, .height = 3 }, surface.size);
+        try std.testing.expectEqualStrings("a", surface.readCell(0, 0).char.grapheme);
+        try std.testing.expectEqualStrings("👍", surface.readCell(0, 1).char.grapheme);
+        try std.testing.expectEqualStrings("b", surface.readCell(0, 2).char.grapheme);
     }
 }
 
