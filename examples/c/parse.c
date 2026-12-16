@@ -80,16 +80,16 @@ int main(void) {
   vaxis_rgb rgb = vaxis_event_color_report_rgb(event);
   CHECK(rgb.r == 0xff && rgb.g == 0x80 && rgb.b == 0x00);
 
-  /* OSC 52 paste; the text is parser-owned, nothing to free */
+  /* OSC 52 clipboard reply; the text is parser-owned, nothing to free */
   CHECK(parse(parser, "\x1b]52;c;b3NjNTIgcGFzdGU=\x1b\\", &event, &n) ==
         VAXIS_OK);
-  CHECK(vaxis_event_get_type(event) == VAXIS_EVENT_PASTE);
-  vaxis_string paste = vaxis_event_paste_text(event);
+  CHECK(vaxis_event_get_type(event) == VAXIS_EVENT_CLIPBOARD);
+  vaxis_string paste = vaxis_event_clipboard_text(event);
   CHECK(paste.len == strlen("osc52 paste"));
   CHECK(memcmp(paste.ptr, "osc52 paste", paste.len) == 0);
 
   /* Bracketed paste: the start marker is consumed, then the text arrives as
-   * one event, like OSC 52 */
+   * one event */
   CHECK(parse(parser, "\x1b[200~", &event, &n) == VAXIS_OK);
   CHECK(event == NULL);
   CHECK(n == 6);

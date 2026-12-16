@@ -23,7 +23,7 @@ Unix-likes.
 - [Kitty Keyboard Protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)
 - [Fancy underlines](https://sw.kovidgoyal.net/kitty/underlines/) (undercurl, etc)
 - Mouse Shapes (OSC 22)
-- System Clipboard (OSC 52)
+- System Clipboard (OSC 52 and the kitty clipboard protocol, OSC 5522)
 - System Notifications (OSC 9)
 - System Notifications (OSC 777)
 - [Program Status](https://www.superlogical.com/rex/docs/build/program-status) (OSC 7501)

@@ -211,6 +211,12 @@ fn dispatchEvents(
                 try focus_handler.handleEvent(ctx, event);
                 try self.handleCommand(&ctx.cmds);
             },
+            .clipboard => |contents| {
+                // The contents are freed here, so a widget that keeps them must copy them.
+                defer contents.deinit(self.allocator);
+                try focus_handler.handleEvent(ctx, event);
+                try self.handleCommand(&ctx.cmds);
+            },
             .winsize => |ws| {
                 try self.vx.resize(self.allocator, self.tty.writer(), ws);
                 ctx.redraw = true;

@@ -94,7 +94,7 @@ pub const Event = union(enum) {
     mouse: Mouse,
     focus_in,
     focus_out,
-    paste: []const u8, // bracketed or OSC 52 paste, caller must free
+    paste: []const u8, // bracketed paste, caller must free
     color_report: Color.Report, // osc 4, 10, 11, 12 response
     color_scheme: Color.Scheme,
     winsize: Winsize,

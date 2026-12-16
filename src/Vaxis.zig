@@ -77,6 +77,7 @@ paste: struct {
 pending_copy: ?struct {
     alloc: std.mem.Allocator,
     text: []u8,
+    location: clipboard.Location,
 } = null,
 
 /// the screen we write to
@@ -1211,8 +1212,7 @@ pub fn clearProgramStatus(_: *Vaxis, tty: *std.Io.Writer, id: ?[]const u8) !void
 }
 
 /// Turn bracketed paste on or off. A paste arrives as one event carrying its
-/// text, like an OSC 52 paste, so escape sequences and newlines inside it are
-/// text. Enabling it needs an allocator for that text, from setPasteAllocator.
+/// text, so escape sequences and newlines inside it are text. Enabling it needs an allocator for that text, from setPasteAllocator.
 pub fn setBracketedPaste(self: *Vaxis, tty: *std.Io.Writer, enable: bool) !void {
     if (enable and self.pasteAllocator() == null) {
         return error.NoPasteAllocator;
@@ -1991,20 +1991,20 @@ pub fn freeImage(self: *Vaxis, tty: *std.Io.Writer, id: u32) void {
 /// reply. Each call drops the text that an earlier call kept.
 pub fn copyToSystemClipboard(self: *Vaxis, tty: *std.Io.Writer, alloc: ?std.mem.Allocator, content: clipboard.Copy) !void {
     self.clearPendingCopy();
-    const items = switch (content) {
-        .text => |text| return writeOsc52(tty, text),
-        .mime => |items| items,
+    const copy = switch (content) {
+        .text => |text| return writeOsc52(tty, .clipboard, text),
+        .mime => |copy| copy,
     };
-    const plain = plainText(items);
+    const plain = plainText(copy.items);
     if (!self.caps.clipboard) {
-        if (plain) |text| try writeOsc52(tty, text);
+        if (plain) |text| try writeOsc52(tty, copy.location, text);
         return;
     }
     if (alloc) |a| if (plain) |text| {
-        self.pending_copy = .{ .alloc = a, .text = try a.dupe(u8, text) };
+        self.pending_copy = .{ .alloc = a, .text = try a.dupe(u8, text), .location = copy.location };
     };
     errdefer self.clearPendingCopy();
-    try self.writeClipboard(tty, .clipboard, items);
+    try self.writeClipboard(tty, copy.location, copy.items);
 }
 
 /// Handles the terminal's reply to a write from copyToSystemClipboard. When
@@ -2013,7 +2013,7 @@ pub fn handleClipboardWrite(self: *Vaxis, tty: *std.Io.Writer, status: clipboard
     const pending = self.pending_copy orelse return;
     self.pending_copy = null;
     defer pending.alloc.free(pending.text);
-    if (status != .done) try writeOsc52(tty, pending.text);
+    if (status != .done) try writeOsc52(tty, pending.location, pending.text);
 }
 
 fn clearPendingCopy(self: *Vaxis) void {
@@ -2025,44 +2025,61 @@ fn clearPendingCopy(self: *Vaxis) void {
 /// Returns the data of the first item with a text/plain type or alias
 fn plainText(items: []const clipboard.Item) ?[]const u8 {
     for (items) |item| {
-        if (isPlainText(item.mime)) return item.data;
+        if (clipboard.isPlainText(item.mime)) return item.data;
         for (item.aliases) |alias| {
-            if (isPlainText(alias)) return item.data;
+            if (clipboard.isPlainText(alias)) return item.data;
         }
     }
     return null;
 }
 
-fn isPlainText(mime: []const u8) bool {
-    const prefix = "text/plain";
-    if (!std.ascii.startsWithIgnoreCase(mime, prefix)) return false;
-    return mime.len == prefix.len or mime[prefix.len] == ';';
-}
-
-fn writeOsc52(tty: *std.Io.Writer, text: []const u8) !void {
-    try tty.writeAll(ctlseqs.osc52_clipboard_copy);
+fn writeOsc52(tty: *std.Io.Writer, location: clipboard.Location, text: []const u8) !void {
+    try tty.print(ctlseqs.osc52_clipboard_copy, .{osc52Selection(location)});
     try base64Encoder.encodeWriter(tty, text);
     try tty.writeAll("\x1b\\");
     try tty.flush();
 }
 
-/// Ask the terminal for its clipboard. The reply arrives as a paste event, so
-/// it needs an allocator from setPasteAllocator.
-pub fn requestSystemClipboard(self: *Vaxis, tty: *std.Io.Writer) !void {
+fn osc52Selection(location: clipboard.Location) u8 {
+    return switch (location) {
+        .clipboard => 'c',
+        .primary => 'p',
+    };
+}
+
+/// Ask the terminal for the clipboard's data. Plain text is read with OSC 52.
+/// MIME types are read with the kitty clipboard protocol (OSC 5522) when the
+/// terminal supports it. Otherwise they are read with OSC 52 when they include
+/// text/plain, and the request fails with error.Unsupported when they do not.
+///
+/// The reply arrives as a clipboard event, so it needs an allocator from
+/// setPasteAllocator. An OSC 5522 read can also fail with a clipboard_error
+/// event. A refused OSC 52 read gets no reply.
+pub fn requestSystemClipboard(self: *Vaxis, tty: *std.Io.Writer, request: clipboard.Request) !void {
     if (self.pasteAllocator() == null) {
         return error.NoPasteAllocator;
     }
-    try tty.print(
-        ctlseqs.osc52_clipboard_request,
-        .{},
-    );
+    const read = switch (request) {
+        .text => return requestOsc52(tty, .clipboard),
+        .mime => |read| read,
+    };
+    if (self.caps.clipboard) return requestClipboard(tty, read.location, read.types, read.password);
+    var types = std.mem.tokenizeAny(u8, read.types, " \t\r\n");
+    while (types.next()) |mime| {
+        if (clipboard.isPlainText(mime)) return requestOsc52(tty, read.location);
+    }
+    return error.Unsupported;
+}
+
+fn requestOsc52(tty: *std.Io.Writer, location: clipboard.Location) !void {
+    try tty.print(ctlseqs.osc52_clipboard_request, .{osc52Selection(location)});
     try tty.flush();
 }
 
 /// Turn kitty clipboard paste events (mode 5522) on or off. While they are on,
 /// a paste sends a clipboard_types event in place of a bracketed paste, and
-/// the application reads the types it wants with requestClipboard. The events
-/// need an allocator from setPasteAllocator.
+/// the application reads the types it wants with requestSystemClipboard. The
+/// events need an allocator from setPasteAllocator.
 pub fn setClipboardPasteEvents(self: *Vaxis, tty: *std.Io.Writer, enable: bool) !void {
     if (enable and self.pasteAllocator() == null) {
         return error.NoPasteAllocator;
@@ -2072,21 +2089,12 @@ pub fn setClipboardPasteEvents(self: *Vaxis, tty: *std.Io.Writer, enable: bool) 
     self.state.clipboard_paste_events = enable;
 }
 
-/// Ask the terminal for the clipboard's data in the MIME types `mime_types`,
-/// separated by spaces. The reply arrives as a clipboard event with the types
-/// the clipboard has, or a clipboard_error event, so it needs an allocator
-/// from setPasteAllocator. Pass the password and location from a
-/// clipboard_types event to read a paste without a permission prompt.
-pub fn requestClipboard(
-    self: *Vaxis,
+fn requestClipboard(
     tty: *std.Io.Writer,
     location: clipboard.Location,
     mime_types: []const u8,
     password: ?[]const u8,
 ) !void {
-    if (self.pasteAllocator() == null) {
-        return error.NoPasteAllocator;
-    }
     try tty.writeAll("\x1b]5522;type=read");
     if (location == .primary) try tty.writeAll(":loc=primary");
     if (password) |pw| {
@@ -2104,7 +2112,7 @@ pub fn requestClipboard(
 /// Put `items` on the clipboard, one for each MIME type, with the kitty
 /// clipboard protocol (OSC 5522). An item's aliases offer its data under more
 /// types without sending it again.
-pub fn writeClipboard(_: *const Vaxis, tty: *std.Io.Writer, location: clipboard.Location, items: []const clipboard.Item) !void {
+fn writeClipboard(_: *const Vaxis, tty: *std.Io.Writer, location: clipboard.Location, items: []const clipboard.Item) !void {
     const chunk_size = 4096;
     try tty.writeAll(if (location == .primary) "\x1b]5522;type=write:loc=primary\x1b\\" else "\x1b]5522;type=write\x1b\\");
     for (items) |item| {
@@ -2564,15 +2572,15 @@ test "paste features need an allocator, which they never set themselves" {
 
     // Each feature needs the allocator before it can be turned on.
     try std.testing.expectError(error.NoPasteAllocator, vx.setBracketedPaste(&writer.writer, true));
-    try std.testing.expectError(error.NoPasteAllocator, vx.requestSystemClipboard(&writer.writer));
+    try std.testing.expectError(error.NoPasteAllocator, vx.requestSystemClipboard(&writer.writer, .text));
     try std.testing.expectError(error.NoPasteAllocator, vx.setClipboardPasteEvents(&writer.writer, true));
-    try std.testing.expectError(error.NoPasteAllocator, vx.requestClipboard(&writer.writer, .clipboard, "text/plain", null));
+    try std.testing.expectError(error.NoPasteAllocator, vx.requestSystemClipboard(&writer.writer, .{ .mime = .{ .types = "text/plain" } }));
 
     // The allocator is provided once, and neither feature replaces it.
     vx.setPasteAllocator(std.testing.allocator);
     try std.testing.expectEqual(std.testing.allocator, vx.pasteAllocator().?);
 
-    try vx.requestSystemClipboard(&writer.writer);
+    try vx.requestSystemClipboard(&writer.writer, .text);
     try std.testing.expect(!vx.state.bracketed_paste);
     try std.testing.expectEqual(std.testing.allocator, vx.pasteAllocator().?);
 
@@ -2604,12 +2612,27 @@ test "clipboard: paste events, reads and writes" {
     try std.testing.expect(!vx.state.clipboard_paste_events);
     writer.clearRetainingCapacity();
 
-    // A read with the password from a paste event, as in the spec
-    try vx.requestClipboard(&writer.writer, .clipboard, "text/plain", "secret123");
-    try vx.requestClipboard(&writer.writer, .primary, "text/html text/plain", null);
+    // Without OSC 5522, plain text is read with OSC 52, and other types fail.
+    try vx.requestSystemClipboard(&writer.writer, .text);
+    try vx.requestSystemClipboard(&writer.writer, .{ .mime = .{ .types = "text/html text/plain" } });
+    try vx.requestSystemClipboard(&writer.writer, .{ .mime = .{ .types = "TEXT/PLAIN", .location = .primary } });
+    try std.testing.expectEqualStrings("\x1b]52;c;?\x1b\\\x1b]52;c;?\x1b\\\x1b]52;p;?\x1b\\", writer.written());
+    try std.testing.expectError(
+        error.Unsupported,
+        vx.requestSystemClipboard(&writer.writer, .{ .mime = .{ .types = "image/png" } }),
+    );
+    writer.clearRetainingCapacity();
+
+    // With OSC 5522, types are read with it. A read with the password from a
+    // paste event, as in the spec
+    vx.caps.clipboard = true;
+    try vx.requestSystemClipboard(&writer.writer, .{ .mime = .{ .types = "text/plain", .password = "secret123" } });
+    try vx.requestSystemClipboard(&writer.writer, .{ .mime = .{ .types = "text/html text/plain", .location = .primary } });
+    try vx.requestSystemClipboard(&writer.writer, .text);
     try std.testing.expectEqualStrings(
         "\x1b]5522;type=read:pw=c2VjcmV0MTIz:name=UGFzdGUgZXZlbnQ=;dGV4dC9wbGFpbg==\x1b\\" ++
-            "\x1b]5522;type=read:loc=primary;dGV4dC9odG1sIHRleHQvcGxhaW4=\x1b\\",
+            "\x1b]5522;type=read:loc=primary;dGV4dC9odG1sIHRleHQvcGxhaW4=\x1b\\" ++
+            "\x1b]52;c;?\x1b\\",
         writer.written(),
     );
     writer.clearRetainingCapacity();
@@ -2668,18 +2691,18 @@ test "clipboard: copyToSystemClipboard picks OSC 5522 or OSC 52" {
     };
 
     // Without OSC 5522, the plain text goes over OSC 52.
-    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = items });
+    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = .{ .items = items } });
     try std.testing.expectEqualStrings("\x1b]52;c;KipoaSoq\x1b\\", writer.written());
     writer.clearRetainingCapacity();
 
     // With no plain text, nothing is written.
-    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = items[0..1] });
+    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = .{ .items = items[0..1] } });
     try std.testing.expectEqualStrings("", writer.written());
 
     // With OSC 5522, every item goes over it. A refused write falls back
     // to OSC 52 once.
     vx.caps.clipboard = true;
-    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = items });
+    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = .{ .items = items } });
     try std.testing.expect(std.mem.startsWith(u8, writer.written(), "\x1b]5522;type=write\x1b\\"));
     writer.clearRetainingCapacity();
     try vx.handleClipboardWrite(&writer.writer, .denied);
@@ -2689,14 +2712,14 @@ test "clipboard: copyToSystemClipboard picks OSC 5522 or OSC 52" {
     try std.testing.expectEqualStrings("", writer.written());
 
     // A write that succeeds needs no fallback.
-    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = items });
+    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = .{ .items = items } });
     writer.clearRetainingCapacity();
     try vx.handleClipboardWrite(&writer.writer, .done);
     try vx.handleClipboardWrite(&writer.writer, .denied);
     try std.testing.expectEqualStrings("", writer.written());
 
     // Plain text goes over OSC 52 and replaces a copy waiting for its reply.
-    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = items });
+    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = .{ .items = items } });
     writer.clearRetainingCapacity();
     try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .text = "new" });
     try vx.handleClipboardWrite(&writer.writer, .denied);
@@ -2704,7 +2727,7 @@ test "clipboard: copyToSystemClipboard picks OSC 5522 or OSC 52" {
     writer.clearRetainingCapacity();
 
     // Without an allocator, a refused write has no fallback.
-    try vx.copyToSystemClipboard(&writer.writer, null, .{ .mime = items });
+    try vx.copyToSystemClipboard(&writer.writer, null, .{ .mime = .{ .items = items } });
     writer.clearRetainingCapacity();
     try vx.handleClipboardWrite(&writer.writer, .denied);
     try std.testing.expectEqualStrings("", writer.written());
@@ -2712,18 +2735,30 @@ test "clipboard: copyToSystemClipboard picks OSC 5522 or OSC 52" {
     // A write that fails leaves no fallback behind.
     var small: [8]u8 = undefined;
     var fixed: std.Io.Writer = .fixed(&small);
-    try std.testing.expectError(error.WriteFailed, vx.copyToSystemClipboard(&fixed, alloc, .{ .mime = items }));
+    try std.testing.expectError(error.WriteFailed, vx.copyToSystemClipboard(&fixed, alloc, .{ .mime = .{ .items = items } }));
     try std.testing.expect(vx.pending_copy == null);
 
     // MIME types match without regard to case.
     vx.caps.clipboard = false;
-    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = &.{.{ .mime = "Text/Plain", .data = "hi" }} });
-    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = &.{.{ .mime = "text/plainx", .data = "no" }} });
+    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = .{ .items = &.{.{ .mime = "Text/Plain", .data = "hi" }} } });
+    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = .{ .items = &.{.{ .mime = "text/plainx", .data = "no" }} } });
     try std.testing.expectEqualStrings("\x1b]52;c;aGk=\x1b\\", writer.written());
     vx.caps.clipboard = true;
 
+    writer.clearRetainingCapacity();
+
+    // The primary selection, with and without OSC 5522
+    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = .{ .items = items, .location = .primary } });
+    try std.testing.expect(std.mem.startsWith(u8, writer.written(), "\x1b]5522;type=write:loc=primary\x1b\\"));
+    writer.clearRetainingCapacity();
+    try vx.handleClipboardWrite(&writer.writer, .denied);
+    vx.caps.clipboard = false;
+    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = .{ .items = items, .location = .primary } });
+    try std.testing.expectEqualStrings("\x1b]52;p;KipoaSoq\x1b\\\x1b]52;p;KipoaSoq\x1b\\", writer.written());
+    vx.caps.clipboard = true;
+
     // deinit frees a copy still waiting for its reply.
-    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = items });
+    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = .{ .items = items } });
 }
 
 /// A terminal that applies the subset of sequences `render` writes for ASCII text in the alternate

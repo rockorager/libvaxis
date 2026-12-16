@@ -1465,6 +1465,7 @@ const CEvent = struct {
     key: Key = .{ .codepoint = 0 },
     mouse: Mouse = .{ .col = 0, .row = 0, .button = .none, .mods = .{}, .type = .press },
     paste: []const u8 = "",
+    clipboard_text: []const u8 = "",
     color_report: Color.Report = .{ .kind = .fg, .value = .{ 0, 0, 0 } },
     color_scheme: Color.Scheme = .dark,
     winsize: Winsize = .{ .rows = 0, .cols = 0, .x_pixel = 0, .y_pixel = 0 },
@@ -1482,6 +1483,7 @@ const CParser = struct {
     text_buf: [256]u8,
     version_buf: [128]u8 = undefined,
     paste: ?[]const u8,
+    clipboard: ?vaxis.clipboard.Contents = null,
 };
 
 pub fn parser_new() callconv(.c) ?*CParser {
@@ -1504,6 +1506,7 @@ pub fn parser_free(parser: ?*CParser) callconv(.c) void {
     const p = parser orelse return;
     const allocator = p.allocator.get();
     if (p.paste) |paste| allocator.free(paste);
+    if (p.clipboard) |contents| contents.deinit(allocator);
     p.parser.deinit();
     allocator.destroy(p);
 }
@@ -1513,6 +1516,10 @@ fn clearParserEvent(p: *CParser) void {
     if (p.paste) |paste| {
         p.allocator.get().free(paste);
         p.paste = null;
+    }
+    if (p.clipboard) |contents| {
+        contents.deinit(p.allocator.get());
+        p.clipboard = null;
     }
 }
 
@@ -1631,6 +1638,12 @@ pub fn event_paste_text(event: ?*const CEvent) callconv(.c) CString {
     const e = event orelse return .empty;
     if (e.type != .paste) return .empty;
     return .init(e.paste);
+}
+
+pub fn event_clipboard_text(event: ?*const CEvent) callconv(.c) CString {
+    const e = event orelse return .empty;
+    if (e.type != .clipboard) return .empty;
+    return .init(e.clipboard_text);
 }
 
 pub fn event_terminal_version(event: ?*const CEvent) callconv(.c) CString {
@@ -1774,9 +1787,17 @@ fn convertEvent(p: *CParser, event: vaxis.Event) void {
             @memcpy(p.version_buf[0..n], text[0..n]);
             p.event.terminal_version = p.version_buf[0..n];
         },
-        // The C API reports the type of a clipboard reply but has no accessor
-        // for its data yet.
-        .clipboard => |contents| contents.deinit(p.allocator.get()),
+        .clipboard => |contents| {
+            p.clipboard = contents;
+            for (contents.items) |item| {
+                if (vaxis.clipboard.isPlainText(item.mime)) {
+                    p.event.clipboard_text = item.data;
+                    break;
+                }
+            }
+        },
+        // The C API reports the type of a clipboard types reply but has no
+        // accessor for its data yet.
         .clipboard_types => |types| types.deinit(p.allocator.get()),
         else => {},
     }
@@ -2189,7 +2210,7 @@ test "c api: sgr mouse motion" {
     try testing.expectEqual(@as(usize, 0), event_key_text(event).len);
 }
 
-test "c api: osc 52 paste is parser-owned" {
+test "c api: osc 52 clipboard text is parser-owned" {
     const parser = parser_new() orelse return error.OutOfMemory;
     defer parser_free(parser);
 
@@ -2197,10 +2218,11 @@ test "c api: osc 52 paste is parser-owned" {
     var event: ?*const CEvent = null;
     var n: usize = 0;
     try testing.expectEqual(.ok, parseBytes(parser, input, &event, &n));
-    try testing.expectEqual(EventType.paste, event_get_type(event));
-    const text = event_paste_text(event);
+    try testing.expectEqual(EventType.clipboard, event_get_type(event));
+    const text = event_clipboard_text(event);
     try testing.expectEqualStrings("osc52 paste", text.ptr.?[0..text.len]);
-    // the next parse releases the paste; free must not double free
+    try testing.expectEqual(@as(usize, 0), event_paste_text(event).len);
+    // the next parse releases the reply; free must not double free
     try testing.expectEqual(.ok, parseBytes(parser, "a", &event, &n));
     try testing.expectEqual(EventType.key_press, event_get_type(event));
 }
