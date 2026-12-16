@@ -195,6 +195,10 @@ pub const SoftwrapIterator = struct {
                         continue;
                     },
                 };
+                if (std.mem.eql(u8, char, "\r\n")) {
+                    try list.append(alloc, .{ .start = unit.start, .span = unit.span, .len = 2, .width = 0, .kind = .lf });
+                    continue;
+                }
                 var wide = unit;
                 wide.width = @intCast(ctx.stringWidth(char));
                 try list.append(alloc, wide);
@@ -228,25 +232,18 @@ pub const SoftwrapIterator = struct {
     fn nextHardBreak(self: *SoftwrapIterator) ?[]const Unit {
         if (self.hard_index >= self.text.len) return null;
         const start = self.hard_index;
-        var saw_cr: bool = false;
         while (self.hard_index < self.text.len) : (self.hard_index += 1) {
-            const unit = self.text[self.hard_index];
-            if (unit.kind == .cr) {
-                saw_cr = true;
-            }
-            if (unit.kind == .lf) {
+            const kind = self.text[self.hard_index].kind;
+            if (kind != .cr and kind != .lf) continue;
+            const end = self.hard_index;
+            self.hard_index += 1;
+            // A CR and LF in separate spans end one line, as a CRLF grapheme does.
+            if (kind == .cr and self.hard_index < self.text.len and self.text[self.hard_index].kind == .lf) {
                 self.hard_index += 1;
-                if (saw_cr) {
-                    return self.text[start .. self.hard_index - 2];
-                }
-                return self.text[start .. self.hard_index - 1];
             }
-            if (saw_cr) {
-                // back up one
-                self.hard_index -= 1;
-                return self.text[start .. self.hard_index - 1];
-            }
-        } else return self.text[start..];
+            return self.text[start..end];
+        }
+        return self.text[start..];
     }
 
     fn trimWSPRight(text: []const Unit) []const Unit {
@@ -484,6 +481,40 @@ test "width_basis parent without a max width takes the longest line" {
         .cell_size = .{ .width = 10, .height = 20 },
     });
     try std.testing.expectEqual(vxfw.Size{ .width = 3, .height = 2 }, surface.size);
+}
+
+test "CR, LF and CRLF each end a line" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    vxfw.DrawContext.init(.unicode);
+
+    const Case = struct { spans: []const TextSpan, rows: []const []const u8 };
+    const cases = [_]Case{
+        .{ .spans = &.{.{ .text = "ab\rcd" }}, .rows = &.{ "ab", "cd" } },
+        .{ .spans = &.{.{ .text = "\rab" }}, .rows = &.{ "", "ab" } },
+        .{ .spans = &.{.{ .text = "ab\r\ncd" }}, .rows = &.{ "ab", "cd" } },
+        .{ .spans = &.{.{ .text = "\r\nab" }}, .rows = &.{ "", "ab" } },
+        .{ .spans = &.{ .{ .text = "ab\r" }, .{ .text = "\ncd" } }, .rows = &.{ "ab", "cd" } },
+        .{ .spans = &.{.{ .text = "ab\n\ncd\r\r" }}, .rows = &.{ "ab", "", "cd", "" } },
+    };
+    for (cases) |case| {
+        for ([_]bool{ true, false }) |softwrap| {
+            const text: RichText = .{ .text = case.spans, .softwrap = softwrap, .width_basis = .parent };
+            const surface = try text.draw(.{
+                .arena = arena.allocator(),
+                .min = .{},
+                .max = .{ .width = 4, .height = null },
+                .cell_size = .{ .width = 10, .height = 20 },
+            });
+            try std.testing.expectEqual(case.rows.len, surface.size.height);
+            for (case.rows, 0..) |row, r| {
+                for (0..4) |col| {
+                    const want = if (col < row.len) row[col..][0..1] else " ";
+                    try std.testing.expectEqualStrings(want, surface.readCell(col, r).char.grapheme);
+                }
+            }
+        }
+    }
 }
 
 test "refAllDecls" {

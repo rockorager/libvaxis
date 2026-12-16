@@ -631,6 +631,39 @@ test "width_basis parent without a max width takes the longest line" {
     try std.testing.expectEqual(vxfw.Size{ .width = 3, .height = 2 }, surface.size);
 }
 
+test "CR, LF and CRLF each end a line" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    vxfw.DrawContext.init(.unicode);
+
+    const Case = struct { text: []const u8, rows: []const []const u8 };
+    const cases = [_]Case{
+        .{ .text = "ab\rcd", .rows = &.{ "ab", "cd" } },
+        .{ .text = "\rab", .rows = &.{ "", "ab" } },
+        .{ .text = "ab\r\ncd", .rows = &.{ "ab", "cd" } },
+        .{ .text = "\r\nab", .rows = &.{ "", "ab" } },
+        .{ .text = "ab\n\ncd\r\r", .rows = &.{ "ab", "", "cd", "" } },
+    };
+    for (cases) |case| {
+        for ([_]bool{ true, false }) |softwrap| {
+            const text: Text = .{ .text = case.text, .softwrap = softwrap, .width_basis = .parent };
+            const surface = try text.draw(.{
+                .arena = arena.allocator(),
+                .min = .{},
+                .max = .{ .width = 4, .height = null },
+                .cell_size = .{ .width = 10, .height = 20 },
+            });
+            try std.testing.expectEqual(case.rows.len, surface.size.height);
+            for (case.rows, 0..) |row, r| {
+                for (0..4) |col| {
+                    const want = if (col < row.len) row[col..][0..1] else " ";
+                    try std.testing.expectEqualStrings(want, surface.readCell(col, r).char.grapheme);
+                }
+            }
+        }
+    }
+}
+
 test "refAllDecls" {
     std.testing.refAllDecls(@This());
 }
