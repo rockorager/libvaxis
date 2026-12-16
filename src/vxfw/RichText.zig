@@ -157,6 +157,10 @@ pub const SoftwrapIterator = struct {
         var list: std.ArrayList(Unit) = try .initCapacity(alloc, len);
 
         for (spans, 0..) |span, span_index| {
+            if (ascii(span.text)) {
+                try appendAscii(&list, alloc, span.text, @intCast(span_index), ctx);
+                continue;
+            }
             var iter = ctx.graphemeIterator(span.text);
             while (iter.next()) |grapheme| {
                 const char = grapheme.bytes(span.text);
@@ -211,6 +215,44 @@ pub const SoftwrapIterator = struct {
             .text = list.items,
             .line = &.{},
         };
+    }
+
+    fn ascii(bytes: []const u8) bool {
+        for (bytes) |byte| if (byte >= 0x80) return false;
+        return true;
+    }
+
+    /// Appends the units of ASCII text, where each byte is a grapheme except CR LF.
+    fn appendAscii(
+        list: *std.ArrayList(Unit),
+        alloc: Allocator,
+        text: []const u8,
+        span: u32,
+        ctx: vxfw.DrawContext,
+    ) Allocator.Error!void {
+        var i: usize = 0;
+        while (i < text.len) : (i += 1) {
+            const start: u32 = @intCast(i);
+            switch (text[i]) {
+                0x20 => try list.append(alloc, .{ .start = start, .span = span, .len = 1, .width = 1, .kind = .blank }),
+                0x21...0x7e => try list.append(alloc, .{ .start = start, .span = span, .len = 1, .width = 1, .kind = .other }),
+                '\t' => try list.appendNTimes(alloc, .{ .start = start, .span = span, .len = 0, .width = 1, .kind = .blank }, 8),
+                '\n' => try list.append(alloc, .{ .start = start, .span = span, .len = 1, .width = 0, .kind = .lf }),
+                '\r' => if (i + 1 < text.len and text[i + 1] == '\n') {
+                    try list.append(alloc, .{ .start = start, .span = span, .len = 2, .width = 0, .kind = .lf });
+                    i += 1;
+                } else {
+                    try list.append(alloc, .{ .start = start, .span = span, .len = 1, .width = 0, .kind = .cr });
+                },
+                else => try list.append(alloc, .{
+                    .start = start,
+                    .span = span,
+                    .len = 1,
+                    .width = @intCast(ctx.stringWidth(text[i..][0..1])),
+                    .kind = .other,
+                }),
+            }
+        }
     }
 
     fn deinit(self: *SoftwrapIterator) void {
