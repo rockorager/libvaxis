@@ -164,6 +164,8 @@ state: struct {
     cursor_secondary_hash: u64 = 0,
     /// A kitty graphics feature query was answered
     graphics_features_answered: bool = false,
+    /// resize started a synchronized update that the next render ends
+    sync_open: bool = false,
 } = .{},
 
 /// Initialize Vaxis with runtime options
@@ -198,6 +200,10 @@ pub fn deinit(self: *Vaxis, alloc: ?std.mem.Allocator, tty: *std.Io.Writer) void
 pub fn resetState(self: *Vaxis, tty: *std.Io.Writer) !void {
     // always show the cursor on state reset
     tty.writeAll(ctlseqs.show_cursor) catch {};
+    if (self.state.sync_open) {
+        try tty.writeAll(ctlseqs.sync_reset);
+        self.state.sync_open = false;
+    }
     tty.writeAll(ctlseqs.sgr_reset) catch {};
     if (self.screen.cursor_shape != .default) {
         // In many terminals, `.default` will set to the configured cursor shape. Others, it will
@@ -267,14 +273,27 @@ pub fn resetState(self: *Vaxis, tty: *std.Io.Writer) !void {
 /// resize allocates a slice of cells equal to the number of cells
 /// required to display the screen (ie width x height). Any previous screen is
 /// freed when resizing. The cursor will be sent to it's home position, a
-/// hardware clear-below-cursor will be sent, and the cursor will be hidden
+/// hardware clear-below-cursor will be sent, and the cursor will be hidden.
+/// The clear starts a synchronized update that the next render or resetState
+/// ends, so the terminal never shows the empty screen. A resize to the current
+/// size does nothing.
 pub fn resize(
     self: *Vaxis,
     alloc: std.mem.Allocator,
     tty: *std.Io.Writer,
     winsize: Winsize,
 ) !void {
+    self.screen.width_method = self.caps.unicode;
+    self.screen.image_placeholders = self.tmux;
+    if (winsize.cols == self.screen.width and
+        winsize.rows == self.screen.height and
+        winsize.x_pixel == self.screen.width_pix and
+        winsize.y_pixel == self.screen.height_pix) return;
     log.debug("resizing screen: width={d} height={d}", .{ winsize.cols, winsize.rows });
+    if (!self.state.sync_open) try tty.writeAll(ctlseqs.sync_set);
+    self.state.sync_open = true;
+    // Set first, so the next render ends the update even if this fails
+    self.refresh = true;
     for (self.screen_last.buf, 0..) |cell, i| {
         if (cell.image_id == 0 or cell.image_virtual) continue;
         try deletePlacement(tty, cell.image_id, @intCast(i + 1), self.tmux);
@@ -582,7 +601,10 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
 
     var started: bool = false;
     var sync_active: bool = false;
-    errdefer if (sync_active) tty.writeAll(ctlseqs.sync_reset) catch {};
+    errdefer if (sync_active) {
+        tty.writeAll(ctlseqs.sync_reset) catch {};
+        self.state.sync_open = false;
+    };
 
     const cursor_vis_changed = self.screen.cursor_vis != self.screen_last.cursor_vis;
     const cursor_shape_changed = self.screen.cursor_shape != self.screen_last.cursor_shape;
@@ -626,8 +648,9 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
             if (started_ptr.*) return;
             started_ptr.* = true;
             sync_active_ptr.* = true;
-            // Set up sync before we write anything
-            try io.writeAll(ctlseqs.sync_set);
+            // Set up sync before we write anything, unless resize did
+            if (!vx.state.sync_open) try io.writeAll(ctlseqs.sync_set);
+            vx.state.sync_open = true;
             // Send the cursor to 0,0
             try io.writeAll(ctlseqs.hide_cursor);
             if (vx.state.alt_screen)
@@ -1051,6 +1074,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
     }
 
     try tty.writeAll(ctlseqs.sync_reset);
+    self.state.sync_open = false;
     try tty.flush();
 }
 
@@ -3232,6 +3256,68 @@ test "resize: hides the cursor when the frame is left empty" {
         try std.testing.expect(show < hide);
 }
 
+test "resize: an unchanged size writes nothing" {
+    var env_map = try std.testing.environ.createMap(std.testing.allocator);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer writer.deinit();
+    defer vx.deinit(std.testing.allocator, &writer.writer);
+
+    const size: Winsize = .{ .rows = 3, .cols = 3, .x_pixel = 30, .y_pixel = 60 };
+    try vx.enterAltScreen(&writer.writer);
+    try vx.resize(std.testing.allocator, &writer.writer, size);
+    vx.window().writeCell(0, 0, .{ .char = .{ .grapheme = "a" } });
+    try vx.render(&writer.writer);
+    writer.clearRetainingCapacity();
+
+    try vx.resize(std.testing.allocator, &writer.writer, size);
+    try std.testing.expectEqualStrings("", writer.written());
+    try vx.render(&writer.writer);
+    try std.testing.expectEqualStrings("", writer.written());
+
+    // A change in pixel size alone is a resize.
+    try vx.resize(std.testing.allocator, &writer.writer, .{ .rows = 3, .cols = 3, .x_pixel = 60, .y_pixel = 120 });
+    try std.testing.expect(writer.written().len > 0);
+}
+
+test "resize: the screen is cleared inside the next frame" {
+    var env_map = try std.testing.environ.createMap(std.testing.allocator);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer writer.deinit();
+    defer vx.deinit(std.testing.allocator, &writer.writer);
+
+    try vx.enterAltScreen(&writer.writer);
+    writer.clearRetainingCapacity();
+    try vx.resize(std.testing.allocator, &writer.writer, .{ .rows = 3, .cols = 3, .x_pixel = 0, .y_pixel = 0 });
+    const resized = writer.written();
+    try std.testing.expect(std.mem.startsWith(u8, resized, ctlseqs.sync_set));
+    try std.testing.expect(std.mem.indexOf(u8, resized, ctlseqs.erase_below_cursor) != null);
+    try std.testing.expect(std.mem.indexOf(u8, resized, ctlseqs.sync_reset) == null);
+
+    // An empty frame still ends the synchronized update, without starting
+    // another.
+    writer.clearRetainingCapacity();
+    try vx.render(&writer.writer);
+    try std.testing.expect(std.mem.endsWith(u8, writer.written(), ctlseqs.sync_reset));
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), ctlseqs.sync_set) == null);
+
+    // A resize that fails partway still leaves the next render to end it.
+    var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .fail_index = 0 });
+    try std.testing.expectError(error.OutOfMemory, vx.resize(failing.allocator(), &writer.writer, .{ .rows = 5, .cols = 5, .x_pixel = 0, .y_pixel = 0 }));
+    writer.clearRetainingCapacity();
+    try vx.render(&writer.writer);
+    try std.testing.expect(std.mem.endsWith(u8, writer.written(), ctlseqs.sync_reset));
+
+    // Without a render, resetState ends it.
+    try vx.resize(std.testing.allocator, &writer.writer, .{ .rows = 4, .cols = 3, .x_pixel = 0, .y_pixel = 0 });
+    writer.clearRetainingCapacity();
+    try vx.resetState(&writer.writer);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), ctlseqs.sync_reset) != null);
+}
+
 test "loadImage: sends a PNG as it is, sized from its header" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
@@ -3532,7 +3618,7 @@ test "render: draws images with Unicode placeholders" {
     writer.clearRetainingCapacity();
 
     // Resizing deletes no placements, since placeholder cells have none
-    try vx.resize(alloc, &writer.writer, .{ .rows = 2, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    try vx.resize(alloc, &writer.writer, .{ .rows = 3, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
     try expectGraphics(&writer, &.{});
 }
 
@@ -3657,7 +3743,7 @@ test "render: places images incrementally" {
     try vx.render(&writer.writer);
     try expectGraphics(&writer, &.{"a=p,i=5,p=4,C=1,q=2"});
 
-    try vx.resize(alloc, &writer.writer, .{ .rows = 2, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    try vx.resize(alloc, &writer.writer, .{ .rows = 3, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
     try expectGraphics(&writer, &.{"a=d,d=i,i=5,p=4,q=2"});
 }
 
@@ -4219,7 +4305,7 @@ test "secondary cursors: resize releases the replaced screen's cursors" {
     const size: Winsize = .{ .rows = 3, .cols = 3, .x_pixel = 0, .y_pixel = 0 };
     try vx.resize(std.testing.allocator, &w.writer, size);
     try vx.addTerminalSecondaryCursor(std.testing.allocator, .{ .row = 1, .col = 1 });
-    try vx.resize(std.testing.allocator, &w.writer, size);
+    try vx.resize(std.testing.allocator, &w.writer, .{ .rows = 4, .cols = 3, .x_pixel = 0, .y_pixel = 0 });
     try std.testing.expectEqual(0, vx.screen.cursor_secondary.items.len);
     try vx.addTerminalSecondaryCursor(std.testing.allocator, .{ .row = 2, .col = 2 });
 }
