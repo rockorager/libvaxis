@@ -73,3 +73,23 @@ pub const Error = struct {
         unknown,
     };
 };
+
+/// The terminal's reply to a clipboard write
+pub const WriteStatus = enum {
+    /// The clipboard holds the data (DONE)
+    done,
+    /// The system or the user refused the write (EPERM)
+    denied,
+    /// The terminal can not write now (EBUSY)
+    busy,
+    /// The selection is not available (ENOSYS)
+    unavailable,
+    /// The terminal failed to store the data (EIO)
+    io,
+    /// The terminal could not read a packet (EINVAL)
+    invalid,
+    /// The data is larger than the terminal accepts (EFBIG)
+    too_large,
+    /// Any other status
+    unknown,
+};

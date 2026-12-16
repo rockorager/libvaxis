@@ -525,6 +525,36 @@ fn parseClipboard(self: *Parser, body: []const u8, alloc: std.mem.Allocator) !?E
     return .{ .clipboard_error = .{ .location = location, .status = status_kind } };
 }
 
+/// Returns the status of a clipboard write reply, or null when `body` is not
+/// one
+fn parseClipboardWrite(body: []const u8) ?clipboard.WriteStatus {
+    const meta_end = std.mem.indexOfScalar(u8, body, ';') orelse body.len;
+    var is_write = false;
+    var status: []const u8 = "";
+    var pairs = std.mem.splitScalar(u8, body[0..meta_end], ':');
+    while (pairs.next()) |pair| {
+        const eq = std.mem.indexOfScalar(u8, pair, '=') orelse continue;
+        const key = pair[0..eq];
+        const value = pair[eq + 1 ..];
+        if (std.mem.eql(u8, key, "type")) is_write = std.mem.eql(u8, value, "write");
+        if (std.mem.eql(u8, key, "status")) status = value;
+    }
+    if (!is_write) return null;
+    const statuses = [_]struct { []const u8, clipboard.WriteStatus }{
+        .{ "DONE", .done },
+        .{ "EPERM", .denied },
+        .{ "EBUSY", .busy },
+        .{ "ENOSYS", .unavailable },
+        .{ "EIO", .io },
+        .{ "EINVAL", .invalid },
+        .{ "EFBIG", .too_large },
+    };
+    for (statuses) |entry| {
+        if (std.mem.eql(u8, status, entry[0])) return entry[1];
+    }
+    return .unknown;
+}
+
 fn endClipboardRead(self: *Parser) void {
     if (self.clipboard_read) |*read| read.deinit();
     self.clipboard_read = null;
@@ -917,9 +947,13 @@ fn parseOsc(self: *Parser, input: []const u8, paste_allocator: ?std.mem.Allocato
             };
         },
         5522 => {
+            const body = sequence[semicolon_idx + 1 .. payload_end];
+            if (parseClipboardWrite(body)) |status| {
+                return .{ .event = .{ .clipboard_write = status }, .n = sequence.len };
+            }
             const alloc = paste_allocator orelse return null_event;
             return .{
-                .event = try self.parseClipboard(sequence[semicolon_idx + 1 .. payload_end], alloc),
+                .event = try self.parseClipboard(body, alloc),
                 .n = sequence.len,
             };
         },
@@ -1841,9 +1875,25 @@ test "parse: osc 5522 failed and malformed reads" {
         "\x1b]5522;type=read:status=DATA:mime=dGV4dC9wbGFpbg==;SGVsbG8s\x1b\\" ++
         "\x1b]5522;type=read:status=DONE\x1b\\", alloc, &events));
     try testing.expectEqual(.too_large, events[0].clipboard_error.status);
+}
 
-    // Write replies are not read replies.
-    try testing.expectEqual(0, try parseAll(&parser, "\x1b]5522;type=write:status=DONE\x1b\\", alloc, &events));
+test "parse: osc 5522 write replies" {
+    var parser: Parser = .{};
+    defer parser.deinit();
+    var events: [8]Event = undefined;
+
+    // Write replies need no allocator.
+    const count = try parseAll(&parser, "\x1b]5522;type=write:status=DONE\x1b\\" ++
+        "\x1b]5522;type=write:status=EPERM\x1b\\" ++
+        "\x1b]5522;type=write:status=EBUSY\x1b\\" ++
+        "\x1b]5522;type=write:status=ENOSYS\x1b\\" ++
+        "\x1b]5522;type=write:status=EIO\x1b\\" ++
+        "\x1b]5522;type=write:status=EINVAL\x1b\\" ++
+        "\x1b]5522;type=write:status=EFBIG\x1b\\" ++
+        "\x1b]5522;id=a1:type=write:status=EWHAT\x1b\\", null, &events);
+    try testing.expectEqual(8, count);
+    const want = [_]clipboard.WriteStatus{ .done, .denied, .busy, .unavailable, .io, .invalid, .too_large, .unknown };
+    for (want, events) |status, event| try testing.expectEqual(status, event.clipboard_write);
 }
 
 test "parse: focus_in" {
