@@ -170,7 +170,7 @@ pub fn handleCapture(self: *ScrollBars, ctx: *vxfw.EventContext, event: vxfw.Eve
                     // New scroll thumb position.
                     const new_thumb_top = mouse.row -| self.mouse_offset_into_thumb;
 
-                    if (self.scroll_view.heights != null) {
+                    if (self.scroll_view.knowsRows()) {
                         self.dragByRows(@intCast(@max(new_thumb_top, 0)));
                         return ctx.consumeAndRedraw();
                     }
@@ -568,7 +568,7 @@ pub fn draw(self: *ScrollBars, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surfa
     // 4. Draw the vertical scroll bar.
 
     if (self.draw_vertical_scrollbar) vertical: {
-        const thumb: Thumb = if (self.scroll_view.heights != null) rows: {
+        const thumb: Thumb = if (self.scroll_view.knowsRows()) rows: {
             const view = &self.scroll_view;
             const rows: Rows = .init(view, scroll_view_surface.size);
             if (rows.total <= rows.track) break :vertical;
