@@ -72,6 +72,13 @@ paste: struct {
     allocator: ?std.mem.Allocator = null,
 } = .{},
 
+/// The plain text of the last copy over OSC 5522, kept until the terminal
+/// replies, to send over OSC 52 if the terminal refuses the write
+pending_copy: ?struct {
+    alloc: std.mem.Allocator,
+    text: []u8,
+} = null,
+
 /// the screen we write to
 screen: Screen,
 /// The last screen we drew. We keep this so we can efficiently update on
@@ -178,6 +185,7 @@ pub fn init(io: std.Io, alloc: std.mem.Allocator, env_map: *std.process.Environ.
 /// application will be exiting anyways
 pub fn deinit(self: *Vaxis, alloc: ?std.mem.Allocator, tty: *std.Io.Writer) void {
     self.resetState(tty) catch {};
+    self.clearPendingCopy();
 
     if (alloc) |a| {
         self.screen.deinit(a);
@@ -1971,8 +1979,67 @@ pub fn freeImage(self: *Vaxis, tty: *std.Io.Writer, id: u32) void {
     };
 }
 
-/// Put `text` on the clipboard with OSC 52
-pub fn copyToSystemClipboard(_: *const Vaxis, tty: *std.Io.Writer, text: []const u8) !void {
+/// Put `content` on the clipboard. Plain text goes over OSC 52. Items go over
+/// the kitty clipboard protocol (OSC 5522) when the terminal supports it.
+/// Otherwise the first item with a text/plain type or alias goes over OSC 52,
+/// and the others are dropped.
+///
+/// A terminal can refuse an OSC 5522 write. When `alloc` is set, it keeps the
+/// plain text until the reply, and handleClipboardWrite sends the text over
+/// OSC 52 if the write failed. Pass each clipboard_write event to
+/// handleClipboardWrite. Only items use `alloc`, and it must outlive the
+/// reply. Each call drops the text that an earlier call kept.
+pub fn copyToSystemClipboard(self: *Vaxis, tty: *std.Io.Writer, alloc: ?std.mem.Allocator, content: clipboard.Copy) !void {
+    self.clearPendingCopy();
+    const items = switch (content) {
+        .text => |text| return writeOsc52(tty, text),
+        .mime => |items| items,
+    };
+    const plain = plainText(items);
+    if (!self.caps.clipboard) {
+        if (plain) |text| try writeOsc52(tty, text);
+        return;
+    }
+    if (alloc) |a| if (plain) |text| {
+        self.pending_copy = .{ .alloc = a, .text = try a.dupe(u8, text) };
+    };
+    errdefer self.clearPendingCopy();
+    try self.writeClipboard(tty, .clipboard, items);
+}
+
+/// Handles the terminal's reply to a write from copyToSystemClipboard. When
+/// the terminal refused the write, sends the plain text over OSC 52.
+pub fn handleClipboardWrite(self: *Vaxis, tty: *std.Io.Writer, status: clipboard.WriteStatus) !void {
+    const pending = self.pending_copy orelse return;
+    self.pending_copy = null;
+    defer pending.alloc.free(pending.text);
+    if (status != .done) try writeOsc52(tty, pending.text);
+}
+
+fn clearPendingCopy(self: *Vaxis) void {
+    const pending = self.pending_copy orelse return;
+    pending.alloc.free(pending.text);
+    self.pending_copy = null;
+}
+
+/// Returns the data of the first item with a text/plain type or alias
+fn plainText(items: []const clipboard.Item) ?[]const u8 {
+    for (items) |item| {
+        if (isPlainText(item.mime)) return item.data;
+        for (item.aliases) |alias| {
+            if (isPlainText(alias)) return item.data;
+        }
+    }
+    return null;
+}
+
+fn isPlainText(mime: []const u8) bool {
+    const prefix = "text/plain";
+    if (!std.ascii.startsWithIgnoreCase(mime, prefix)) return false;
+    return mime.len == prefix.len or mime[prefix.len] == ';';
+}
+
+fn writeOsc52(tty: *std.Io.Writer, text: []const u8) !void {
     try tty.writeAll(ctlseqs.osc52_clipboard_copy);
     try base64Encoder.encodeWriter(tty, text);
     try tty.writeAll("\x1b\\");
@@ -2562,7 +2629,7 @@ test "clipboard: paste events, reads and writes" {
     try std.testing.expectEqual(2, std.mem.count(u8, written, "mime=aW1hZ2UvcG5n;"));
     writer.clearRetainingCapacity();
 
-    try vx.copyToSystemClipboard(&writer.writer, "hello");
+    try vx.copyToSystemClipboard(&writer.writer, null, .{ .text = "hello" });
     try std.testing.expectEqualStrings("\x1b]52;c;aGVsbG8=\x1b\\", writer.written());
     writer.clearRetainingCapacity();
 
@@ -2584,6 +2651,79 @@ test "clipboard: paste events, reads and writes" {
     const want = try std.testing.allocator.alloc(u8, base64Encoder.calcSize(joined.len));
     defer std.testing.allocator.free(want);
     try std.testing.expectEqualStrings(base64Encoder.encode(want, joined), writer.written());
+}
+
+test "clipboard: copyToSystemClipboard picks OSC 5522 or OSC 52" {
+    var env = try std.testing.environ.createMap(std.testing.allocator);
+    defer env.deinit();
+    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env, .{});
+    var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer writer.deinit();
+    defer vx.deinit(std.testing.allocator, &writer.writer);
+    const alloc = std.testing.allocator;
+
+    const items: []const clipboard.Item = &.{
+        .{ .mime = "text/html", .data = "<b>hi</b>" },
+        .{ .mime = "text/markdown", .data = "**hi**", .aliases = &.{"text/plain;charset=utf-8"} },
+    };
+
+    // Without OSC 5522, the plain text goes over OSC 52.
+    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = items });
+    try std.testing.expectEqualStrings("\x1b]52;c;KipoaSoq\x1b\\", writer.written());
+    writer.clearRetainingCapacity();
+
+    // With no plain text, nothing is written.
+    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = items[0..1] });
+    try std.testing.expectEqualStrings("", writer.written());
+
+    // With OSC 5522, every item goes over it. A refused write falls back
+    // to OSC 52 once.
+    vx.caps.clipboard = true;
+    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = items });
+    try std.testing.expect(std.mem.startsWith(u8, writer.written(), "\x1b]5522;type=write\x1b\\"));
+    writer.clearRetainingCapacity();
+    try vx.handleClipboardWrite(&writer.writer, .denied);
+    try std.testing.expectEqualStrings("\x1b]52;c;KipoaSoq\x1b\\", writer.written());
+    writer.clearRetainingCapacity();
+    try vx.handleClipboardWrite(&writer.writer, .denied);
+    try std.testing.expectEqualStrings("", writer.written());
+
+    // A write that succeeds needs no fallback.
+    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = items });
+    writer.clearRetainingCapacity();
+    try vx.handleClipboardWrite(&writer.writer, .done);
+    try vx.handleClipboardWrite(&writer.writer, .denied);
+    try std.testing.expectEqualStrings("", writer.written());
+
+    // Plain text goes over OSC 52 and replaces a copy waiting for its reply.
+    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = items });
+    writer.clearRetainingCapacity();
+    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .text = "new" });
+    try vx.handleClipboardWrite(&writer.writer, .denied);
+    try std.testing.expectEqualStrings("\x1b]52;c;bmV3\x1b\\", writer.written());
+    writer.clearRetainingCapacity();
+
+    // Without an allocator, a refused write has no fallback.
+    try vx.copyToSystemClipboard(&writer.writer, null, .{ .mime = items });
+    writer.clearRetainingCapacity();
+    try vx.handleClipboardWrite(&writer.writer, .denied);
+    try std.testing.expectEqualStrings("", writer.written());
+
+    // A write that fails leaves no fallback behind.
+    var small: [8]u8 = undefined;
+    var fixed: std.Io.Writer = .fixed(&small);
+    try std.testing.expectError(error.WriteFailed, vx.copyToSystemClipboard(&fixed, alloc, .{ .mime = items }));
+    try std.testing.expect(vx.pending_copy == null);
+
+    // MIME types match without regard to case.
+    vx.caps.clipboard = false;
+    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = &.{.{ .mime = "Text/Plain", .data = "hi" }} });
+    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = &.{.{ .mime = "text/plainx", .data = "no" }} });
+    try std.testing.expectEqualStrings("\x1b]52;c;aGk=\x1b\\", writer.written());
+    vx.caps.clipboard = true;
+
+    // deinit frees a copy still waiting for its reply.
+    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = items });
 }
 
 /// A terminal that applies the subset of sequences `render` writes for ASCII text in the alternate

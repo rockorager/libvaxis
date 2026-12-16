@@ -284,7 +284,7 @@ fn handleCommand(self: *App, cmds: *vxfw.CommandList) Allocator.Error!void {
             .request_focus => |widget| self.wants_focus = widget,
             .copy_to_clipboard => |content| {
                 defer self.allocator.free(content);
-                self.vx.copyToSystemClipboard(self.tty.writer(), content) catch |err| {
+                self.vx.copyToSystemClipboard(self.tty.writer(), null, .{ .text = content }) catch |err| {
                     std.log.err("copy error: {}", .{err});
                 };
             },
