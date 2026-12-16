@@ -8,6 +8,8 @@ pub const Location = enum { clipboard, primary };
 pub const Item = struct {
     mime: []const u8,
     data: []const u8,
+    /// More MIME types for the same data. Only writes send them.
+    aliases: []const []const u8 = &.{},
 };
 
 /// The reply to a clipboard read. Free it with deinit, using the paste
