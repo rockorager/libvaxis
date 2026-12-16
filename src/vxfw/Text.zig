@@ -19,7 +19,13 @@ pub fn widget(self: *const Text) vxfw.Widget {
     return .{
         .userdata = @constCast(self),
         .drawFn = typeErasedDrawFn,
+        .measureFn = typeErasedMeasureFn,
     };
+}
+
+fn typeErasedMeasureFn(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Size {
+    const self: *const Text = @ptrCast(@alignCast(ptr));
+    return self.measure(ctx);
 }
 
 fn typeErasedDrawFn(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {

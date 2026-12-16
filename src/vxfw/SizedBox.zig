@@ -14,11 +14,21 @@ pub fn widget(self: *const SizedBox) vxfw.Widget {
     return .{
         .userdata = @constCast(self),
         .drawFn = typeErasedDrawFn,
+        .measureFn = typeErasedMeasureFn,
     };
 }
 
 fn typeErasedDrawFn(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
     const self: *const SizedBox = @ptrCast(@alignCast(ptr));
+    return self.child.draw(self.childContext(ctx));
+}
+
+fn typeErasedMeasureFn(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Size {
+    const self: *const SizedBox = @ptrCast(@alignCast(ptr));
+    return self.child.measure(self.childContext(ctx));
+}
+
+fn childContext(self: *const SizedBox, ctx: vxfw.DrawContext) vxfw.DrawContext {
     const max: vxfw.MaxSize = .{
         .width = if (ctx.max.width) |max_w| max_w else self.size.width,
         .height = if (ctx.max.height) |max_h| max_h else self.size.height,
@@ -27,7 +37,7 @@ fn typeErasedDrawFn(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw
         .width = @min(@max(ctx.min.width, self.size.width), max.width.?),
         .height = @min(@max(ctx.min.height, self.size.height), max.height.?),
     };
-    return self.child.draw(ctx.withConstraints(min, max));
+    return ctx.withConstraints(min, max);
 }
 
 test SizedBox {

@@ -42,9 +42,9 @@ pub fn draw(self: *const FlexRow, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Su
     var total_flex: u16 = 0;
     for (self.children, 0..) |child, i| {
         if (child.flex == 0) {
-            const surf = try child.widget.draw(layout_ctx);
-            first_pass_width += surf.size.width;
-            size_list[i] = surf.size.width;
+            const size = try child.widget.measure(layout_ctx);
+            first_pass_width += size.width;
+            size_list[i] = size.width;
         }
         total_flex += child.flex;
     }

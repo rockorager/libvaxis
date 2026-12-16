@@ -44,6 +44,7 @@ pub fn widget(self: *const Padding) vxfw.Widget {
     return .{
         .userdata = @constCast(self),
         .drawFn = typeErasedDrawFn,
+        .measureFn = typeErasedMeasureFn,
     };
 }
 
@@ -52,7 +53,25 @@ fn typeErasedDrawFn(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw
     return self.draw(ctx);
 }
 
-pub fn draw(self: *const Padding, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
+fn typeErasedMeasureFn(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Size {
+    const self: *const Padding = @ptrCast(@alignCast(ptr));
+    return self.measure(ctx);
+}
+
+/// The size `draw` returns.
+pub fn measure(self: *const Padding, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Size {
+    return self.outer(try self.child.measure(self.childContext(ctx)));
+}
+
+fn outer(self: *const Padding, child: vxfw.Size) vxfw.Size {
+    const pad = self.padding;
+    return .{
+        .width = child.width + (pad.right + pad.left),
+        .height = child.height + (pad.top + pad.bottom),
+    };
+}
+
+fn childContext(self: *const Padding, ctx: vxfw.DrawContext) vxfw.DrawContext {
     const pad = self.padding;
     if (pad.left > 0 or pad.right > 0)
         std.debug.assert(ctx.max.width != null);
@@ -76,8 +95,12 @@ pub fn draw(self: *const Padding, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Su
         .width = max_width,
         .height = max_height,
     };
+    return ctx.withConstraints(inner_min, inner_max);
+}
 
-    const child_surface = try self.child.draw(ctx.withConstraints(inner_min, inner_max));
+pub fn draw(self: *const Padding, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
+    const pad = self.padding;
+    const child_surface = try self.child.draw(self.childContext(ctx));
 
     const children = try ctx.arena.alloc(vxfw.SubSurface, 1);
     children[0] = .{
@@ -86,10 +109,7 @@ pub fn draw(self: *const Padding, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Su
         .origin = .{ .row = pad.top, .col = pad.left },
     };
 
-    const size: vxfw.Size = .{
-        .width = child_surface.size.width + (pad.right + pad.left),
-        .height = child_surface.size.height + (pad.top + pad.bottom),
-    };
+    const size = self.outer(child_surface.size);
 
     // Create the padding surface
     return .{

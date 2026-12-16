@@ -37,12 +37,37 @@ pub fn widget(self: *const Border) vxfw.Widget {
     return .{
         .userdata = @constCast(self),
         .drawFn = typeErasedDrawFn,
+        .measureFn = typeErasedMeasureFn,
     };
 }
 
 fn typeErasedDrawFn(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
     const self: *const Border = @ptrCast(@alignCast(ptr));
     return self.draw(ctx);
+}
+
+fn typeErasedMeasureFn(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Size {
+    const self: *const Border = @ptrCast(@alignCast(ptr));
+    const child = try self.child.measure(self.childContext(ctx));
+    return .{ .width = child.width + self.across(), .height = child.height + self.down() };
+}
+
+fn across(self: *const Border) u16 {
+    return @as(u16, @intFromBool(self.sides.left)) + @intFromBool(self.sides.right);
+}
+
+fn down(self: *const Border) u16 {
+    return @as(u16, @intFromBool(self.sides.top)) + @intFromBool(self.sides.bottom);
+}
+
+fn childContext(self: *const Border, ctx: vxfw.DrawContext) vxfw.DrawContext {
+    return ctx.withConstraints(
+        .{ .width = ctx.min.width -| self.across(), .height = ctx.min.height -| self.down() },
+        .{
+            .width = if (ctx.max.width) |width| width -| self.across() else null,
+            .height = if (ctx.max.height) |height| height -| self.down() else null,
+        },
+    );
 }
 
 /// If Border has a bounded maximum size, it will shrink the maximum size to account for the border
@@ -52,19 +77,7 @@ pub fn draw(self: *const Border, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Sur
     const sides = self.sides;
     const left: u16 = @intFromBool(sides.left);
     const top: u16 = @intFromBool(sides.top);
-    const across: u16 = left + @intFromBool(sides.right);
-    const down: u16 = top + @intFromBool(sides.bottom);
-
-    const min_width: u16 = ctx.min.width -| across;
-    const min_height: u16 = ctx.min.height -| down;
-    const max_width: ?u16 = if (ctx.max.width) |width| width -| across else null;
-    const max_height: ?u16 = if (ctx.max.height) |height| height -| down else null;
-
-    const child_ctx = ctx.withConstraints(
-        .{ .width = min_width, .height = min_height },
-        .{ .width = max_width, .height = max_height },
-    );
-    const child = try self.child.draw(child_ctx);
+    const child = try self.child.draw(self.childContext(ctx));
 
     const children = try ctx.arena.alloc(vxfw.SubSurface, 1);
     children[0] = .{
@@ -73,7 +86,7 @@ pub fn draw(self: *const Border, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Sur
         .surface = child,
     };
 
-    const size: vxfw.Size = .{ .width = child.size.width + across, .height = child.size.height + down };
+    const size: vxfw.Size = .{ .width = child.size.width + self.across(), .height = child.size.height + self.down() };
 
     var surf = try vxfw.Surface.initWithChildren(ctx.arena, self.widget(), size, children);
 
