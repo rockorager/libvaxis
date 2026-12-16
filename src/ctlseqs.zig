@@ -17,6 +17,19 @@ pub const csi_u_query = "\x1b[?u";
 pub const kitty_graphics_query_id: u32 = std.math.maxInt(u32);
 /// The image id of every kitty graphics feature query. Apps must not use it.
 pub const kitty_graphics_feature_query_id: u32 = kitty_graphics_query_id - 1;
+/// The image id of the graphics probes. Apps must not use it.
+pub const kitty_graphics_probe_id: u32 = kitty_graphics_query_id - 2;
+/// Probes for terminals that answer no feature query. Each one uses a
+/// feature on a 1x1 image and replies OK when the feature works: the frame
+/// (a=f) for animation, and the virtual placement (U=1, reply with p=1) for
+/// placeholders. The first and last commands store and delete the image
+/// without a reply.
+pub const kitty_graphics_probes = [_][]const u8{
+    std.fmt.comptimePrint("\x1b_Ga=t,i={d},s=1,v=1,f=24,q=2;AAAA\x1b\\", .{kitty_graphics_probe_id}),
+    std.fmt.comptimePrint("\x1b_Ga=f,i={d},s=1,v=1,f=24;AAAA\x1b\\", .{kitty_graphics_probe_id}),
+    std.fmt.comptimePrint("\x1b_Ga=p,i={d},p=1,U=1,c=1,r=1,C=1\x1b\\", .{kitty_graphics_probe_id}),
+    std.fmt.comptimePrint("\x1b_Ga=d,d=I,i={d},q=2\x1b\\", .{kitty_graphics_probe_id}),
+};
 /// The spec's query: a 1x1 RGB image. A query with no image data gets
 /// EINVAL.
 pub const kitty_graphics_query = std.fmt.comptimePrint(

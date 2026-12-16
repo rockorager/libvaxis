@@ -560,6 +560,14 @@ fn endClipboardRead(self: *Parser) void {
     self.clipboard_read = null;
 }
 
+fn hasKey(keys: []const u8, key: u8) bool {
+    var it = std.mem.splitScalar(u8, keys, ',');
+    while (it.next()) |pair| {
+        if (pair.len > 1 and pair[0] == key and pair[1] == '=') return true;
+    }
+    return false;
+}
+
 fn decodeBase64(alloc: std.mem.Allocator, text: []const u8) ![]u8 {
     const decoder = std.base64.standard.Decoder;
     const out = try alloc.alloc(u8, try decoder.calcSizeForSlice(text));
@@ -751,6 +759,17 @@ inline fn parseApc(input: []const u8) Result {
             };
             if (query and reply.image_id == ctlseqs.kitty_graphics_feature_query_id) {
                 const features = kitty.Features.fromReply(reply.keys) orelse return .{ .event = null, .n = sequence.len };
+                return .{ .event = .{ .cap_kitty_graphics_features = features }, .n = sequence.len };
+            }
+            if (query and reply.image_id == ctlseqs.kitty_graphics_probe_id) {
+                if (reply.result != .ok) return .{ .event = null, .n = sequence.len };
+                // The frame's reply carries its number in r
+                const features: kitty.Features = if (reply.placement_id != null)
+                    .{ .placeholders = true }
+                else if (hasKey(reply.keys, 'r'))
+                    .{ .animation = true }
+                else
+                    return .{ .event = null, .n = sequence.len };
                 return .{ .event = .{ .cap_kitty_graphics_features = features }, .n = sequence.len };
             }
             return .{ .event = .{ .graphics_reply = reply.status() }, .n = sequence.len };
@@ -2773,6 +2792,11 @@ test "parse: graphics replies" {
         .{ "\x1b_Gi=4294967294,e=T,C=1,U=1;OK\x1b\\", .{ .cap_kitty_graphics_features = .{ .placeholders = true } } },
         .{ "\x1b_Gi=4294967294;EINVAL:bad\x1b\\", null },
         .{ "\x1b_Gi=4294967294;OK\x1b\\", null },
+        .{ "\x1b_Gi=4294967293;OK\x1b\\", null },
+        .{ "\x1b_Gi=4294967293,r=2;OK\x1b\\", .{ .cap_kitty_graphics_features = .{ .animation = true } } },
+        .{ "\x1b_Gi=4294967293,p=1;OK\x1b\\", .{ .cap_kitty_graphics_features = .{ .placeholders = true } } },
+        .{ "\x1b_Gi=4294967293;EINVAL:bad\x1b\\", null },
+        .{ "\x1b_Gi=4294967293,p=1;ENOENT:gone\x1b\\", null },
         .{ "\x1b_Gi=4294967295,I=3;OK\x1b\\", .{ .graphics_reply = .{ .image_id = 4294967295, .image_number = 3 } } },
         .{ "\x1b_Gi=4294967294,I=3;OK\x1b\\", .{ .graphics_reply = .{ .image_id = 4294967294, .image_number = 3 } } },
         .{ "\x1b_Gi=7\x1b\\", null },
