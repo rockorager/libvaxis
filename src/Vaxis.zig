@@ -1394,7 +1394,7 @@ pub fn transmit(
     if (opts.id) |id| if (id == 0 or id >= ctlseqs.kitty_graphics_feature_query_id or opts.number != null)
         return error.InvalidImageId;
 
-    var t = transmission(opts);
+    var t = self.transmission(opts);
     const payload = try encodePayload(alloc, source, &t, opts.format, opts.width, opts.height, opts.compress);
     defer payload.deinit(alloc);
     return self.sendTransmission(tty, t, payload.encoded, opts);
@@ -1547,13 +1547,15 @@ pub fn composeFrames(self: *Vaxis, tty: *std.Io.Writer, img: Image, opts: kitty.
     try tty.flush();
 }
 
-fn transmission(opts: TransmitOptions) kitty.Transmission {
+fn transmission(self: *const Vaxis, opts: TransmitOptions) kitty.Transmission {
     return .{
         .format = graphicsFormat(opts.format),
         // A PNG's size comes from its header
         .width = if (opts.format == .png) null else opts.width,
         .height = if (opts.format == .png) null else opts.height,
-        .hints = .{ .transient = opts.transient },
+        .hints = .{
+            .transient = opts.transient and self.caps.kitty_graphics_features.transient_hint,
+        },
     };
 }
 
@@ -1629,7 +1631,7 @@ pub fn transmitPreEncodedImage(
 ) !Image {
     if (!self.caps.kitty_graphics) return error.NoGraphicsCapability;
     const opts: TransmitOptions = .{ .format = format, .width = width, .height = height };
-    return self.sendTransmission(tty, transmission(opts), bytes, opts);
+    return self.sendTransmission(tty, self.transmission(opts), bytes, opts);
 }
 
 /// Transmit an image: for `.png`, `bytes` is a PNG file, and for `.rgb` and
@@ -3412,9 +3414,16 @@ test "transmit: sources and options" {
     try std.testing.expectEqualStrings("\x1b_Gf=24,s=3,v=2,S=10,O=20,i=16777473,t=f,q=1;L3RtcC94LnBuZw==\x1b\\", writer.written());
     writer.clearRetainingCapacity();
 
+    // N=1 goes only to a terminal that advertises the transient hint
     _ = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .transient = true });
-    try std.testing.expectEqualStrings("\x1b_Gf=24,s=1,v=1,i=16777474,N=1,q=1;AAAA\x1b\\", writer.written());
+    try std.testing.expectEqualStrings("\x1b_Gf=24,s=1,v=1,i=16777474,q=1;AAAA\x1b\\", writer.written());
     writer.clearRetainingCapacity();
+
+    vx.caps.kitty_graphics_features.transient_hint = true;
+    _ = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .transient = true });
+    try std.testing.expectEqualStrings("\x1b_Gf=24,s=1,v=1,i=16777475,N=1,q=1;AAAA\x1b\\", writer.written());
+    writer.clearRetainingCapacity();
+    vx.caps.kitty_graphics_features.transient_hint = false;
 
     const numbered = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .number = 7 });
     try std.testing.expectEqualStrings("\x1b_Gf=24,s=1,v=1,I=7;AAAA\x1b\\", writer.written());
@@ -3433,9 +3442,9 @@ test "transmit: sources and options" {
     _ = try vx.transmit(alloc, &writer.writer, .{ .shared_memory = .{ .path = "/tmp/x.png", .offset = 4 } }, .{ .format = .rgba, .width = 1, .height = 1, .quiet = .none });
     _ = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .png, .width = 1, .height = 1 });
     try std.testing.expectEqualStrings(
-        "\x1b_Gf=100,i=16777475,t=t,q=2;L3RtcC94LnBuZw==\x1b\\" ++
-            "\x1b_Gf=32,s=1,v=1,O=4,i=16777476,t=s,q=0;L3RtcC94LnBuZw==\x1b\\" ++
-            "\x1b_Gf=100,i=16777477,q=1;AAAA\x1b\\",
+        "\x1b_Gf=100,i=16777476,t=t,q=2;L3RtcC94LnBuZw==\x1b\\" ++
+            "\x1b_Gf=32,s=1,v=1,O=4,i=16777477,t=s,q=0;L3RtcC94LnBuZw==\x1b\\" ++
+            "\x1b_Gf=100,i=16777478,q=1;AAAA\x1b\\",
         writer.written(),
     );
     writer.clearRetainingCapacity();
@@ -3446,12 +3455,12 @@ test "transmit: sources and options" {
 
     const pixels: [64 * 64 * 4]u8 = @splat(0x7f);
     _ = try vx.transmit(alloc, &writer.writer, .{ .bytes = &pixels }, .{ .format = .rgba, .width = 64, .height = 64, .compress = true });
-    try expectCompressed(alloc, writer.written(), "f=32,s=64,v=64,o=z,i=16777478,q=1", &pixels);
+    try expectCompressed(alloc, writer.written(), "f=32,s=64,v=64,o=z,i=16777479,q=1", &pixels);
     writer.clearRetainingCapacity();
 
     const png = "\x89PNG\r\n\x1a\n" ++ "not really a png";
     _ = try vx.transmit(alloc, &writer.writer, .{ .bytes = png }, .{ .format = .png, .width = 1, .height = 1, .compress = true });
-    try expectCompressed(alloc, writer.written(), std.fmt.comptimePrint("f=100,S={d},o=z,i=16777479,q=1", .{png.len}), png);
+    try expectCompressed(alloc, writer.written(), std.fmt.comptimePrint("f=100,S={d},o=z,i=16777480,q=1", .{png.len}), png);
 }
 
 /// Checks that `written` is one transmit command with `keys`, whose payload

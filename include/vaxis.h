@@ -556,7 +556,8 @@ void vaxis_runtime_free_transmitted_image(vaxis_runtime *runtime,
 /* `format` is a vaxis_image_format. `size` and `offset` select part of a file
  * or shared memory object, and 0 means none. `compress` sends BYTES
  * zlib-compressed. `transient` tells the terminal the image is shown
- * briefly. `quiet` is 0 for every reply, 1 for errors only (the default
+ * briefly (only when VAXIS_GRAPHICS_FEATURE_TRANSIENT_HINT is enabled).
+ * `quiet` is 0 for every reply, 1 for errors only (the default
  * elsewhere), and 2 for none. */
 typedef struct {
   int32_t source;
