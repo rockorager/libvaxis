@@ -212,6 +212,7 @@ fn transmitRegion(h: *Harness) !Result {
 
 fn transmitTransient(h: *Harness) !Result {
     if (!h.vx.caps.kitty_graphics) return no_graphics;
+    if (!h.vx.caps.kitty_graphics_features.transient_hint) return .{ .skip = "transient_hint is disabled" };
     const pixels: [4 * 4 * 4]u8 = @splat(0x80);
     const img = try h.vx.transmit(h.arena, h.writer(), .{ .bytes = &pixels }, .{ .format = .rgba, .width = 4, .height = 4, .transient = true });
     defer h.vx.freeImage(h.writer(), img.id);
