@@ -766,7 +766,7 @@ fn drawBuilder(self: *ScrollView, ctx: vxfw.DrawContext, builder: Builder) Alloc
             // unbounded drawing in scrollable areas
             self.scroll.top = self.cursor;
             self.scroll.vertical_offset = 0;
-            child_list.deinit(ctx.arena);
+            child_list.clearRetainingCapacity();
             try child_list.append(ctx.arena, .{
                 .origin = .{ .col = 0 - @as(i17, @intCast(self.scroll.left)), .row = 0 },
                 .surface = sub.surface,
