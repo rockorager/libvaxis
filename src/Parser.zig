@@ -1131,7 +1131,6 @@ inline fn parseCsi(input: []const u8, text_buf: []u8, cursor_position_requests: 
         'M', 'm' => return parseMouse(sequence, input),
         'c' => {
             // Primary DA (CSI ? Pm c)
-            std.debug.assert(sequence.len >= 4); // ESC [ ? c == 4 bytes
             switch (input[2]) {
                 '?' => return .{ .event = .cap_da1, .n = sequence.len },
                 else => return null_event,
@@ -1391,7 +1390,8 @@ inline fn parseMouse(input: []const u8, full_input: []const u8) Result {
     if (button_mask & mouse_bits.leave > 0)
         return .{ .event = .mouse_leave, .n = if (xterm) 6 else input.len };
 
-    const button: Mouse.Button = @fromBackingInt(@intCast(button_mask & mouse_bits.buttons));
+    // The button mask also admits values 192–195, which are not valid buttons.
+    const button = std.enums.fromInt(Mouse.Button, button_mask & mouse_bits.buttons) orelse return null_event;
     const motion = button_mask & mouse_bits.motion > 0;
     const shift = button_mask & mouse_bits.shift > 0;
     const alt = button_mask & mouse_bits.alt > 0;
@@ -2500,6 +2500,20 @@ test "parse(csi): primary da" {
 
     try testing.expectEqual(expected.n, result.n);
     try testing.expectEqual(expected.event, result.event);
+}
+
+test "parse(csi): ignore bare CSI c and unknown mouse buttons" {
+    var parser: Parser = .{};
+
+    for ([_][]const u8{
+        "\x1b[c",
+        "\x1b[<192;1;1M",
+        "\x1b[M\xe0\x21\x21",
+    }) |input| {
+        const result = try parser.parse(input, null);
+        try testing.expectEqual(null, result.event);
+        try testing.expect(result.n > 0);
+    }
 }
 
 test "parse(csi): dsr" {
