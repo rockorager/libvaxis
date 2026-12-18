@@ -1131,7 +1131,7 @@ inline fn parseCsi(input: []const u8, text_buf: []u8, cursor_position_requests: 
         'M', 'm' => return parseMouse(sequence, input),
         'c' => {
             // Primary DA (CSI ? Pm c)
-            std.debug.assert(sequence.len >= 4); // ESC [ ? c == 4 bytes
+            if (sequence.len < 4) return null_event; // ESC [ ? c == 4 bytes
             switch (input[2]) {
                 '?' => return .{ .event = .cap_da1, .n = sequence.len },
                 else => return null_event,
@@ -1366,19 +1366,19 @@ fn parseModifiedKey(fields: *std.mem.SplitIterator(u8, .scalar), n: usize) Resul
 
 /// Parse a mouse event
 inline fn parseMouse(input: []const u8, full_input: []const u8) Result {
-    const null_event: Result = .{ .event = null, .n = input.len };
+    const xterm = input.len == 3 and input[2] == 'M' and full_input.len >= 6;
+    const n: usize = if (xterm) 6 else input.len;
+    const null_event: Result = .{ .event = null, .n = n };
 
     var button_mask: u16 = undefined;
     var px: i16 = undefined;
     var py: i16 = undefined;
-    var xterm: bool = undefined;
-    if (input.len == 3 and (input[2] == 'M') and full_input.len >= 6) {
-        xterm = true;
+    if (xterm) {
+        if (full_input[3] < 32 or full_input[4] < 32 or full_input[5] < 32) return null_event;
         button_mask = full_input[3] - 32;
         px = full_input[4] - 32;
         py = full_input[5] - 32;
     } else if (input.len >= 4 and input[2] == '<') {
-        xterm = false;
         const delim1 = std.mem.indexOfScalarPos(u8, input, 3, ';') orelse return null_event;
         button_mask = parseParam(u16, input[3..delim1], null) orelse return null_event;
         const delim2 = std.mem.indexOfScalarPos(u8, input, delim1 + 1, ';') orelse return null_event;
@@ -1389,9 +1389,10 @@ inline fn parseMouse(input: []const u8, full_input: []const u8) Result {
     }
 
     if (button_mask & mouse_bits.leave > 0)
-        return .{ .event = .mouse_leave, .n = if (xterm) 6 else input.len };
+        return .{ .event = .mouse_leave, .n = n };
 
-    const button: Mouse.Button = @fromBackingInt(@intCast(button_mask & mouse_bits.buttons));
+    const button: Mouse.Button =
+        std.enums.fromInt(Mouse.Button, button_mask & mouse_bits.buttons) orelse return null_event;
     const motion = button_mask & mouse_bits.motion > 0;
     const shift = button_mask & mouse_bits.shift > 0;
     const alt = button_mask & mouse_bits.alt > 0;
@@ -1423,7 +1424,7 @@ inline fn parseMouse(input: []const u8, full_input: []const u8) Result {
             break :blk .press;
         },
     };
-    return .{ .event = .{ .mouse = mouse }, .n = if (xterm) 6 else input.len };
+    return .{ .event = .{ .mouse = mouse }, .n = n };
 }
 
 test "parse: single xterm keypress" {
@@ -2502,6 +2503,13 @@ test "parse(csi): primary da" {
     try testing.expectEqual(expected.event, result.event);
 }
 
+test "parse(csi): ignore a primary da request" {
+    var parser: Parser = .{};
+    const result = try parser.parse("\x1b[c", null);
+    try testing.expectEqual(3, result.n);
+    try testing.expectEqual(null, result.event);
+}
+
 test "parse(csi): dsr" {
     var buf: [1]u8 = undefined;
     {
@@ -2577,6 +2585,41 @@ test "parse(csi): mouse (negative)" {
     try testing.expectEqual(expected.event, result.event);
 }
 
+test "parse(csi): xterm mouse payload below the encoding offset" {
+    var parser: Parser = .{};
+    for ([_][]const u8{
+        "\x1b[M\x00\x21\x21",
+        "\x1b[M\x20\x1f\x21",
+        "\x1b[M\x20\x21\x1f",
+    }) |input| {
+        const result = try parser.parse(input, null);
+        try testing.expectEqual(input.len, result.n);
+        try testing.expectEqual(null, result.event);
+    }
+}
+
+test "parse(csi): xterm mouse unknown button" {
+    var parser: Parser = .{};
+    const input = "\x1b[M\xe0\x21\x21";
+    const result = try parser.parse(input ++ "a", null);
+    try testing.expectEqual(input.len, result.n);
+    try testing.expectEqual(null, result.event);
+}
+
+test "parse(csi): sgr mouse unknown button" {
+    var parser: Parser = .{};
+    for ([_][]const u8{
+        "\x1b[<192;1;1M",
+        "\x1b[<193;1;1M",
+        "\x1b[<194;1;1M",
+        "\x1b[<195;1;1m",
+    }) |input| {
+        const result = try parser.parse(input, null);
+        try testing.expectEqual(input.len, result.n);
+        try testing.expectEqual(null, result.event);
+    }
+}
+
 test "parse(csi): xterm mouse" {
     var buf: [1]u8 = undefined;
     const input = "\x1b[M\x20\x21\x21";
@@ -2594,6 +2637,17 @@ test "parse(csi): xterm mouse" {
 
     try testing.expectEqual(expected.n, result.n);
     try testing.expectEqual(expected.event, result.event);
+}
+
+test "parse(csi): a short xterm mouse prefix does not wait for keystrokes" {
+    // Alt+[ followed by M can also produce CSI M.
+    var parser: Parser = .{};
+    const input = "\x1b[M !";
+    for (3..input.len + 1) |len| {
+        const result = try parser.parse(input[0..len], null);
+        try testing.expectEqual(3, result.n);
+        try testing.expectEqual(null, result.event);
+    }
 }
 
 test "parse: disambiguate shift + space" {
