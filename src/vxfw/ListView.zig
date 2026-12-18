@@ -932,6 +932,34 @@ test "ListView: uneven scroll" {
     try std.testing.expectEqual(4, surface.children.len);
 }
 
+test "ListView: cursor on a child exactly as tall as the viewport" {
+    const one: Text = .{ .text = "one" };
+    const tall: Text = .{ .text = "0\n1\n2\n3" };
+
+    var list_view: ListView = .{
+        .children = .{ .slice = &.{ one.widget(), tall.widget() } },
+    };
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    vxfw.DrawContext.init(.unicode);
+    const draw_ctx: vxfw.DrawContext = .{
+        .arena = arena.allocator(),
+        .min = .{},
+        .max = .{ .width = 8, .height = 4 },
+        .cell_size = .{ .width = 10, .height = 20 },
+    };
+
+    list_view.cursor = 1;
+    list_view.ensureScroll();
+    try std.testing.expect(list_view.scroll.linesDown(1));
+
+    const surface = try list_view.draw(draw_ctx);
+    try std.testing.expectEqual(1, list_view.scroll.top);
+    try std.testing.expectEqual(0, list_view.scroll.offset);
+    try std.testing.expectEqual(1, surface.children.len);
+}
+
 test "refAllDecls" {
     std.testing.refAllDecls(@This());
 }

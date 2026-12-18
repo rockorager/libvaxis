@@ -1572,6 +1572,34 @@ test "ScrollView: row cache measures images as they draw" {
     try std.testing.expectEqual(8, view.rowsBefore(2, 20));
 }
 
+test "ScrollView: cursor on a child exactly as tall as the viewport" {
+    const one: Text = .{ .text = "one" };
+    const tall: Text = .{ .text = "0\n1\n2\n3" };
+
+    var scroll_view: ScrollView = .{
+        .children = .{ .slice = &.{ one.widget(), tall.widget() } },
+    };
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    vxfw.DrawContext.init(.unicode);
+    const draw_ctx: vxfw.DrawContext = .{
+        .arena = arena.allocator(),
+        .min = .{},
+        .max = .{ .width = 8, .height = 4 },
+        .cell_size = .{ .width = 10, .height = 20 },
+    };
+
+    scroll_view.cursor = 1;
+    scroll_view.ensureScroll();
+    try std.testing.expect(scroll_view.scroll.linesDown(1));
+
+    const surface = try scroll_view.draw(draw_ctx);
+    try std.testing.expectEqual(1, scroll_view.scroll.top);
+    try std.testing.expectEqual(0, scroll_view.scroll.vertical_offset);
+    try std.testing.expectEqual(1, surface.children.len);
+}
+
 test "refAllDecls" {
     std.testing.refAllDecls(@This());
 }
