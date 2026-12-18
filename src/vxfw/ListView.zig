@@ -478,7 +478,7 @@ fn drawBuilder(self: *ListView, ctx: vxfw.DrawContext, builder: Builder) Allocat
             // unbounded drawing in scrollable areas
             self.scroll.top = self.cursor;
             self.scroll.offset = 0;
-            child_list.deinit(ctx.arena);
+            child_list.clearRetainingCapacity();
             try child_list.append(ctx.arena, .{
                 .origin = .{ .col = 0, .row = 0 },
                 .surface = sub.surface,
