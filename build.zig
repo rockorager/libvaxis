@@ -252,6 +252,23 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(tests);
     tests_step.dependOn(&tests_run.step);
 
+    if (target.result.os.tag == .macos or target.result.os.tag == .linux) {
+        const fixture = b.addExecutable(.{
+            .name = "app-pty-fixture",
+            .use_llvm = use_llvm,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/testing/app_pty.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "vaxis", .module = vaxis_mod }},
+            }),
+        });
+        const run_pty = b.addSystemCommand(&.{"python3"});
+        run_pty.addFileArg(b.path("src/testing/app_pty.py"));
+        run_pty.addArtifactArg(fixture);
+        b.step("test-pty", "Run controlling-PTY integration tests (requires Python 3)").dependOn(&run_pty.step);
+    }
+
     // C API tests: Zig unit tests plus a C program linked against the
     // static library
     // The tests also import include/vaxis.h, translated to Zig, to check
