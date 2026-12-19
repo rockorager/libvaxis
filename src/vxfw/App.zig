@@ -161,6 +161,8 @@ pub fn run(self: *App, widget: vxfw.Widget, opts: Options) anyerror!void {
         // Update the focus handler list
         try focus_handler.update(self.allocator, surface);
         try self.render(surface, focus_handler.focused_widget);
+        try self.deliverPendingPaste(&ctx, &focus_handler);
+        if (ctx.quit) return;
     }
 }
 
@@ -172,6 +174,18 @@ fn updateFocus(self: *App, ctx: *vxfw.EventContext, handler: *FocusHandler) anye
     }
 }
 
+fn deliverPendingPaste(self: *App, ctx: *vxfw.EventContext, focus: *FocusHandler) !void {
+    const text = focus.pending_paste orelse return;
+    focus.pending_paste = null;
+    {
+        defer resetEventState(ctx);
+        defer self.allocator.free(text);
+        try focus.handleEvent(ctx, .{ .paste = text });
+        try self.handleCommand(&ctx.cmds);
+    }
+    try self.updateFocus(ctx, focus);
+}
+
 fn dispatchEvents(
     self: *App,
     loop: *EventLoop,
@@ -181,11 +195,9 @@ fn dispatchEvents(
 ) !void {
     // Bound the batch so continuously arriving input cannot starve frames
     // or timers. tryEvent releases the queue mutex before handlers run.
+    if (focus_handler.pending_paste != null) return;
     for (0..loop.queue.buf.len) |_| {
-        const event: vxfw.Event = if (focus_handler.pending_paste) |text| blk: {
-            focus_handler.pending_paste = null;
-            break :blk .{ .paste = text };
-        } else (loop.tryEvent() catch |err| switch (err) {
+        const event = (loop.tryEvent() catch |err| switch (err) {
             error.EndOfStream => {
                 ctx.quit = true;
                 return;
@@ -209,12 +221,12 @@ fn dispatchEvents(
             },
             .mouse => |mouse| try mouse_handler.handleMouse(self, ctx, mouse),
             .paste => |text| {
-                // Let layout rebuild the focus path before this paste or any later input.
-                if (self.wants_focus) |target| {
-                    if (!target.eql(focus_handler.focused_widget)) {
-                        focus_handler.pending_paste = text;
-                        return;
-                    }
+                // A focus request can be applied before layout rebuilds the path.
+                const target = self.wants_focus orelse focus_handler.focused_widget;
+                if (!target.eql(focus_handler.path_to_focused.last().?)) {
+                    focus_handler.pending_paste = text;
+                    ctx.redraw = true;
+                    return;
                 }
                 // The text is freed here, so a widget that keeps it must copy it.
                 defer self.allocator.free(text);
@@ -1195,7 +1207,13 @@ test "a paste queued with initial focus reaches the field before the following k
     try loop.postEvent(.{ .key_press = .{ .codepoint = 'x', .text = "x" } });
     try app.dispatchEvents(&loop, &ctx, &mouse, &focus);
     try app.updateFocus(&ctx, &focus);
+    // A second dispatch before layout must leave both inputs untouched.
+    try app.dispatchEvents(&loop, &ctx, &mouse, &focus);
     try focus.update(testing.allocator, .empty(field.widget()));
+    try app.deliverPendingPaste(&ctx, &focus);
+    const pasted = try field.buf.dupe();
+    defer testing.allocator.free(pasted);
+    try testing.expectEqualStrings("early", pasted);
     try app.dispatchEvents(&loop, &ctx, &mouse, &focus);
 
     const value = try field.toOwnedSlice();
