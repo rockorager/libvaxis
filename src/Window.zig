@@ -394,27 +394,27 @@ pub fn print(self: Window, segments: []const Segment, opts: PrintOptions) PrintR
                             break :outer;
                         }
                         switch (token) {
-                            .whitespace => |len| {
+                            .whitespace => |spaces| {
                                 in_word = false;
                                 if (soft_wrapped) continue;
-                                for (0..len) |_| {
-                                    if (col >= self.width) {
+                                for (spaces, 0..) |byte, i| {
+                                    const width: u32 = if (byte == '\t') 8 else 1;
+                                    const count = @min(width, self.width -| col);
+                                    if (opts.commit) {
+                                        const grapheme = if (byte == '\t') " " else spaces[i..][0..1];
+                                        for (0..count) |j| self.writeCell(@intCast(col + j), @intCast(row), .{
+                                            .char = .{ .grapheme = grapheme },
+                                            .style = segment.style,
+                                            .link = segment.link,
+                                        });
+                                    }
+                                    col += count;
+                                    if (count < width) {
                                         col = 0;
                                         row += 1;
                                         soft_wrapped = true;
                                         break;
                                     }
-                                    if (opts.commit) {
-                                        self.writeCell(@intCast(col), @intCast(row), .{
-                                            .char = .{
-                                                .grapheme = " ",
-                                                .width = 1,
-                                            },
-                                            .style = segment.style,
-                                            .link = segment.link,
-                                        });
-                                    }
-                                    col += 1;
                                 }
                             },
                             .word => |word| {
@@ -913,37 +913,17 @@ const WhitespaceTokenizer = struct {
     index: usize = 0,
 
     const Token = union(enum) {
-        // the length of whitespace. Tab = 8
-        whitespace: usize,
+        whitespace: []const u8,
         word: []const u8,
     };
 
     fn next(self: *WhitespaceTokenizer) ?Token {
         if (self.index >= self.buf.len) return null;
-        const Mode = enum {
-            whitespace,
-            word,
-        };
-        const first = self.buf[self.index];
-        const mode: Mode = if (first == ' ' or first == '\t') .whitespace else .word;
-        switch (mode) {
-            .whitespace => {
-                var len: usize = 0;
-                while (self.index < self.buf.len) : (self.index += 1) {
-                    switch (self.buf[self.index]) {
-                        ' ' => len += 1,
-                        '\t' => len += 8,
-                        else => break,
-                    }
-                }
-                return .{ .whitespace = len };
-            },
-            .word => {
-                const start = self.index;
-                self.index += wordLen(self.buf[start..]);
-                return .{ .word = self.buf[start..self.index] };
-            },
-        }
+        const start = self.index;
+        while (self.index < self.buf.len and (self.buf[self.index] == ' ' or self.buf[self.index] == '\t')) self.index += 1;
+        if (self.index != start) return .{ .whitespace = self.buf[start..self.index] };
+        self.index += wordLen(self.buf[start..]);
+        return .{ .word = self.buf[start..self.index] };
     }
 };
 
@@ -992,6 +972,34 @@ test "print: a full-width word wraps as one word across style boundaries" {
     try std.testing.expect(!screen.readCell(3, 1).?.style.bold);
 }
 
+test "print: word wrap borrows literal spaces across segments and around tabs" {
+    const testing = std.testing;
+    var screen = try Screen.init(testing.allocator, .{ .cols = 12, .rows = 2, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(testing.allocator);
+    const win: Window = .{ .width = 12, .height = 2, .screen = &screen, .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0 };
+    var text = "a  \t b ".*;
+    const segments = [_]Segment{
+        .{ .text = text[0..2] },
+        .{ .text = text[2..], .style = .{ .bold = true }, .link = .{ .uri = "https://example.org" } },
+    };
+    const measured = win.print(&segments, .{ .wrap = .word, .commit = false });
+    try testing.expectEqual(measured, win.print(&segments, .{ .wrap = .word }));
+    for ([_]u16{ 1, 2, 11 }, [_]usize{ 1, 2, 4 }) |col, offset| {
+        const cell = screen.readCell(col, 0).?;
+        try testing.expectEqualStrings(" ", cell.char.grapheme);
+        try testing.expect(&text[offset] == &cell.char.grapheme[0]);
+        try testing.expectEqual(col != 1, cell.style.bold);
+        try testing.expectEqualStrings(if (col == 1) "" else "https://example.org", cell.link.uri);
+    }
+    for (3..11) |col| {
+        const cell = screen.readCell(@intCast(col), 0).?;
+        try testing.expectEqualStrings(" ", cell.char.grapheme);
+        try testing.expect(cell.style.bold);
+    }
+    try testing.expectEqualStrings("b", screen.readCell(0, 1).?.char.grapheme);
+    try testing.expect(&text[6] == &screen.readCell(1, 1).?.char.grapheme[0]);
+}
+
 test "print: word wrap skips soft-wrap whitespace and looks ahead only within a line" {
     var screen = try Screen.init(std.testing.allocator, .{ .cols = 5, .rows = 3, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(std.testing.allocator);
@@ -1014,6 +1022,7 @@ test "print: word wrap skips soft-wrap whitespace and looks ahead only within a 
     // Whitespace that reaches the edge itself wraps softly too.
     try std.testing.expectEqual(PrintResult{ .row = 1, .col = 0, .overflow = false }, one_row.print(&.{ .{ .text = "abc  " }, .{ .text = " " } }, .{ .wrap = .word }));
     try std.testing.expectEqual(PrintResult{ .row = 1, .col = 0, .overflow = true }, one_row.print(&.{ .{ .text = "abc  " }, .{ .text = "e" } }, .{ .wrap = .word }));
+    try std.testing.expectEqual(PrintResult{ .row = 1, .col = 0, .overflow = false }, one_row.print(&.{ .{ .text = "abc\t" }, .{ .text = " " } }, .{ .wrap = .word }));
     // "cd" ends its segment on a line after a break, so "ef" starts a new row and is not part of it.
     screen.clear();
     const win: Window = .{ .width = 5, .height = 3, .screen = &screen, .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0 };
