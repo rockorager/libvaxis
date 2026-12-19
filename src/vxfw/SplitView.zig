@@ -70,7 +70,7 @@ fn typeErasedEventHandler(ptr: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.
     }
 
     // On release, we reset state
-    if (mouse.type == .release) {
+    if (mouse.releases(.left)) {
         self.pressed = false;
         self.mouse_set = false;
         try ctx.setMouseShape(.default);
@@ -245,6 +245,15 @@ test SplitView {
     try std.testing.expect(split_view.pressed);
     const mouse_col: u16 = if (mouse.col < 0) 0 else @intCast(mouse.col);
     try std.testing.expectEqual(mouse_col, split_view.width);
+
+    mouse.type = .release;
+    mouse.button = .right;
+    try split_widget.handleEvent(&ctx, .{ .mouse = mouse });
+    try std.testing.expect(split_view.pressed);
+
+    mouse.button = .none;
+    try split_widget.handleEvent(&ctx, .{ .mouse = mouse });
+    try std.testing.expect(!split_view.pressed);
 }
 
 test "refAllDecls" {
