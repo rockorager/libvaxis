@@ -182,7 +182,10 @@ fn dispatchEvents(
     // Bound the batch so continuously arriving input cannot starve frames
     // or timers. tryEvent releases the queue mutex before handlers run.
     for (0..loop.queue.buf.len) |_| {
-        const event = (loop.tryEvent() catch |err| switch (err) {
+        const event: vxfw.Event = if (focus_handler.pending_paste) |text| blk: {
+            focus_handler.pending_paste = null;
+            break :blk .{ .paste = text };
+        } else (loop.tryEvent() catch |err| switch (err) {
             error.EndOfStream => {
                 ctx.quit = true;
                 return;
@@ -206,6 +209,13 @@ fn dispatchEvents(
             },
             .mouse => |mouse| try mouse_handler.handleMouse(self, ctx, mouse),
             .paste => |text| {
+                // Let layout rebuild the focus path before this paste or any later input.
+                if (self.wants_focus) |target| {
+                    if (!target.eql(focus_handler.focused_widget)) {
+                        focus_handler.pending_paste = text;
+                        return;
+                    }
+                }
                 // The text is freed here, so a widget that keeps it must copy it.
                 defer self.allocator.free(text);
                 try focus_handler.handleEvent(ctx, event);
@@ -557,6 +567,7 @@ const FocusHandler = struct {
     root: Widget,
     focused_widget: vxfw.Widget,
     path_to_focused: std.ArrayList(Widget),
+    pending_paste: ?[]const u8 = null,
 
     fn init(_: Allocator, root: Widget) FocusHandler {
         return .{
@@ -567,6 +578,7 @@ const FocusHandler = struct {
     }
 
     fn deinit(self: *FocusHandler, allocator: Allocator) void {
+        if (self.pending_paste) |text| allocator.free(text);
         self.path_to_focused.deinit(allocator);
     }
 
