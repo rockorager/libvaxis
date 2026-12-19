@@ -603,6 +603,24 @@ pub fn setTerminalVersion(self: *Vaxis, identity: []const u8) void {
     self.caps.terminal_version_len = @intCast(n);
 }
 
+const LinkWriter = struct {
+    tty: *std.Io.Writer,
+    active: Hyperlink = .{},
+
+    fn set(self: *LinkWriter, next: Hyperlink) !void {
+        if (next.uri.len == 0) return self.close();
+        if (std.mem.eql(u8, self.active.uri, next.uri) and std.mem.eql(u8, self.active.params, next.params)) return;
+        try self.tty.print(ctlseqs.osc8, .{ next.params, next.uri });
+        self.active = next;
+    }
+
+    fn close(self: *LinkWriter) !void {
+        if (self.active.uri.len == 0) return;
+        try self.tty.writeAll(ctlseqs.osc8_clear);
+        self.active = .{};
+    }
+};
+
 /// draws the screen to the terminal
 pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
     defer self.refresh = false;
@@ -642,7 +660,8 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
     var row: u16 = 0;
     var col: u16 = 0;
     var cursor: Style = .{};
-    var link: Hyperlink = .{};
+    var link: LinkWriter = .{ .tty = tty };
+    errdefer link.close() catch {};
     const CursorPos = struct {
         row: u16 = 0,
         col: u16 = 0,
@@ -763,11 +782,6 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
             last.skip)
         {
             reposition = true;
-            // Close any osc8 sequence we might be in before
-            // repositioning
-            if (link.uri.len > 0) {
-                try tty.writeAll(ctlseqs.osc8_clear);
-            }
             continue;
         }
         if (!started) {
@@ -775,10 +789,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         }
         const last_skipped = last.skipped;
         self.screen_last.buf[i].skipped = false;
-        defer {
-            cursor = cell.style;
-            link = cell.link;
-        }
+        defer cursor = cell.style;
         const last_image_id = last.image_id;
         const last_image_options = last.image_options;
         const last_image_stale = last.image_stale;
@@ -789,7 +800,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         // reposition the cursor, if needed
         if (reposition) {
             reposition = false;
-            link = .{};
+            try link.close();
             if (self.state.alt_screen)
                 try tty.print(ctlseqs.cup, .{ row + 1, col + 1 })
             else {
@@ -978,16 +989,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
             try tty.writeAll(seq);
         }
 
-        // url
-        if (!std.mem.eql(u8, link.uri, cell.link.uri)) {
-            var ps = cell.link.params;
-            if (cell.link.uri.len == 0) {
-                // Empty out the params no matter what if we don't have
-                // a url
-                ps = "";
-            }
-            try tty.print(ctlseqs.osc8, .{ ps, cell.link.uri });
-        }
+        try link.set(cell.link);
 
         // scale
         if (scaled) {
@@ -1035,6 +1037,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         cursor_pos.row = row;
     }
     if (!started) return;
+    try link.close();
     if (self.screen.cursor_vis) {
         if (self.state.alt_screen) {
             try tty.print(
@@ -2323,7 +2326,8 @@ pub fn prettyPrint(self: *Vaxis, tty: *std.Io.Writer) !void {
     var cursor: Style = .{};
     var virtual_placements: VirtualPlacements = .{};
     var prev_virtual = false;
-    var link: Hyperlink = .{};
+    var link: LinkWriter = .{ .tty = tty };
+    errdefer link.close() catch {};
     var cursor_pos: struct {
         row: u16 = 0,
         col: u16 = 0,
@@ -2361,15 +2365,12 @@ pub fn prettyPrint(self: *Vaxis, tty: *std.Io.Writer) !void {
             reposition = true;
             continue;
         }
-        defer {
-            cursor = cell.style;
-            link = cell.link;
-        }
+        defer cursor = cell.style;
 
         // reposition the cursor, if needed
         if (reposition) {
             reposition = false;
-            link = .{};
+            try link.close();
             if (cursor_pos.row == row) {
                 const n = col - cursor_pos.col;
                 if (n > 0)
@@ -2546,20 +2547,12 @@ pub fn prettyPrint(self: *Vaxis, tty: *std.Io.Writer) !void {
             try tty.writeAll(seq);
         }
 
-        // url
-        if (!std.mem.eql(u8, link.uri, cell.link.uri)) {
-            var ps = cell.link.params;
-            if (cell.link.uri.len == 0) {
-                // Empty out the params no matter what if we don't have
-                // a url
-                ps = "";
-            }
-            try tty.print(ctlseqs.osc8, .{ ps, cell.link.uri });
-        }
+        try link.set(cell.link);
         try writeGrapheme(tty, cell, self.caps.kitty_graphics);
         cursor_pos.col = col + w;
         cursor_pos.row = row;
     }
+    try link.close();
     try tty.writeAll("\r\n");
     try tty.flush();
 }
@@ -3073,6 +3066,75 @@ test "render: the screen matches when rows move after a resize" {
         try term.expectRows(rows);
         writer.clearRetainingCapacity();
     }
+}
+
+test "OSC 8 follows emitted cells across repaint, skips, wraps and frame end" {
+    const alloc = std.testing.allocator;
+    var env = try std.testing.environ.createMap(alloc);
+    defer env.deinit();
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env, .{});
+    defer vx.deinit(alloc, &out.writer);
+    vx.state.alt_screen = true;
+    const uri = "https://example.test/path";
+    const start = "\x1b]8;;" ++ uri ++ "\x1b\\";
+    const end = ctlseqs.osc8_clear;
+    const linked: Cell = .{ .char = .{ .grapheme = "L" }, .link = .{ .uri = uri } };
+    const plain: Cell = .{ .char = .{ .grapheme = "P" } };
+    try vx.resize(alloc, &out.writer, .{ .cols = 2, .rows = 2, .x_pixel = 0, .y_pixel = 0 });
+    vx.window().fill(plain);
+    vx.window().writeCell(1, 0, linked);
+    vx.window().writeCell(1, 1, linked);
+    vx.queueRefresh();
+    out.clearRetainingCapacity();
+    try vx.render(&out.writer);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), start ++ "L" ++ end ++ "\x1b[2;1HP" ++ start ++ "L" ++ end) != null);
+
+    vx.window().writeCell(0, 0, linked);
+    out.clearRetainingCapacity();
+    try vx.render(&out.writer);
+    try std.testing.expectEqual(1, std.mem.count(u8, out.written(), end));
+    out.clearRetainingCapacity();
+    try vx.render(&out.writer);
+    try std.testing.expectEqual(0, out.written().len);
+
+    vx.window().writeCell(1, 0, plain);
+    vx.queueRefresh();
+    out.clearRetainingCapacity();
+    try vx.render(&out.writer);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), start ++ "L" ++ end ++ "P") != null);
+
+    vx.window().writeCell(1, 0, linked);
+    var continuation = linked;
+    continuation.wrapped = true;
+    vx.window().writeCell(0, 1, continuation);
+    var next = linked;
+    next.link.params = "id=b";
+    vx.window().writeCell(1, 1, next);
+    vx.queueRefresh();
+    out.clearRetainingCapacity();
+    try vx.render(&out.writer);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), start ++ "LLL\x1b]8;id=b;" ++ uri ++ "\x1b\\L" ++ end) != null);
+}
+
+test "prettyPrint closes OSC 8 before moving rows and before the final newline" {
+    const alloc = std.testing.allocator;
+    var env = try std.testing.environ.createMap(alloc);
+    defer env.deinit();
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env, .{});
+    defer vx.deinit(alloc, &out.writer);
+    try vx.resize(alloc, &out.writer, .{ .cols = 2, .rows = 2, .x_pixel = 0, .y_pixel = 0 });
+    const linked: Cell = .{ .char = .{ .grapheme = "L" }, .link = .{ .uri = "https://example.test" } };
+    vx.window().fill(.{ .char = .{ .grapheme = "P" } });
+    vx.window().writeCell(1, 0, linked);
+    vx.window().writeCell(1, 1, linked);
+    out.clearRetainingCapacity();
+    try vx.prettyPrint(&out.writer);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "L" ++ ctlseqs.osc8_clear ++ "\n\rP") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "L" ++ ctlseqs.osc8_clear ++ "\r\n") != null);
 }
 
 test "render: no output when no changes" {
