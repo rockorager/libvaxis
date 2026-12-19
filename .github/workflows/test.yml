@@ -17,6 +17,8 @@ jobs:
         with:
           version: 0.17.1
       - run: zig build test
+      - if: runner.os != 'Windows'
+        run: zig build test-pty
   check-fmt:
     runs-on: ubuntu-latest
     steps:
