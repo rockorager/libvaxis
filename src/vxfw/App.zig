@@ -161,6 +161,8 @@ pub fn run(self: *App, widget: vxfw.Widget, opts: Options) anyerror!void {
         // Update the focus handler list
         try focus_handler.update(self.allocator, surface);
         try self.render(surface, focus_handler.focused_widget);
+        try self.deliverPendingPaste(&ctx, &focus_handler);
+        if (ctx.quit) return;
     }
 }
 
@@ -172,6 +174,18 @@ fn updateFocus(self: *App, ctx: *vxfw.EventContext, handler: *FocusHandler) anye
     }
 }
 
+fn deliverPendingPaste(self: *App, ctx: *vxfw.EventContext, focus: *FocusHandler) !void {
+    const text = focus.pending_paste orelse return;
+    focus.pending_paste = null;
+    {
+        defer resetEventState(ctx);
+        defer self.allocator.free(text);
+        try focus.handleEvent(ctx, .{ .paste = text });
+        try self.handleCommand(&ctx.cmds);
+    }
+    try self.updateFocus(ctx, focus);
+}
+
 fn dispatchEvents(
     self: *App,
     loop: *EventLoop,
@@ -181,6 +195,7 @@ fn dispatchEvents(
 ) !void {
     // Bound the batch so continuously arriving input cannot starve frames
     // or timers. tryEvent releases the queue mutex before handlers run.
+    if (focus_handler.pending_paste != null) return;
     for (0..loop.queue.buf.len) |_| {
         const event = (loop.tryEvent() catch |err| switch (err) {
             error.EndOfStream => {
@@ -206,6 +221,13 @@ fn dispatchEvents(
             },
             .mouse => |mouse| try mouse_handler.handleMouse(self, ctx, mouse),
             .paste => |text| {
+                // A focus request can be applied before layout rebuilds the path.
+                const target = self.wants_focus orelse focus_handler.focused_widget;
+                if (!target.eql(focus_handler.path_to_focused.last().?)) {
+                    focus_handler.pending_paste = text;
+                    ctx.redraw = true;
+                    return;
+                }
                 // The text is freed here, so a widget that keeps it must copy it.
                 defer self.allocator.free(text);
                 try focus_handler.handleEvent(ctx, event);
@@ -557,6 +579,7 @@ const FocusHandler = struct {
     root: Widget,
     focused_widget: vxfw.Widget,
     path_to_focused: std.ArrayList(Widget),
+    pending_paste: ?[]const u8 = null,
 
     fn init(_: Allocator, root: Widget) FocusHandler {
         return .{
@@ -567,6 +590,7 @@ const FocusHandler = struct {
     }
 
     fn deinit(self: *FocusHandler, allocator: Allocator) void {
+        if (self.pending_paste) |text| allocator.free(text);
         self.path_to_focused.deinit(allocator);
     }
 
@@ -1143,4 +1167,56 @@ test "App layout returns from zero width and zero height" {
 
 test {
     std.testing.refAllDecls(@This());
+}
+
+test "a paste queued with initial focus reaches the field before the following key" {
+    const testing = std.testing;
+    const Root = struct {
+        fn handle(raw: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.Event) anyerror!void {
+            const field: *vxfw.TextField = @ptrCast(@alignCast(raw));
+            if (event == .focus_in) try ctx.requestFocus(field.widget());
+        }
+
+        fn draw(_: *anyopaque, _: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
+            unreachable;
+        }
+    };
+    var field = vxfw.TextField.init(testing.allocator);
+    defer field.deinit();
+    const root: Widget = .{ .userdata = &field, .eventHandler = Root.handle, .drawFn = Root.draw };
+    var app: App = .{
+        .io = testing.io,
+        .allocator = testing.allocator,
+        .tty = undefined,
+        .vx = undefined,
+        .timers = .empty,
+        .wants_focus = null,
+    };
+    var loop: EventLoop = .init(testing.io, &app.tty, &app.vx);
+    var mouse = MouseHandler.init(root);
+    defer mouse.deinit(testing.allocator);
+    var focus = FocusHandler.init(testing.allocator, root);
+    defer focus.deinit(testing.allocator);
+    try focus.path_to_focused.append(testing.allocator, root);
+    var ctx: vxfw.EventContext = .{ .io = testing.io, .alloc = testing.allocator, .cmds = .empty };
+    defer ctx.cmds.deinit(testing.allocator);
+
+    try loop.postEvent(.init);
+    try loop.postEvent(.focus_in);
+    try loop.postEvent(.{ .paste = try testing.allocator.dupe(u8, "early") });
+    try loop.postEvent(.{ .key_press = .{ .codepoint = 'x', .text = "x" } });
+    try app.dispatchEvents(&loop, &ctx, &mouse, &focus);
+    try app.updateFocus(&ctx, &focus);
+    // A second dispatch before layout must leave both inputs untouched.
+    try app.dispatchEvents(&loop, &ctx, &mouse, &focus);
+    try focus.update(testing.allocator, .empty(field.widget()));
+    try app.deliverPendingPaste(&ctx, &focus);
+    const pasted = try field.buf.dupe();
+    defer testing.allocator.free(pasted);
+    try testing.expectEqualStrings("early", pasted);
+    try app.dispatchEvents(&loop, &ctx, &mouse, &focus);
+
+    const value = try field.toOwnedSlice();
+    defer testing.allocator.free(value);
+    try testing.expectEqualStrings("earlyx", value);
 }
