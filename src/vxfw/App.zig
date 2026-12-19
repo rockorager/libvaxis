@@ -1,3 +1,4 @@
+const builtin = @import("builtin");
 const std = @import("std");
 const vaxis = @import("../main.zig");
 const vxfw = @import("vxfw.zig");
@@ -50,6 +51,21 @@ pub fn deinit(self: *App) void {
     self.tty.deinit();
 }
 
+fn writeDisconnected(self: *App, err: anyerror) bool {
+    if (builtin.is_test or builtin.os.tag == .windows) return false;
+    return err == error.WriteFailed and (self.tty.tty_writer.err orelse return false) == error.InputOutput and self.tty.hungUp();
+}
+
+fn setupTerminal(self: *App) !void {
+    const tty = &self.tty;
+    const vx = &self.vx;
+    try vx.enterAltScreen(tty.writer());
+    try vx.queryTerminal(tty.writer(), .fromSeconds(1));
+    vx.setPasteAllocator(self.allocator);
+    try vx.setBracketedPaste(tty.writer(), true);
+    try vx.subscribeToColorSchemeUpdates(tty.writer());
+}
+
 pub fn run(self: *App, widget: vxfw.Widget, opts: Options) anyerror!void {
     const tty = &self.tty;
     const vx = &self.vx;
@@ -59,15 +75,20 @@ pub fn run(self: *App, widget: vxfw.Widget, opts: Options) anyerror!void {
     defer loop.stop();
 
     // Send the init event
-    try loop.postEvent(.init);
+    loop.postEvent(.init) catch |err| {
+        if (err == error.EndOfStream) return;
+        return err;
+    };
     // Also always initialize the app with a focus event
-    try loop.postEvent(.focus_in);
+    loop.postEvent(.focus_in) catch |err| {
+        if (err == error.EndOfStream) return;
+        return err;
+    };
 
-    try vx.enterAltScreen(tty.writer());
-    try vx.queryTerminal(tty.writer(), .fromSeconds(1));
-    vx.setPasteAllocator(self.allocator);
-    try vx.setBracketedPaste(tty.writer(), true);
-    try vx.subscribeToColorSchemeUpdates(tty.writer());
+    self.setupTerminal() catch |err| {
+        if (self.writeDisconnected(err)) return;
+        return err;
+    };
 
     // This part deserves a comment. loop.installResizeHandler installs
     // a signal handler for the tty. We wait to installResizeHandler the
@@ -79,7 +100,10 @@ pub fn run(self: *App, widget: vxfw.Widget, opts: Options) anyerror!void {
 
     // NOTE: We don't use pixel mouse anywhere
     vx.caps.sgr_pixels = false;
-    try vx.setMouseMode(tty.writer(), true);
+    vx.setMouseMode(tty.writer(), true) catch |err| {
+        if (self.writeDisconnected(err)) return;
+        return err;
+    };
 
     vxfw.DrawContext.init(vx.screen.width_method);
 
@@ -160,7 +184,10 @@ pub fn run(self: *App, widget: vxfw.Widget, opts: Options) anyerror!void {
         mouse_handler.last_frame = surface;
         // Update the focus handler list
         try focus_handler.update(self.allocator, surface);
-        try self.render(surface, focus_handler.focused_widget);
+        self.render(surface, focus_handler.focused_widget) catch |err| {
+            if (self.writeDisconnected(err)) return;
+            return err;
+        };
     }
 }
 
@@ -218,12 +245,16 @@ fn dispatchEvents(
                 try self.handleCommand(&ctx.cmds);
             },
             .winsize => |ws| {
-                try self.vx.resize(self.allocator, self.tty.writer(), ws);
+                self.vx.resize(self.allocator, self.tty.writer(), ws) catch |err| {
+                    if (!self.writeDisconnected(err)) return err;
+                    ctx.quit = true;
+                    return;
+                };
                 ctx.redraw = true;
             },
             .clipboard_write => |status| {
                 self.vx.handleClipboardWrite(self.tty.writer(), status) catch |err| {
-                    std.log.err("copy error: {}", .{err});
+                    if (!self.writeDisconnected(err)) std.log.err("copy error: {}", .{err});
                 };
                 try focus_handler.handleEvent(ctx, event);
                 try self.handleCommand(&ctx.cmds);
@@ -299,19 +330,19 @@ fn handleCommand(self: *App, cmds: *vxfw.CommandList) Allocator.Error!void {
                 defer vxfw.freeClipboardCopy(self.allocator, content);
                 self.vx.copyToSystemClipboard(self.tty.writer(), self.allocator, content) catch |err| switch (err) {
                     error.OutOfMemory => return Allocator.Error.OutOfMemory,
-                    else => std.log.err("copy error: {}", .{err}),
+                    else => if (!self.writeDisconnected(err)) std.log.err("copy error: {}", .{err}),
                 };
             },
             .set_title => |title| {
                 defer self.allocator.free(title);
                 self.vx.setTitle(self.tty.writer(), title) catch |err| {
-                    std.log.err("set_title error: {}", .{err});
+                    if (!self.writeDisconnected(err)) std.log.err("set_title error: {}", .{err});
                 };
             },
             .queue_refresh => self.vx.queueRefresh(),
             .notify => |notification| {
                 self.vx.notify(self.tty.writer(), notification.title, notification.body) catch |err| {
-                    std.log.err("notify error: {}", .{err});
+                    if (!self.writeDisconnected(err)) std.log.err("notify error: {}", .{err});
                 };
                 const alloc = self.allocator;
                 if (notification.title) |title| {
@@ -321,7 +352,7 @@ fn handleCommand(self: *App, cmds: *vxfw.CommandList) Allocator.Error!void {
             },
             .query_color => |kind| {
                 self.vx.queryColor(self.tty.writer(), kind) catch |err| {
-                    std.log.err("queryColor error: {}", .{err});
+                    if (!self.writeDisconnected(err)) std.log.err("queryColor error: {}", .{err});
                 };
             },
         }
