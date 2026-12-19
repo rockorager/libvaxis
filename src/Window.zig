@@ -394,27 +394,27 @@ pub fn print(self: Window, segments: []const Segment, opts: PrintOptions) PrintR
                             break :outer;
                         }
                         switch (token) {
-                            .whitespace => |len| {
+                            .whitespace => |spaces| {
                                 in_word = false;
                                 if (soft_wrapped) continue;
-                                for (0..len) |_| {
-                                    if (col >= self.width) {
+                                for (spaces, 0..) |byte, i| {
+                                    const width: u32 = if (byte == '\t') 8 else 1;
+                                    const count = @min(width, self.width -| col);
+                                    if (opts.commit) {
+                                        const grapheme = if (byte == '\t') " " else spaces[i..][0..1];
+                                        for (0..count) |j| self.writeCell(@intCast(col + j), @intCast(row), .{
+                                            .char = .{ .grapheme = grapheme },
+                                            .style = segment.style,
+                                            .link = segment.link,
+                                        });
+                                    }
+                                    col += count;
+                                    if (count < width) {
                                         col = 0;
                                         row += 1;
                                         soft_wrapped = true;
                                         break;
                                     }
-                                    if (opts.commit) {
-                                        self.writeCell(@intCast(col), @intCast(row), .{
-                                            .char = .{
-                                                .grapheme = " ",
-                                                .width = 1,
-                                            },
-                                            .style = segment.style,
-                                            .link = segment.link,
-                                        });
-                                    }
-                                    col += 1;
                                 }
                             },
                             .word => |word| {
@@ -913,37 +913,17 @@ const WhitespaceTokenizer = struct {
     index: usize = 0,
 
     const Token = union(enum) {
-        // the length of whitespace. Tab = 8
-        whitespace: usize,
+        whitespace: []const u8,
         word: []const u8,
     };
 
     fn next(self: *WhitespaceTokenizer) ?Token {
         if (self.index >= self.buf.len) return null;
-        const Mode = enum {
-            whitespace,
-            word,
-        };
-        const first = self.buf[self.index];
-        const mode: Mode = if (first == ' ' or first == '\t') .whitespace else .word;
-        switch (mode) {
-            .whitespace => {
-                var len: usize = 0;
-                while (self.index < self.buf.len) : (self.index += 1) {
-                    switch (self.buf[self.index]) {
-                        ' ' => len += 1,
-                        '\t' => len += 8,
-                        else => break,
-                    }
-                }
-                return .{ .whitespace = len };
-            },
-            .word => {
-                const start = self.index;
-                self.index += wordLen(self.buf[start..]);
-                return .{ .word = self.buf[start..self.index] };
-            },
-        }
+        const start = self.index;
+        while (self.index < self.buf.len and (self.buf[self.index] == ' ' or self.buf[self.index] == '\t')) self.index += 1;
+        if (self.index != start) return .{ .whitespace = self.buf[start..self.index] };
+        self.index += wordLen(self.buf[start..]);
+        return .{ .word = self.buf[start..self.index] };
     }
 };
 
