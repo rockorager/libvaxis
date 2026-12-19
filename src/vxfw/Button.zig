@@ -51,7 +51,7 @@ pub fn handleEvent(self: *Button, ctx: *vxfw.EventContext, event: vxfw.Event) an
             }
         },
         .mouse => |mouse| {
-            if (self.mouse_down and mouse.type == .release) {
+            if (self.mouse_down and mouse.releases(.left)) {
                 self.mouse_down = false;
                 return self.doClick(ctx);
             }
@@ -163,8 +163,12 @@ test Button {
     // A press alone doesn't trigger onClick
     try std.testing.expectEqual(0, foo.count);
 
-    // Send the button a mouse release event. The onClick handler is called
     mouse_event.type = .release;
+    mouse_event.button = .right;
+    try b_widget.handleEvent(&ctx, .{ .mouse = mouse_event });
+    try std.testing.expectEqual(0, foo.count);
+
+    mouse_event.button = .left;
     try b_widget.handleEvent(&ctx, .{ .mouse = mouse_event });
     try std.testing.expectEqual(1, foo.count);
 

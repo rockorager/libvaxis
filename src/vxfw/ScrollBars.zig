@@ -132,17 +132,9 @@ pub fn handleCapture(self: *ScrollBars, ctx: *vxfw.EventContext, event: vxfw.Eve
     switch (event) {
         .mouse => |mouse| {
             if (self.is_dragging_vertical_thumb) {
-                // Stop dragging the thumb when the mouse is released.
-                if (mouse.type == .release and
-                    mouse.button == .left and
-                    self.is_dragging_vertical_thumb)
-                {
-                    // If we just let the scroll thumb go after dragging we need to make sure we
-                    // redraw so the right style is immediately applied to the thumb.
-                    if (self.is_dragging_vertical_thumb) {
-                        self.endVerticalDrag();
-                        ctx.redraw = true;
-                    }
+                if (mouse.releases(.left)) {
+                    self.endVerticalDrag();
+                    ctx.redraw = true;
 
                     const is_mouse_over_vertical_thumb =
                         mouse.col == self.last_frame_size.width -| 1 and
@@ -213,17 +205,9 @@ pub fn handleCapture(self: *ScrollBars, ctx: *vxfw.EventContext, event: vxfw.Eve
             }
 
             if (self.is_dragging_horizontal_thumb) {
-                // Stop dragging the thumb when the mouse is released.
-                if (mouse.type == .release and
-                    mouse.button == .left and
-                    self.is_dragging_horizontal_thumb)
-                {
-                    // If we just let the scroll thumb go after dragging we need to make sure we
-                    // redraw so the right style is immediately applied to the thumb.
-                    if (self.is_dragging_horizontal_thumb) {
-                        self.is_dragging_horizontal_thumb = false;
-                        ctx.redraw = true;
-                    }
+                if (mouse.releases(.left)) {
+                    self.is_dragging_horizontal_thumb = false;
+                    ctx.redraw = true;
 
                     const is_mouse_over_horizontal_thumb =
                         mouse.row == self.last_frame_size.height -| 1 and
@@ -798,7 +782,14 @@ test ScrollBars {
     surface = try scroll_widget.draw(draw_ctx);
     const view = surface.children[0].surface;
     try std.testing.expectEqual(0, view.children[0].origin.row);
-    scroll_bars.is_dragging_vertical_thumb = false;
+    try scroll_bars.handleCapture(&ctx, .{ .mouse = .{
+        .col = 2,
+        .row = 1,
+        .button = .none,
+        .type = .release,
+        .mods = .{},
+    } });
+    try std.testing.expect(!scroll_bars.is_dragging_vertical_thumb);
 
     // A click on the track below the thumb moves one page down. The view is 3 rows tall, and the
     // first item is 3 rows, so the next item is at the top.
@@ -861,6 +852,15 @@ test ScrollBars {
         .mods = .{},
     } });
     try std.testing.expectEqual(4, scroll_bars.scroll_view.scroll.left);
+
+    var mouse: vaxis.Mouse = .{ .col = 2, .row = 3, .button = .left, .type = .press, .mods = .{} };
+    try scroll_bars.handleEvent(&ctx, .{ .mouse = mouse });
+    try std.testing.expect(scroll_bars.is_dragging_horizontal_thumb);
+    mouse.type = .release;
+    mouse.button = .none;
+    mouse.row = 0;
+    try scroll_bars.handleCapture(&ctx, .{ .mouse = mouse });
+    try std.testing.expect(!scroll_bars.is_dragging_horizontal_thumb);
 
     // A bar that is not drawn takes no clicks, even where the last frame drew it.
     scroll_bars.scroll_view.scroll = .{};
