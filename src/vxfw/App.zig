@@ -1144,3 +1144,49 @@ test "App layout returns from zero width and zero height" {
 test {
     std.testing.refAllDecls(@This());
 }
+
+test "a paste queued with initial focus reaches the field before the following key" {
+    const testing = std.testing;
+    const Root = struct {
+        fn handle(raw: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.Event) anyerror!void {
+            const field: *vxfw.TextField = @ptrCast(@alignCast(raw));
+            if (event == .focus_in) try ctx.requestFocus(field.widget());
+        }
+
+        fn draw(_: *anyopaque, _: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
+            unreachable;
+        }
+    };
+    var field = vxfw.TextField.init(testing.allocator);
+    defer field.deinit();
+    const root: Widget = .{ .userdata = &field, .eventHandler = Root.handle, .drawFn = Root.draw };
+    var app: App = .{
+        .io = testing.io,
+        .allocator = testing.allocator,
+        .tty = undefined,
+        .vx = undefined,
+        .timers = .empty,
+        .wants_focus = null,
+    };
+    var loop: EventLoop = .init(testing.io, &app.tty, &app.vx);
+    var mouse = MouseHandler.init(root);
+    defer mouse.deinit(testing.allocator);
+    var focus = FocusHandler.init(testing.allocator, root);
+    defer focus.deinit(testing.allocator);
+    try focus.path_to_focused.append(testing.allocator, root);
+    var ctx: vxfw.EventContext = .{ .io = testing.io, .alloc = testing.allocator, .cmds = .empty };
+    defer ctx.cmds.deinit(testing.allocator);
+
+    try loop.postEvent(.init);
+    try loop.postEvent(.focus_in);
+    try loop.postEvent(.{ .paste = try testing.allocator.dupe(u8, "early") });
+    try loop.postEvent(.{ .key_press = .{ .codepoint = 'x', .text = "x" } });
+    try app.dispatchEvents(&loop, &ctx, &mouse, &focus);
+    try app.updateFocus(&ctx, &focus);
+    try focus.update(testing.allocator, .empty(field.widget()));
+    try app.dispatchEvents(&loop, &ctx, &mouse, &focus);
+
+    const value = try field.toOwnedSlice();
+    defer testing.allocator.free(value);
+    try testing.expectEqualStrings("earlyx", value);
+}
