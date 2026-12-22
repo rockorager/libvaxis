@@ -336,7 +336,7 @@ pub fn draw(self: *const RichText, ctx: vxfw.DrawContext) Allocator.Error!vxfw.S
             .children = &.{},
         };
     }
-    var iter = try SoftwrapIterator.init(self.text, ctx);
+    var iter: SoftwrapIterator = try .init(self.text, ctx);
     const lines = try self.layout(ctx, &iter);
     const container_size = lines.size;
 
@@ -409,7 +409,7 @@ pub const SoftwrapIterator = struct {
         for (spans) |span| {
             len += span.text.len;
         }
-        var arena = std.heap.ArenaAllocator.init(ctx.arena);
+        var arena: std.heap.ArenaAllocator = .init(ctx.arena);
         const alloc = arena.allocator();
         var list: std.ArrayList(Unit) = try .initCapacity(alloc, len);
 
@@ -591,7 +591,7 @@ test RichText {
 
     const rich_widget = rich_text.widget();
 
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
 
     vxfw.DrawContext.init(.unicode);
@@ -630,7 +630,7 @@ test "long word wrapping" {
 
     const rich_widget = rich_text.widget();
 
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
 
     vxfw.DrawContext.init(.unicode);
@@ -651,7 +651,7 @@ test "long word wrapping" {
 }
 
 test "a grapheme longer than 65535 bytes" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 
@@ -669,7 +669,7 @@ test "a grapheme longer than 65535 bytes" {
 }
 
 test "a grapheme wider than the width takes a row" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 
@@ -689,7 +689,7 @@ test "a grapheme wider than the width takes a row" {
 }
 
 test "measure matches the size of the drawn surface" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 
@@ -757,7 +757,7 @@ test "measure matches the size of the drawn surface" {
 }
 
 test "width_basis parent without a max width takes the longest line" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 
@@ -772,7 +772,7 @@ test "width_basis parent without a max width takes the longest line" {
 }
 
 test "CR, LF and CRLF each end a line" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 
@@ -817,7 +817,7 @@ test "graphemes after ASCII text keep their combining marks" {
         .softwrap = false,
     };
 
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 

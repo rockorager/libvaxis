@@ -114,8 +114,8 @@ pub fn handleEvent(self: *ListView, ctx: *vxfw.EventContext, event: vxfw.Event) 
 }
 
 pub fn draw(self: *ListView, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
-    std.debug.assert(ctx.max.width != null);
-    std.debug.assert(ctx.max.height != null);
+    assert(ctx.max.width != null);
+    assert(ctx.max.height != null);
     switch (self.children) {
         .slice => |slice| {
             self.item_count = @intCast(slice.len);
@@ -438,7 +438,7 @@ fn drawBuilder(self: *ListView, ctx: vxfw.DrawContext, builder: Builder) Allocat
             .z_index = 0,
         };
         const size = child.surface.size;
-        const cursor_surf = try vxfw.Surface.initWithChildren(
+        const cursor_surf: vxfw.Surface = try .initWithChildren(
             ctx.arena,
             self.widget(),
             .{ .width = child_offset + size.width, .height = size.height },
@@ -567,7 +567,7 @@ test ListView {
     };
 
     // Boiler plate draw context
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 
@@ -737,7 +737,7 @@ test "ListView: jumpToItem avoids walking intermediate children" {
         } },
     };
 
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 
@@ -803,7 +803,7 @@ test "ListView: scrollToBottom avoids walking intermediate children" {
         } },
     };
 
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 
@@ -875,7 +875,7 @@ test "ListView: uneven scroll" {
     };
 
     // Boiler plate draw context
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 

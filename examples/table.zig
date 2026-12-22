@@ -153,7 +153,7 @@ pub fn main(init: std.process.Init) !void {
                                 demo_tbl.sel_rows = try alloc.alloc(u16, 1);
                                 break :createRows demo_tbl.sel_rows.?;
                             };
-                            var rows_list = std.ArrayList(u16).fromOwnedSlice(rows);
+                            var rows_list: std.ArrayList(u16) = .fromOwnedSlice(rows);
                             for (rows_list.items, 0..) |row, idx| {
                                 if (row != demo_tbl.row) continue;
                                 _ = rows_list.orderedRemove(idx);

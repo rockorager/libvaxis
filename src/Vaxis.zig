@@ -308,11 +308,11 @@ pub fn resize(
         try deletePlacement(tty, cell.image_id, @intCast(i + 1), self.tmux);
     }
     const replacements = blk: {
-        var screen = try Screen.init(alloc, winsize);
+        var screen: Screen = try .init(alloc, winsize);
         errdefer screen.deinit(alloc);
         screen.width_method = self.caps.unicode;
         screen.image_placeholders = self.tmux;
-        var screen_last = try InternalScreen.init(alloc, winsize.cols, winsize.rows);
+        var screen_last: InternalScreen = try .init(alloc, winsize.cols, winsize.rows);
         errdefer screen_last.deinit(alloc);
         try screen_last.virtuals.appendSlice(screen_last.arena.allocator(), self.screen_last.virtuals.items);
         break :blk .{ .screen = screen, .screen_last = screen_last };
@@ -743,7 +743,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         };
         defer {
             // advance by the width of this char mod 1
-            std.debug.assert(w > 0);
+            assert(w > 0);
             var j = i + 1;
             while (j < i + w) : (j += 1) {
                 if (j >= self.screen_last.buf.len) break;
@@ -1127,7 +1127,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
     try tty.flush();
 }
 
-fn enableKittyKeyboard(self: *Vaxis, tty: *std.Io.Writer, flags: Key.KittyFlags) !void {
+fn enableKittyKeyboard(self: *Vaxis, tty: *std.Io.Writer, flags: KittyFlags) !void {
     const flag_int: u5 = @bitCast(flags);
     try tty.print(ctlseqs.csi_u_push, .{flag_int});
     try tty.flush();
@@ -1343,8 +1343,8 @@ pub fn translateMouse(self: *const Vaxis, mouse: Mouse) Mouse {
     if (self.screen.width == 0 or self.screen.height == 0) return mouse;
     var result = mouse;
     if (self.state.pixel_mouse) {
-        std.debug.assert(mouse.xoffset == 0);
-        std.debug.assert(mouse.yoffset == 0);
+        assert(mouse.xoffset == 0);
+        assert(mouse.yoffset == 0);
         const xpos = mouse.col;
         const ypos = mouse.row;
         const xextra = self.screen.width_pix % self.screen.width;
@@ -1469,7 +1469,7 @@ pub fn markImagesMissing(self: *Vaxis) void {
 
 fn takeImageId(self: *Vaxis) u32 {
     const id = self.next_img_id;
-    std.debug.assert(validImageId(id));
+    assert(validImageId(id));
     self.next_img_id = nextImageId(id);
     return id;
 }
@@ -2425,7 +2425,7 @@ fn encodeBase64Words(tty: *std.Io.Writer, words: []const []const u8) !void {
     // Each encodeWriter call pads its own output, so only the last call may
     // see a length that is not a multiple of 3.
     var buf: [96]u8 = undefined;
-    comptime std.debug.assert(buf.len % 3 == 0);
+    comptime assert(buf.len % 3 == 0);
     var len: usize = 0;
     for (words, 0..) |word, i| {
         const parts = [_][]const u8{ if (i > 0) " " else "", word };
@@ -2587,7 +2587,7 @@ pub fn prettyPrint(self: *Vaxis, tty: *std.Io.Writer) !void {
         };
         defer {
             // advance by the width of this char mod 1
-            std.debug.assert(w > 0);
+            assert(w > 0);
             var j = i + 1;
             while (j < i + w) : (j += 1) {
                 if (j >= self.screen_last.buf.len) break;
@@ -2837,7 +2837,7 @@ pub fn setTerminalWorkingDirectory(
 test "queryCursorPosition: failed write does not leave a pending request" {
     var env = try std.testing.environ.createMap(std.testing.allocator);
     defer env.deinit();
-    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env, .{});
+    var vx: Vaxis = try .init(std.testing.io, std.testing.allocator, &env, .{});
     var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer writer.deinit();
     defer vx.deinit(std.testing.allocator, &writer.writer);
@@ -2854,7 +2854,7 @@ test "queryCursorPosition: failed write does not leave a pending request" {
 test "paste features need an allocator, which they never set themselves" {
     var env = try std.testing.environ.createMap(std.testing.allocator);
     defer env.deinit();
-    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env, .{});
+    var vx: Vaxis = try .init(std.testing.io, std.testing.allocator, &env, .{});
     var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer writer.deinit();
     defer vx.deinit(std.testing.allocator, &writer.writer);
@@ -2892,7 +2892,7 @@ test "paste features need an allocator, which they never set themselves" {
 test "clipboard: paste events, reads and writes" {
     var env = try std.testing.environ.createMap(std.testing.allocator);
     defer env.deinit();
-    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env, .{});
+    var vx: Vaxis = try .init(std.testing.io, std.testing.allocator, &env, .{});
     var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer writer.deinit();
     defer vx.deinit(std.testing.allocator, &writer.writer);
@@ -2976,7 +2976,7 @@ test "clipboard: paste events, reads and writes" {
 test "clipboard: copyToSystemClipboard picks OSC 5522 or OSC 52" {
     var env = try std.testing.environ.createMap(std.testing.allocator);
     defer env.deinit();
-    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env, .{});
+    var vx: Vaxis = try .init(std.testing.io, std.testing.allocator, &env, .{});
     var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer writer.deinit();
     defer vx.deinit(std.testing.allocator, &writer.writer);
@@ -3192,7 +3192,7 @@ test "render: closes a link once before unchanged cells" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -3215,7 +3215,7 @@ test "render and prettyPrint: close a link at the end of a row and frame" {
     defer env_map.deinit();
     const Draw = enum { alt_screen, primary_screen, pretty_print };
     for (std.enums.values(Draw)) |draw| for ([_]u16{ 0, 1 }) |row| {
-        var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+        var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
         var writer: std.Io.Writer.Allocating = .init(alloc);
         defer writer.deinit();
         defer vx.deinit(alloc, &writer.writer);
@@ -3241,7 +3241,7 @@ test "render: scrolls rows that moved instead of drawing them again" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -3269,7 +3269,7 @@ test "render: the screen matches after rows move by any amount" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -3308,7 +3308,7 @@ test "render: scrolls by more than half the screen, and past restyled rows" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -3337,7 +3337,7 @@ test "render: moves no rows outside the alternate screen, or with scaled text" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -3364,7 +3364,7 @@ test "render: the screen matches when rows move after a resize" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -3396,7 +3396,7 @@ test "render: no output when no changes" {
     const io = std.testing.io;
     var env_map = try std.testing.environ.createMap(std.testing.allocator);
     defer env_map.deinit();
-    var vx = try Vaxis.init(io, std.testing.allocator, &env_map, .{});
+    var vx: Vaxis = try .init(io, std.testing.allocator, &env_map, .{});
     var deinit_writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer deinit_writer.deinit();
     defer vx.deinit(std.testing.allocator, &deinit_writer.writer);
@@ -3413,7 +3413,7 @@ test "render: sends the mouse shape by name" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -3435,7 +3435,7 @@ test "render: scaled text that doesn't fit is drawn plainly" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -3455,7 +3455,7 @@ test "render: wide scaled text covers twice its width" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -3476,7 +3476,7 @@ test "render: cells under unchanged scaled text stay hidden" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -3497,7 +3497,7 @@ test "render: replacing scaled text redraws the cells it covered" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -3518,7 +3518,7 @@ test "render: scaled text with horizontal alignment" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -3536,7 +3536,7 @@ test "render: no output when nothing changed and the cursor is visible" {
     const io = std.testing.io;
     var env_map = try std.testing.environ.createMap(std.testing.allocator);
     defer env_map.deinit();
-    var vx = try Vaxis.init(io, std.testing.allocator, &env_map, .{});
+    var vx: Vaxis = try .init(io, std.testing.allocator, &env_map, .{});
     var deinit_writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer deinit_writer.deinit();
     defer vx.deinit(std.testing.allocator, &deinit_writer.writer);
@@ -3572,7 +3572,7 @@ test "render: no output when nothing changed and the cursor is visible" {
 test "resize: hides the cursor when the frame is left empty" {
     var env_map = try std.testing.environ.createMap(std.testing.allocator);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, std.testing.allocator, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer writer.deinit();
     defer vx.deinit(std.testing.allocator, &writer.writer);
@@ -3593,7 +3593,7 @@ test "resize: hides the cursor when the frame is left empty" {
 test "resize: an unchanged size writes nothing" {
     var env_map = try std.testing.environ.createMap(std.testing.allocator);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, std.testing.allocator, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer writer.deinit();
     defer vx.deinit(std.testing.allocator, &writer.writer);
@@ -3618,7 +3618,7 @@ test "resize: an unchanged size writes nothing" {
 test "resize: the screen is cleared inside the next frame" {
     var env_map = try std.testing.environ.createMap(std.testing.allocator);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, std.testing.allocator, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer writer.deinit();
     defer vx.deinit(std.testing.allocator, &writer.writer);
@@ -3659,7 +3659,7 @@ test "loadImage: sends a PNG as it is, sized from its header" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -3697,7 +3697,7 @@ test "image ids follow kitty's rules for random ids" {
     defer writer.deinit();
     var starts: [8]u32 = undefined;
     for (&starts) |*start| {
-        var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+        var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
         defer vx.deinit(alloc, &writer.writer);
         start.* = vx.next_img_id;
         try std.testing.expect(start.* & 0xff00_0000 != 0);
@@ -3706,7 +3706,7 @@ test "image ids follow kitty's rules for random ids" {
     }
     try std.testing.expect(std.mem.findNone(u32, &starts, starts[0..1]) != null);
 
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     defer vx.deinit(alloc, &writer.writer);
     vx.caps.kitty_graphics = true;
     const cases = [_][2]u32{
@@ -3731,7 +3731,7 @@ test "transmit: sources and options" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -3893,7 +3893,7 @@ test "reserveImageId: transmit sends a reserved id" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -3957,7 +3957,7 @@ test "transmitPreEncodedImage: a payload of exactly one chunk ends the transfer"
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -3973,7 +3973,7 @@ test "image commands: transmit, place and free" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -4026,7 +4026,7 @@ test "render: an image waiting for its id is not placed" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -4048,7 +4048,7 @@ test "render: draws images with Unicode placeholders" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -4092,7 +4092,7 @@ test "render: sends each virtual placement once a frame" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -4120,7 +4120,7 @@ test "render: deletes a virtual placement once no cell shows it" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -4214,7 +4214,7 @@ test "render: placeholder colors survive NO_COLOR" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -4242,7 +4242,7 @@ test "render: a placeholder replaces a placed image" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -4264,7 +4264,7 @@ test "render: places images incrementally" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -4314,7 +4314,7 @@ test "addFrame, animate and composeFrames: send animation commands" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -4396,7 +4396,7 @@ test "placeRelative: places an image relative to another placement" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -4432,7 +4432,7 @@ test "deleteImages: sends cells 1-based" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -4473,7 +4473,7 @@ test "deleteImages: the next render places the deleted images again" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -4517,7 +4517,7 @@ test "render: one placement per image and frame reports errors" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -4539,7 +4539,7 @@ test "transmit: sending an image again places its cells again" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -4582,7 +4582,7 @@ test "missingImages: lists tracked images on screen until they are sent" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -4636,7 +4636,7 @@ test "handleGraphicsReply: an evicted image is sent and placed again" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -4663,7 +4663,7 @@ test "batch: images change inside the next render's synchronized update" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: FlushCounter = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.interface);
@@ -4761,7 +4761,7 @@ test "batch: prettyPrint ends the open synchronized update" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: FlushCounter = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.interface);
@@ -4842,7 +4842,7 @@ test "transmitLocalImagePath: sends a long path in chunks" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -4875,7 +4875,7 @@ test "transmitLocalImagePath: sends a long path in chunks" {
 fn testResizeAllocationFailures(allocator: std.mem.Allocator) !void {
     var env_map = try std.testing.environ.createMap(allocator);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, allocator, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, allocator, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer writer.deinit();
     defer vx.deinit(allocator, &writer.writer);
@@ -4902,7 +4902,7 @@ test "enableDetectedFeatures: COLORTERM enables RGB" {
         var env = try std.testing.environ.createMap(std.testing.allocator);
         defer env.deinit();
         try env.put("COLORTERM", case[0]);
-        var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env, .{});
+        var vx: Vaxis = try .init(std.testing.io, std.testing.allocator, &env, .{});
         var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
         defer writer.deinit();
         defer vx.deinit(std.testing.allocator, &writer.writer);
@@ -4916,7 +4916,7 @@ test "queryTerminalSend: sends graphics queries through tmux" {
     var env = try std.testing.environ.createMap(std.testing.allocator);
     defer env.deinit();
     try env.put("TMUX", "/tmp/tmux-501/default,1,0");
-    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env, .{});
+    var vx: Vaxis = try .init(std.testing.io, std.testing.allocator, &env, .{});
     var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer writer.deinit();
     defer vx.deinit(std.testing.allocator, &writer.writer);
@@ -4943,7 +4943,7 @@ test "render: writes spaces for placeholders without graphics" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -4969,7 +4969,7 @@ test "render: draws images with placeholders in tmux" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(alloc);
     defer writer.deinit();
     defer vx.deinit(alloc, &writer.writer);
@@ -4996,7 +4996,7 @@ test "enableDetectedFeatures: probes graphics features only when the queries wen
         "\x1b_Ga=d,d=I,i=4294967293,q=2\x1b\\";
     var env = try std.testing.environ.createMap(std.testing.allocator);
     defer env.deinit();
-    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env, .{});
+    var vx: Vaxis = try .init(std.testing.io, std.testing.allocator, &env, .{});
     var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer writer.deinit();
     defer vx.deinit(std.testing.allocator, &writer.writer);
@@ -5051,7 +5051,7 @@ test "enableDetectedFeatures: probes graphics features only when the queries wen
 test "queryTerminalSend: program status query precedes DA1" {
     var env = try std.testing.environ.createMap(std.testing.allocator);
     defer env.deinit();
-    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env, .{});
+    var vx: Vaxis = try .init(std.testing.io, std.testing.allocator, &env, .{});
     var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer writer.deinit();
     defer vx.deinit(std.testing.allocator, &writer.writer);
@@ -5091,7 +5091,7 @@ inline fn testRepeat(comptime s: []const u8, comptime n: usize) *const [s.len * 
 test "reportProgramStatus: writes reports" {
     var env = try std.testing.environ.createMap(std.testing.allocator);
     defer env.deinit();
-    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env, .{});
+    var vx: Vaxis = try .init(std.testing.io, std.testing.allocator, &env, .{});
     var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer writer.deinit();
     defer vx.deinit(std.testing.allocator, &writer.writer);
@@ -5137,7 +5137,7 @@ test "reportProgramStatus: writes reports" {
 test "reportProgramStatus: sanitizes and truncates text" {
     var env = try std.testing.environ.createMap(std.testing.allocator);
     defer env.deinit();
-    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env, .{});
+    var vx: Vaxis = try .init(std.testing.io, std.testing.allocator, &env, .{});
     var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer writer.deinit();
     defer vx.deinit(std.testing.allocator, &writer.writer);
@@ -5181,7 +5181,7 @@ test "reportProgramStatus: sanitizes and truncates text" {
 test "reportProgramStatus: validates id and app" {
     var env = try std.testing.environ.createMap(std.testing.allocator);
     defer env.deinit();
-    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env, .{});
+    var vx: Vaxis = try .init(std.testing.io, std.testing.allocator, &env, .{});
     var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer writer.deinit();
     defer vx.deinit(std.testing.allocator, &writer.writer);
@@ -5243,7 +5243,7 @@ test "reportProgramStatus: validates id and app" {
 test "clearProgramStatus: clears one record tree or every record" {
     var env = try std.testing.environ.createMap(std.testing.allocator);
     defer env.deinit();
-    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env, .{});
+    var vx: Vaxis = try .init(std.testing.io, std.testing.allocator, &env, .{});
     var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer writer.deinit();
     defer vx.deinit(std.testing.allocator, &writer.writer);
@@ -5259,7 +5259,7 @@ test "render: an unsupported secondary cursor still lets an idle frame go quiet"
     const io = std.testing.io;
     var env_map = try std.testing.environ.createMap(std.testing.allocator);
     defer env_map.deinit();
-    var vx = try Vaxis.init(io, std.testing.allocator, &env_map, .{});
+    var vx: Vaxis = try .init(io, std.testing.allocator, &env_map, .{});
     var deinit_writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer deinit_writer.deinit();
     defer vx.deinit(std.testing.allocator, &deinit_writer.writer);
@@ -5297,7 +5297,7 @@ test "secondary cursors: resize releases the replaced screen's cursors" {
     // The testing allocator fails this test if a cursor list leaks.
     var env_map = try std.testing.environ.createMap(std.testing.allocator);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, std.testing.allocator, &env_map, .{});
     var w: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer w.deinit();
     defer vx.deinit(std.testing.allocator, &w.writer);
@@ -5320,7 +5320,7 @@ fn testRenderSetup(vx: *Vaxis, w: *std.Io.Writer.Allocating) !void {
 test "secondary cursors: drawn and cleared while the main cursor is hidden" {
     var env_map = try std.testing.environ.createMap(std.testing.allocator);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, std.testing.allocator, &env_map, .{});
     var w: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer w.deinit();
     defer vx.deinit(std.testing.allocator, &w.writer);
@@ -5345,7 +5345,7 @@ test "secondary cursors: drawn and cleared while the main cursor is hidden" {
 test "secondary cursors: the same cursors added again draw nothing" {
     var env_map = try std.testing.environ.createMap(std.testing.allocator);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, std.testing.allocator, &env_map, .{});
     var w: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer w.deinit();
     defer vx.deinit(std.testing.allocator, &w.writer);
@@ -5368,7 +5368,7 @@ test "secondary cursors: the same cursors added again draw nothing" {
 test "resetState: clears secondary cursors and their color" {
     var env_map = try std.testing.environ.createMap(std.testing.allocator);
     defer env_map.deinit();
-    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env_map, .{});
+    var vx: Vaxis = try .init(std.testing.io, std.testing.allocator, &env_map, .{});
     var w: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer w.deinit();
     defer vx.deinit(std.testing.allocator, &w.writer);
@@ -5403,7 +5403,7 @@ test "methods take Vaxis by pointer" {
 test "queryColors: writes every query and flushes once" {
     var env = try std.testing.environ.createMap(std.testing.allocator);
     defer env.deinit();
-    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env, .{});
+    var vx: Vaxis = try .init(std.testing.io, std.testing.allocator, &env, .{});
     var sink: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer sink.deinit();
     defer vx.deinit(std.testing.allocator, &sink.writer);
@@ -5441,7 +5441,7 @@ test "queryColors: writes every query and flushes once" {
 test "pushTitle and popTitle: save and restore the window title" {
     var env = try std.testing.environ.createMap(std.testing.allocator);
     defer env.deinit();
-    var vx = try Vaxis.init(std.testing.io, std.testing.allocator, &env, .{});
+    var vx: Vaxis = try .init(std.testing.io, std.testing.allocator, &env, .{});
     var writer: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer writer.deinit();
     defer vx.deinit(std.testing.allocator, &writer.writer);

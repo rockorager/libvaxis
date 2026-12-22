@@ -585,7 +585,7 @@ pub fn draw(self: *ScrollBars, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surfa
 
         // Once we know the thumb height and its position we can draw the scroll bar.
 
-        const scroll_bar = try vxfw.Surface.init(
+        const scroll_bar: vxfw.Surface = try .init(
             ctx.arena,
             self.widget(),
             .{
@@ -625,7 +625,7 @@ pub fn draw(self: *ScrollBars, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surfa
     const should_draw_scrollbar = is_horizontally_scrolled or has_more_horizontal_content;
 
     if (self.draw_horizontal_scrollbar and should_draw_scrollbar) {
-        const scroll_bar = try vxfw.Surface.init(
+        const scroll_bar: vxfw.Surface = try .init(
             ctx.arena,
             self.widget(),
             .{ .width = max.width, .height = 1 },
@@ -724,7 +724,7 @@ test ScrollBars {
     };
 
     // Boiler plate draw context
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 
@@ -893,7 +893,7 @@ test "ScrollBars with pending rows" {
 
         fn drawFn(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
             const self: *const Self = @ptrCast(@alignCast(ptr));
-            const surface = try vxfw.Surface.init(
+            const surface: vxfw.Surface = try .init(
                 ctx.arena,
                 self.widget(),
                 .{ .width = ctx.min.width, .height = self.rows },
@@ -934,7 +934,7 @@ test "ScrollBars with pending rows" {
     var uniform: [100]Block = undefined;
     for (&uniform, 0..) |*block, i| block.* = .{ .rows = 1, .mark = digits[i % 10 ..][0..1] };
 
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
     const draw_ctx: vxfw.DrawContext = .{

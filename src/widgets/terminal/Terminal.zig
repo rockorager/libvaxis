@@ -51,7 +51,7 @@ pub const Mode = struct {
 };
 
 pub const InputEvent = union(enum) {
-    key_press: vaxis.Key,
+    key_press: Key,
 };
 
 pub var global_io: std.Io = undefined;
@@ -115,7 +115,7 @@ pub fn init(
     if (opts.initial_working_directory) |pwd| {
         if (!std.Io.Dir.path.isAbsolute(pwd)) return error.InvalidWorkingDirectory;
     }
-    const pty = try Pty.init(io);
+    const pty: Pty = try .init(io);
     errdefer pty.deinit(io);
     try pty.setSize(opts.winsize);
     const cmd: Command = .{
@@ -130,11 +130,11 @@ pub fn init(
     while (col < opts.winsize.cols) : (col += 8) {
         try tabs.append(allocator, col);
     }
-    var front_screen = try Screen.init(allocator, opts.winsize.cols, opts.winsize.rows);
+    var front_screen: Screen = try .init(allocator, opts.winsize.cols, opts.winsize.rows);
     errdefer front_screen.deinit(allocator);
-    var back_screen_pri = try Screen.init(allocator, opts.winsize.cols, opts.winsize.rows + opts.scrollback_size);
+    var back_screen_pri: Screen = try .init(allocator, opts.winsize.cols, opts.winsize.rows + opts.scrollback_size);
     errdefer back_screen_pri.deinit(allocator);
-    var back_screen_alt = try Screen.init(allocator, opts.winsize.cols, opts.winsize.rows);
+    var back_screen_alt: Screen = try .init(allocator, opts.winsize.cols, opts.winsize.rows);
     errdefer back_screen_alt.deinit(allocator);
     return .{
         .io = io,
@@ -226,11 +226,11 @@ pub fn resize(self: *Terminal, ws: Winsize) !void {
     try self.back_mutex.lock(self.io);
     defer self.back_mutex.unlock(self.io);
 
-    var front_screen = try Screen.init(self.allocator, ws.cols, ws.rows);
+    var front_screen: Screen = try .init(self.allocator, ws.cols, ws.rows);
     errdefer front_screen.deinit(self.allocator);
-    var back_screen_pri = try Screen.init(self.allocator, ws.cols, ws.rows + self.scrollback_size);
+    var back_screen_pri: Screen = try .init(self.allocator, ws.cols, ws.rows + self.scrollback_size);
     errdefer back_screen_pri.deinit(self.allocator);
-    var back_screen_alt = try Screen.init(self.allocator, ws.cols, ws.rows);
+    var back_screen_alt: Screen = try .init(self.allocator, ws.cols, ws.rows);
     errdefer back_screen_alt.deinit(self.allocator);
 
     try self.pty.setSize(ws);
@@ -797,7 +797,7 @@ fn testInitAllocationFailures(allocator: std.mem.Allocator) !void {
     var env: std.process.Environ.Map = .init(allocator);
     defer env.deinit();
     var write_buf: [4096]u8 = undefined;
-    var terminal = try Terminal.init(
+    var terminal: Terminal = try .init(
         std.testing.io,
         allocator,
         &.{"/bin/true"},

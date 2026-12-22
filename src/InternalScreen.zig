@@ -253,7 +253,7 @@ pub fn readCell(self: *InternalScreen, col: u16, row: u16) ?Cell {
 }
 
 test "InternalScreen: out-of-bounds read/write are ignored" {
-    var screen = try InternalScreen.init(std.testing.allocator, 2, 2);
+    var screen: InternalScreen = try .init(std.testing.allocator, 2, 2);
     defer screen.deinit(std.testing.allocator);
 
     const sentinel: Cell = .{ .char = .{ .grapheme = "A", .width = 1 } };

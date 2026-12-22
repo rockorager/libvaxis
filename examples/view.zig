@@ -14,7 +14,7 @@ const Event = union(enum) {
     winsize: vaxis.Winsize,
 };
 
-pub fn main(init: std.process.Init) !void {
+pub fn main(init: process.Init) !void {
     const io = init.io;
     const alloc = init.gpa;
 

@@ -28,7 +28,7 @@ pub fn draw(self: *const FlexColumn, ctx: vxfw.DrawContext) Allocator.Error!vxfw
     // Store the inherent size of each widget
     const size_list = try ctx.arena.alloc(u16, self.children.len);
 
-    var layout_arena = std.heap.ArenaAllocator.init(ctx.arena);
+    var layout_arena: std.heap.ArenaAllocator = .init(ctx.arena);
 
     const layout_ctx: vxfw.DrawContext = .{
         .min = .{ .width = 0, .height = 0 },
@@ -119,7 +119,7 @@ test FlexColumn {
     };
 
     // Boiler plate draw context
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 
@@ -170,7 +170,7 @@ test "FlexColumn fits natural children into a short viewport" {
         .{ .widget = first.widget(), .flex = 0 },
         .{ .widget = last.widget(), .flex = 1 },
     } };
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
     const drawn = try column.widget().draw(.{
@@ -192,7 +192,7 @@ test "FlexColumn crops tall surfaces and respects its minimum size" {
     const text: Text = .{ .text = "inside" };
     const border: Border = .{ .child = text.widget() };
     const column: FlexColumn = .{ .children = &.{.{ .widget = border.widget(), .flex = 0 }} };
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
     var ctx: vxfw.DrawContext = .{
@@ -220,7 +220,7 @@ test "FlexColumn handles large natural heights and flex weights" {
     const text: Text = .{ .text = "" };
     const tall: SizedBox = .{ .child = text.widget(), .size = .{ .height = 256 } };
     const short: SizedBox = .{ .child = text.widget(), .size = .{ .height = 1 } };
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
     var ctx: vxfw.DrawContext = .{

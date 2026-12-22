@@ -38,9 +38,9 @@ userdata: ?*anyopaque = null,
 onChange: ?*const fn (?*anyopaque, *vxfw.EventContext, []const u8) anyerror!void = null,
 onSubmit: ?*const fn (?*anyopaque, *vxfw.EventContext, []const u8) anyerror!void = null,
 
-pub fn init(alloc: std.mem.Allocator) TextField {
+pub fn init(alloc: Allocator) TextField {
     return .{
-        .buf = Buffer.init(alloc),
+        .buf = .init(alloc),
     };
 }
 
@@ -106,7 +106,7 @@ pub fn handleEvent(self: *TextField, ctx: *vxfw.EventContext, event: vxfw.Event)
             } else if (key.matches('d', .{ .alt = true })) {
                 self.deleteWordAfter();
                 return self.checkChanged(ctx);
-            } else if (key.matches(vaxis.Key.enter, .{}) or key.matches('j', .{ .ctrl = true })) {
+            } else if (key.matches(Key.enter, .{}) or key.matches('j', .{ .ctrl = true })) {
                 if (self.onSubmit) |onSubmit| {
                     const value = try self.toOwnedSlice();
                     // Get a ref to the allocator in case onSubmit deinits the TextField
@@ -153,7 +153,7 @@ fn checkChanged(self: *TextField, ctx: *vxfw.EventContext) anyerror!void {
 }
 
 /// insert text at the cursor position
-pub fn insertSliceAtCursor(self: *TextField, data: []const u8) std.mem.Allocator.Error!void {
+pub fn insertSliceAtCursor(self: *TextField, data: []const u8) Allocator.Error!void {
     var iter = unicode.graphemeIterator(data);
     while (iter.next()) |text| {
         try self.buf.insertSliceAtCursor(text.bytes(data));
@@ -215,7 +215,7 @@ fn typeErasedDrawFn(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw
 }
 
 pub fn draw(self: *TextField, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
-    std.debug.assert(ctx.max.width != null);
+    assert(ctx.max.width != null);
     const max_width = ctx.max.width.?;
     if (max_width != self.prev_width) {
         self.prev_width = max_width;
@@ -223,13 +223,13 @@ pub fn draw(self: *TextField, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surfac
         self.prev_cursor_col = 0;
     }
     // Create a surface with max width and a minimum height of 1.
-    var surface = try vxfw.Surface.init(
+    var surface: vxfw.Surface = try .init(
         ctx.arena,
         self.widget(),
         .{ .width = max_width, .height = @max(ctx.min.height, 1) },
     );
 
-    const base: vaxis.Cell = .{ .style = self.style };
+    const base: Cell = .{ .style = self.style };
     @memset(surface.buffer, base);
     const style = self.style;
     const cursor_idx = self.graphemesBeforeCursor();
@@ -556,12 +556,12 @@ test "paste inserts its text on one line at the cursor" {
 }
 
 pub const Buffer = struct {
-    allocator: std.mem.Allocator,
+    allocator: Allocator,
     buffer: []u8,
     cursor: usize,
     gap_size: usize,
 
-    pub fn init(allocator: std.mem.Allocator) Buffer {
+    pub fn init(allocator: Allocator) Buffer {
         return .{
             .allocator = allocator,
             .buffer = &.{},
@@ -583,7 +583,7 @@ pub const Buffer = struct {
         return self.buffer[self.cursor + self.gap_size ..];
     }
 
-    pub fn grow(self: *Buffer, n: usize) std.mem.Allocator.Error!void {
+    pub fn grow(self: *Buffer, n: usize) Allocator.Error!void {
         // Always grow by 512 bytes
         const new_size = self.buffer.len + n + 512;
         // Allocate the new memory
@@ -598,7 +598,7 @@ pub const Buffer = struct {
         self.gap_size = new_size - second_half.len - self.cursor;
     }
 
-    pub fn insertSliceAtCursor(self: *Buffer, slice: []const u8) std.mem.Allocator.Error!void {
+    pub fn insertSliceAtCursor(self: *Buffer, slice: []const u8) Allocator.Error!void {
         if (slice.len == 0) return;
         if (self.gap_size <= slice.len) try self.grow(slice.len);
         @memcpy(self.buffer[self.cursor .. self.cursor + slice.len], slice);
@@ -647,7 +647,7 @@ pub const Buffer = struct {
         self.gap_size = self.buffer.len;
     }
 
-    pub fn toOwnedSlice(self: *Buffer) std.mem.Allocator.Error![]const u8 {
+    pub fn toOwnedSlice(self: *Buffer) Allocator.Error![]const u8 {
         const slice = try self.dupe();
         self.clearAndFree();
         return slice;
@@ -657,7 +657,7 @@ pub const Buffer = struct {
         return self.firstHalf().len + self.secondHalf().len;
     }
 
-    pub fn dupe(self: *const Buffer) std.mem.Allocator.Error![]const u8 {
+    pub fn dupe(self: *const Buffer) Allocator.Error![]const u8 {
         const first_half = self.firstHalf();
         const second_half = self.secondHalf();
         const buf = try self.allocator.alloc(u8, first_half.len + second_half.len);
@@ -707,7 +707,7 @@ test TextField {
     const io = std.testing.io;
 
     // Boiler plate draw context init
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 
@@ -715,7 +715,7 @@ test TextField {
     const Foo = struct {
         const Self = @This();
 
-        allocator: std.mem.Allocator,
+        allocator: Allocator,
         text: []const u8,
 
         fn onChange(ptr: ?*anyopaque, ctx: *vxfw.EventContext, str: []const u8) anyerror!void {
@@ -742,7 +742,7 @@ test TextField {
     };
 
     // Enough boiler plate...Create the text field
-    var text_field = TextField.init(std.testing.allocator);
+    var text_field: TextField = .init(std.testing.allocator);
     defer text_field.deinit();
     text_field.onChange = Foo.onChange;
     text_field.onSubmit = Foo.onChange;
@@ -763,7 +763,7 @@ test TextField {
     try std.testing.expectEqualStrings("Hello", foo.text);
 
     // An arrow moves the cursor. The text doesn't change
-    try tf_widget.handleEvent(&ctx, .{ .key_press = .{ .codepoint = vaxis.Key.left } });
+    try tf_widget.handleEvent(&ctx, .{ .key_press = .{ .codepoint = Key.left } });
     try std.testing.expectEqualStrings("Hello", foo.text);
 
     try tf_widget.handleEvent(&ctx, .{ .key_press = .{ .codepoint = '_', .text = "_" } });
@@ -771,7 +771,7 @@ test TextField {
 }
 
 test "moveBackwardWordwise stops at word boundary" {
-    var input = TextField.init(std.testing.allocator);
+    var input: TextField = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("hello-world");
     input.moveBackwardWordwise();
@@ -783,7 +783,7 @@ test "moveBackwardWordwise stops at word boundary" {
 }
 
 test "moveForwardWordwise stops at end of word" {
-    var input = TextField.init(std.testing.allocator);
+    var input: TextField = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("hello-world");
     input.buf.moveGapLeft(input.buf.firstHalf().len);
@@ -798,7 +798,7 @@ test "moveForwardWordwise stops at end of word" {
 }
 
 test "moveBackwardWordwise with path separators" {
-    var input = TextField.init(std.testing.allocator);
+    var input: TextField = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("/usr/local/bin");
     input.moveBackwardWordwise();
@@ -812,7 +812,7 @@ test "moveBackwardWordwise with path separators" {
 }
 
 test "deleteWordBefore with hyphens" {
-    var input = TextField.init(std.testing.allocator);
+    var input: TextField = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("hello-world");
     input.deleteWordBefore();
@@ -823,7 +823,7 @@ test "deleteWordBefore with hyphens" {
 }
 
 test "deleteWordBeforeWhitespace deletes to whitespace" {
-    var input = TextField.init(std.testing.allocator);
+    var input: TextField = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("hello-world foo.bar");
     input.deleteWordBeforeWhitespace();
@@ -833,7 +833,7 @@ test "deleteWordBeforeWhitespace deletes to whitespace" {
 }
 
 test "deleteWordAfter with mixed punctuation" {
-    var input = TextField.init(std.testing.allocator);
+    var input: TextField = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("foo.bar baz");
     input.buf.moveGapLeft(input.buf.firstHalf().len);
@@ -846,7 +846,7 @@ test "deleteWordAfter with mixed punctuation" {
 }
 
 test "moveForwardWordwise with dots" {
-    var input = TextField.init(std.testing.allocator);
+    var input: TextField = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("foo.bar.baz");
     input.buf.moveGapLeft(input.buf.firstHalf().len);
@@ -859,7 +859,7 @@ test "moveForwardWordwise with dots" {
 }
 
 test "word motion with underscores treats them as word chars" {
-    var input = TextField.init(std.testing.allocator);
+    var input: TextField = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("hello_world-test");
     input.moveBackwardWordwise();
@@ -869,7 +869,7 @@ test "word motion with underscores treats them as word chars" {
 }
 
 test "word motion with non-ASCII text" {
-    var input = TextField.init(std.testing.allocator);
+    var input: TextField = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("café-latte");
     input.moveBackwardWordwise();
@@ -884,7 +884,7 @@ test "word motion with non-ASCII text" {
 }
 
 test "non-ASCII punctuation acts as a separator" {
-    var input = TextField.init(std.testing.allocator);
+    var input: TextField = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("hello\u{2014}world");
     input.moveBackwardWordwise();
@@ -898,7 +898,7 @@ test "non-ASCII punctuation acts as a separator" {
 }
 
 test "deleteWordBeforeWhitespace handles unicode whitespace" {
-    var input = TextField.init(std.testing.allocator);
+    var input: TextField = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("hello\u{3000}world");
     input.deleteWordBeforeWhitespace();
@@ -907,7 +907,7 @@ test "deleteWordBeforeWhitespace handles unicode whitespace" {
 }
 
 test "deleteWordBefore with non-ASCII text" {
-    var input = TextField.init(std.testing.allocator);
+    var input: TextField = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("über-cool");
     input.deleteWordBefore();
@@ -917,7 +917,7 @@ test "deleteWordBefore with non-ASCII text" {
 }
 
 test "word motion with spaces" {
-    var input = TextField.init(std.testing.allocator);
+    var input: TextField = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("hello world");
     input.moveBackwardWordwise();

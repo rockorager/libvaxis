@@ -282,7 +282,7 @@ test "gwidth: long strings saturate without wrapping" {
 }
 
 test {
-    std.testing.refAllDecls(@This());
+    testing.refAllDecls(@This());
 }
 
 test "truncate and ClipIterator preserve whole graphemes and stop at a line end" {

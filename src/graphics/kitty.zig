@@ -828,15 +828,15 @@ test "write: transmit and place" {
 }
 
 test "placeholder diacritics" {
-    try std.testing.expectEqual(297, placeholder_diacritics.len);
-    try std.testing.expectEqual(0x0305, placeholder_diacritics[0]);
-    try std.testing.expectEqual(0x030d, placeholder_diacritics[1]);
-    try std.testing.expectEqual(0x1d244, placeholder_diacritics[296]);
+    try testing.expectEqual(297, placeholder_diacritics.len);
+    try testing.expectEqual(0x0305, placeholder_diacritics[0]);
+    try testing.expectEqual(0x030d, placeholder_diacritics[1]);
+    try testing.expectEqual(0x1d244, placeholder_diacritics[296]);
 
     var buf: [32]u8 = undefined;
     var w: Writer = .fixed(&buf);
     try writePlaceholder(&w, 0, 1, 0x0200_0000);
-    try std.testing.expectEqualStrings("\u{10EEEE}\u{0305}\u{030D}\u{030E}", w.buffered());
+    try testing.expectEqualStrings("\u{10EEEE}\u{0305}\u{030D}\u{030E}", w.buffered());
 }
 
 test "Features.fromReply" {
@@ -853,7 +853,7 @@ test "Features.fromReply" {
     };
     for (cases) |case| {
         const keys, const expected = case;
-        try std.testing.expectEqual(expected, Features.fromReply(keys));
+        try testing.expectEqual(expected, Features.fromReply(keys));
     }
 }
 
@@ -1044,23 +1044,23 @@ test "writeChunked" {
 
 test "Reply.parse" {
     {
-        const r = try Reply.parse("i=31;OK");
+        const r: Reply = try .parse("i=31;OK");
         try testing.expectEqual(@as(?u32, 31), r.image_id);
         try testing.expectEqual(@as(?u32, null), r.placement_id);
         try testing.expect(r.result == .ok);
     }
     {
-        const r = try Reply.parse("i=31,p=4;OK");
+        const r: Reply = try .parse("i=31,p=4;OK");
         try testing.expectEqual(@as(?u32, 31), r.image_id);
         try testing.expectEqual(@as(?u32, 4), r.placement_id);
     }
     {
-        const r = try Reply.parse("i=99,I=13;OK");
+        const r: Reply = try .parse("i=99,I=13;OK");
         try testing.expectEqual(@as(?u32, 99), r.image_id);
         try testing.expectEqual(@as(?u32, 13), r.image_number);
     }
     {
-        const r = try Reply.parse("i=31,e=T,C=1,U=1;OK");
+        const r: Reply = try .parse("i=31,e=T,C=1,U=1;OK");
         try testing.expectEqualStrings("i=31,e=T,C=1,U=1", r.keys);
         try testing.expectEqualStrings("T", r.get('e').?);
         try testing.expectEqualStrings("1", r.get('U').?);
@@ -1079,22 +1079,22 @@ test "Reply.parse" {
     for (codes) |c| {
         var buf: [64]u8 = undefined;
         const body = try std.mem.print(&buf, "i=2;{s}:some detail", .{c[0]});
-        const r = try Reply.parse(body);
+        const r: Reply = try .parse(body);
         try testing.expectEqual(c[1], r.result.err.code);
         try testing.expectEqualStrings(c[0], r.result.err.name);
         try testing.expectEqualStrings("some detail", r.result.err.detail);
     }
     {
-        const r = try Reply.parse("i=2;EBADF:Failed to read image file");
+        const r: Reply = try .parse("i=2;EBADF:Failed to read image file");
         try testing.expectEqualStrings("Failed to read image file", r.result.err.detail);
     }
     {
-        const r = try Reply.parse("i=2;ENOENT");
+        const r: Reply = try .parse("i=2;ENOENT");
         try testing.expectEqual(Reply.Code.not_found, r.result.err.code);
         try testing.expectEqualStrings("", r.result.err.detail);
     }
     {
-        const r = try Reply.parse(";OK");
+        const r: Reply = try .parse(";OK");
         try testing.expectEqual(@as(?u32, null), r.image_id);
         try testing.expect(r.result == .ok);
     }

@@ -568,7 +568,7 @@ pub fn hasMouse(win: Window, mouse: ?Mouse) ?Mouse {
 }
 
 test "Window replaceDefaultColors" {
-    var screen = try Screen.init(std.testing.allocator, .{ .rows = 4, .cols = 5, .x_pixel = 0, .y_pixel = 0 });
+    var screen: Screen = try .init(std.testing.allocator, .{ .rows = 4, .cols = 5, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(std.testing.allocator);
     const root: Window = .{
         .x_off = 0,
@@ -1022,7 +1022,7 @@ fn wordLen(text: []const u8) usize {
 }
 
 test "print: wide graphemes move intact to the next row" {
-    var screen = try Screen.init(std.testing.allocator, .{ .cols = 4, .rows = 3, .x_pixel = 0, .y_pixel = 0 });
+    var screen: Screen = try .init(std.testing.allocator, .{ .cols = 4, .rows = 3, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(std.testing.allocator);
     screen.width_method = .unicode;
     const win: Window = .{
@@ -1046,7 +1046,7 @@ test "print: wide graphemes move intact to the next row" {
 }
 
 test "print: a full-width word wraps as one word across style boundaries" {
-    var screen = try Screen.init(std.testing.allocator, .{ .cols = 4, .rows = 3, .x_pixel = 0, .y_pixel = 0 });
+    var screen: Screen = try .init(std.testing.allocator, .{ .cols = 4, .rows = 3, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(std.testing.allocator);
     screen.width_method = .unicode;
     const win: Window = .{
@@ -1077,7 +1077,7 @@ test "print: a full-width word wraps as one word across style boundaries" {
 }
 
 test "print: word wrap skips soft-wrap whitespace and looks ahead only within a line" {
-    var screen = try Screen.init(std.testing.allocator, .{ .cols = 5, .rows = 3, .x_pixel = 0, .y_pixel = 0 });
+    var screen: Screen = try .init(std.testing.allocator, .{ .cols = 5, .rows = 3, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(std.testing.allocator);
     screen.width_method = .unicode;
     // Whitespace after a full last row is dropped, not overflow; a word still overflows.

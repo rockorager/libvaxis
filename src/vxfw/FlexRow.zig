@@ -27,7 +27,7 @@ pub fn draw(self: *const FlexRow, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Su
     // Store the inherent size of each widget
     const size_list = try ctx.arena.alloc(u16, self.children.len);
 
-    var layout_arena = std.heap.ArenaAllocator.init(ctx.arena);
+    var layout_arena: std.heap.ArenaAllocator = .init(ctx.arena);
 
     const layout_ctx: vxfw.DrawContext = .{
         .min = .{ .width = 0, .height = 0 },
@@ -111,7 +111,7 @@ test FlexRow {
     };
 
     // Boiler plate draw context
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 

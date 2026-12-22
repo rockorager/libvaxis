@@ -32,7 +32,7 @@ pub const GraphemeIterator = struct {
 
 /// creates a grapheme iterator based on str
 pub fn graphemeIterator(str: []const u8) GraphemeIterator {
-    return GraphemeIterator.init(str);
+    return .init(str);
 }
 
 test {

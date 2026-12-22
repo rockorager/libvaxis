@@ -525,7 +525,7 @@ pub fn scrollDown(self: *Screen, n: usize) !void {
 }
 
 fn testInitAllocationFailures(allocator: std.mem.Allocator) !void {
-    var screen = try Screen.init(allocator, 3, 2);
+    var screen: Screen = try .init(allocator, 3, 2);
     defer screen.deinit(allocator);
 }
 
