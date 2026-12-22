@@ -1,5 +1,6 @@
 //! Clipboard contents and replies for OSC 52 and the kitty clipboard protocol
 //! (OSC 5522)
+
 const std = @import("std");
 
 /// The selection a reply is for

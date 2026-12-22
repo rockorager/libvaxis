@@ -1,4 +1,5 @@
 const std = @import("std");
+
 const Image = @import("Image.zig");
 
 char: Character = .{},

@@ -1,9 +1,9 @@
 const std = @import("std");
+const Allocator = std.mem.Allocator;
+
 const vaxis = @import("../main.zig");
 const ScrollView = @import("ScrollView.zig");
 const vxfw = @import("vxfw.zig");
-
-const Allocator = std.mem.Allocator;
 
 const ScrollBars = @This();
 

@@ -1,7 +1,8 @@
 const std = @import("std");
+
 const vaxis = @import("../main.zig");
-const ScrollView = vaxis.widgets.ScrollView;
 const LineNumbers = vaxis.widgets.LineNumbers;
+const ScrollView = vaxis.widgets.ScrollView;
 
 const CodeView = @This();
 

@@ -5,28 +5,28 @@
 //!
 //! Functions are plain callconv(.c) fns so they can be called from tests;
 //! the comptime block below exports each one with a vaxis_ prefix.
-const std = @import("std");
-const build_options = @import("build_options");
-const builtin = @import("builtin");
-const root = @import("root");
-const vaxis = @import("vaxis");
 
+const std = @import("std");
+const default_allocator = std.heap.c_allocator;
+const builtin = @import("builtin");
+const build_options = @import("build_options");
+const root = @import("root");
+
+const vaxis = @import("vaxis");
+const Cell = vaxis.Cell;
 const Color = vaxis.Color;
+const kitty = vaxis.graphics.kitty;
+const Image = vaxis.Image;
 const Key = vaxis.Key;
 const Mouse = vaxis.Mouse;
 const Parser = vaxis.Parser;
-const Winsize = vaxis.Winsize;
-const Cell = vaxis.Cell;
 const Screen = vaxis.Screen;
-const Window = vaxis.Window;
-const TextInput = vaxis.widgets.TextInput;
-const Image = vaxis.Image;
-const kitty = vaxis.graphics.kitty;
-const Terminal = vaxis.widgets.Terminal;
 const Tty = vaxis.Tty;
 const Vaxis = vaxis.Vaxis;
-
-const default_allocator = std.heap.c_allocator;
+const Terminal = vaxis.widgets.Terminal;
+const TextInput = vaxis.widgets.TextInput;
+const Window = vaxis.Window;
+const Winsize = vaxis.Winsize;
 
 pub const CAllocatorVTable = extern struct {
     alloc: *const fn (?*anyopaque, usize, u8, usize) callconv(.c) ?*anyopaque,

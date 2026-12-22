@@ -2,10 +2,11 @@
 //! (https://sw.kovidgoyal.net/kitty/graphics-protocol/)
 
 const std = @import("std");
-const vaxis = @import("vaxis");
-const harness = @import("harness.zig");
 
+const vaxis = @import("vaxis");
 const kitty = vaxis.graphics.kitty;
+
+const harness = @import("harness.zig");
 const Harness = harness.Harness;
 const Result = harness.Result;
 

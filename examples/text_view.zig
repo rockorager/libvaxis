@@ -1,6 +1,8 @@
 const std = @import("std");
-const log = std.log.scoped(.main);
+
 const vaxis = @import("vaxis");
+
+const log = std.log.scoped(.main);
 
 const TextView = vaxis.widgets.TextView;
 

@@ -1,12 +1,12 @@
-const Command = @This();
-
 const std = @import("std");
+const linux = std.os.linux;
+const posix = std.posix;
 const builtin = @import("builtin");
+
 const Pty = @import("Pty.zig");
 const Terminal = @import("Terminal.zig");
 
-const linux = std.os.linux;
-const posix = std.posix;
+const Command = @This();
 
 argv: []const []const u8,
 

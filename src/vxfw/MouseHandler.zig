@@ -11,10 +11,10 @@
 //! `update`. Both must stay valid until then. Use `dispatch` alone for widgets with a shorter life.
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
+
 const vaxis = @import("../main.zig");
 const vxfw = @import("vxfw.zig");
-
-const Allocator = std.mem.Allocator;
 
 const MouseHandler = @This();
 

@@ -1,11 +1,11 @@
 const std = @import("std");
 
-const Screen = @import("Screen.zig");
 const Cell = @import("Cell.zig");
-const Mouse = @import("Mouse.zig");
 const Segment = @import("Cell.zig").Segment;
-const unicode = @import("unicode.zig");
 const gw = @import("gwidth.zig");
+const Mouse = @import("Mouse.zig");
+const Screen = @import("Screen.zig");
+const unicode = @import("unicode.zig");
 
 const Window = @This();
 

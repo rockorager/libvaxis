@@ -2,9 +2,9 @@ const std = @import("std");
 const assert = std.debug.assert;
 
 const Cell = @import("Cell.zig");
-const MouseShape = @import("Mouse.zig").Shape;
-const Winsize = @import("main.zig").Winsize;
 const Method = @import("gwidth.zig").Method;
+const Winsize = @import("main.zig").Winsize;
+const MouseShape = @import("Mouse.zig").Shape;
 
 const Screen = @This();
 pub const Cursor = struct { row: u16 = 0, col: u16 = 0 };

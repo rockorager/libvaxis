@@ -1,9 +1,8 @@
 const std = @import("std");
-const vaxis = @import("../main.zig");
-
-const vxfw = @import("vxfw.zig");
-
 const Allocator = std.mem.Allocator;
+
+const vaxis = @import("../main.zig");
+const vxfw = @import("vxfw.zig");
 
 const Spinner = @This();
 

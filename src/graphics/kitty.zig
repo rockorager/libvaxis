@@ -1,6 +1,7 @@
 //! Commands and replies of the kitty graphics protocol
 //! (https://sw.kovidgoyal.net/kitty/graphics-protocol/). Each field's doc
 //! comment starts with the protocol key it sets.
+
 const std = @import("std");
 const Writer = std.Io.Writer;
 

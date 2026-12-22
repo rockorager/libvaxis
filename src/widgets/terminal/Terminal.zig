@@ -1,17 +1,20 @@
 //! A virtual terminal widget
-const Terminal = @This();
 
 const std = @import("std");
 const builtin = @import("builtin");
+
+const vaxis = @import("../../main.zig");
+const Key = vaxis.Key;
+const Winsize = vaxis.Winsize;
 const ansi = @import("ansi.zig");
-pub const Command = @import("Command.zig");
+const key = @import("key.zig");
 const Parser = @import("Parser.zig");
 const Pty = @import("Pty.zig");
-const vaxis = @import("../../main.zig");
-const Winsize = vaxis.Winsize;
 const Screen = @import("Screen.zig");
-const Key = vaxis.Key;
-const key = @import("key.zig");
+
+pub const Command = @import("Command.zig");
+
+const Terminal = @This();
 
 pub const Event = union(enum) {
     exited,

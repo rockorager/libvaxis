@@ -1,14 +1,16 @@
 const std = @import("std");
 const testing = std.testing;
-const Color = @import("Cell.zig").Color;
-const ctlseqs = @import("ctlseqs.zig");
-const kitty = @import("graphics/kitty.zig");
-const Event = @import("event.zig").Event;
-const clipboard = @import("clipboard.zig");
-const Key = @import("Key.zig");
-const Mouse = @import("Mouse.zig");
+
 const uucode = @import("uucode");
+
+const Color = @import("Cell.zig").Color;
+const clipboard = @import("clipboard.zig");
+const ctlseqs = @import("ctlseqs.zig");
+const Event = @import("event.zig").Event;
+const kitty = @import("graphics/kitty.zig");
+const Key = @import("Key.zig");
 const Winsize = @import("main.zig").Winsize;
+const Mouse = @import("Mouse.zig");
 
 const log = std.log.scoped(.vaxis_parser);
 

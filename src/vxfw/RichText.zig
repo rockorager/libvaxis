@@ -1,13 +1,12 @@
 const std = @import("std");
-const vaxis = @import("../main.zig");
-
-const vxfw = @import("vxfw.zig");
-
 const Allocator = std.mem.Allocator;
 
-const RichText = @This();
+const vaxis = @import("../main.zig");
+const vxfw = @import("vxfw.zig");
 
 pub const TextSpan = vaxis.Segment;
+
+const RichText = @This();
 
 text: []const TextSpan,
 text_align: enum { left, center, right } = .left,

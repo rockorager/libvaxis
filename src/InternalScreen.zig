@@ -1,10 +1,11 @@
 const std = @import("std");
 const assert = std.debug.assert;
-const Style = @import("Cell.zig").Style;
+
 const Cell = @import("Cell.zig");
+const CursorShape = Cell.CursorShape;
+const Style = @import("Cell.zig").Style;
 const Image = @import("Image.zig");
 const MouseShape = @import("Mouse.zig").Shape;
-const CursorShape = Cell.CursorShape;
 
 const log = std.log.scoped(.vaxis);
 

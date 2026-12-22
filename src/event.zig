@@ -1,10 +1,11 @@
-pub const Key = @import("Key.zig");
-pub const Mouse = @import("Mouse.zig");
-pub const Color = @import("Cell.zig").Color;
-pub const Winsize = @import("main.zig").Winsize;
-pub const clipboard = @import("clipboard.zig");
-const Screen = @import("Screen.zig");
 const kitty = @import("graphics/kitty.zig");
+const Screen = @import("Screen.zig");
+
+pub const Color = @import("Cell.zig").Color;
+pub const clipboard = @import("clipboard.zig");
+pub const Key = @import("Key.zig");
+pub const Winsize = @import("main.zig").Winsize;
+pub const Mouse = @import("Mouse.zig");
 
 /// The events that Vaxis emits internally
 pub const Event = union(enum) {
