@@ -294,8 +294,7 @@ pub fn resize(
         winsize.x_pixel == self.screen.width_pix and
         winsize.y_pixel == self.screen.height_pix) return;
     log.debug("resizing screen: width={d} height={d}", .{ winsize.cols, winsize.rows });
-    if (!self.state.sync_open) try tty.writeAll(ctlseqs.sync_set);
-    self.state.sync_open = true;
+    try self.beginSync(tty);
     // Set first, so the next render ends the update even if this fails
     self.refresh = true;
     for (self.screen_last.buf, 0..) |cell, i| {
@@ -603,6 +602,13 @@ pub fn setTerminalVersion(self: *Vaxis, identity: []const u8) void {
     self.caps.terminal_version_len = @intCast(n);
 }
 
+/// Opens a synchronized update, which the next render closes
+fn beginSync(self: *Vaxis, tty: *std.Io.Writer) std.Io.Writer.Error!void {
+    if (self.state.sync_open) return;
+    try tty.writeAll(ctlseqs.sync_set);
+    self.state.sync_open = true;
+}
+
 /// draws the screen to the terminal
 pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
     defer self.refresh = false;
@@ -631,6 +637,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
     const cursor_secondary_changed = self.caps.multi_cursor and
         cursor_secondary_hash != self.state.cursor_secondary_hash;
     const needs_render = self.refresh or
+        self.state.sync_open or
         cursor_vis_changed or
         cursor_shape_changed or
         mouse_shape_changed or
@@ -663,9 +670,8 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
             if (started_ptr.*) return;
             started_ptr.* = true;
             sync_active_ptr.* = true;
-            // Set up sync before we write anything, unless resize did
-            if (!vx.state.sync_open) try io.writeAll(ctlseqs.sync_set);
-            vx.state.sync_open = true;
+            // Set up sync before we write anything, unless it is open already
+            try vx.beginSync(io);
             // Send the cursor to 0,0
             try io.writeAll(ctlseqs.hide_cursor);
             if (vx.state.alt_screen)
@@ -1368,6 +1374,9 @@ pub const TransmitOptions = struct {
     /// id the app picks itself can collide with one vaxis hands out
     /// later. It can't be 0, vaxis's query ids or used with `number`.
     id: ?u32 = null,
+    /// Send the image in the next render's synchronized update instead of
+    /// flushing now. The terminal shows no changes until that render.
+    batch: bool = false,
 };
 
 /// Returns an image id for a later `transmit`, without writing anything.
@@ -1560,10 +1569,11 @@ fn transmission(self: *const Vaxis, opts: TransmitOptions) kitty.Transmission {
 }
 
 fn sendTransmission(self: *Vaxis, tty: *std.Io.Writer, t: kitty.Transmission, encoded: []const u8, opts: TransmitOptions) !Image {
+    if (opts.batch) try self.beginSync(tty);
     if (opts.number) |number| {
         const cmd: kitty.Command = .{ .op = .{ .transmit = t }, .image_number = number, .tmux = self.tmux };
         try cmd.writeChunked(tty, encoded);
-        try tty.flush();
+        if (!opts.batch) try tty.flush();
         return .{ .id = 0, .number = number, .width = opts.width, .height = opts.height };
     }
     const id = opts.id orelse self.reserveImageId();
@@ -1574,7 +1584,7 @@ fn sendTransmission(self: *Vaxis, tty: *std.Io.Writer, t: kitty.Transmission, en
         .quiet = opts.quiet,
     };
     try cmd.writeChunked(tty, encoded);
-    try tty.flush();
+    if (!opts.batch) try tty.flush();
     return .{ .id = id, .width = opts.width, .height = opts.height };
 }
 
@@ -1964,6 +1974,9 @@ pub const DeleteTarget = union(enum) {
 pub const DeleteOptions = struct {
     /// Also free the image data that no placement uses any more
     free: bool = false,
+    /// Delete in the next render's synchronized update instead of flushing
+    /// now. The terminal shows no changes until that render.
+    batch: bool = false,
 };
 
 /// Deletes placements. The next render places the app's images again where
@@ -1999,8 +2012,9 @@ pub fn deleteImages(self: *Vaxis, tty: *std.Io.Writer, target: DeleteTarget, opt
         .row => |y| .{ .row = @as(u32, y) + 1 },
         .z_index => |z| .{ .z_index = z },
     };
+    if (opts.batch) try self.beginSync(tty);
     try cmd.write(tty, null);
-    try tty.flush();
+    if (!opts.batch) try tty.flush();
     // Freeing the frames of an image with one frame frees the image
     const ids: [2]u32 = switch (target) {
         .image => |t| .{ t.id, t.id },
@@ -3938,6 +3952,76 @@ test "deleteImages: the next render places the deleted images again" {
     try vx.render(&writer.writer);
     try expectGraphics(&writer, &.{ "a=d,d=I,i=5,q=1", "a=d,d=i,i=5,p=2,q=2" });
 }
+
+test "batch: images change inside the next render's synchronized update" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: FlushCounter = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.interface);
+    vx.caps.kitty_graphics = true;
+    vx.next_img_id = 0x0100_0101;
+    vx.state.alt_screen = true;
+    try vx.resize(alloc, &writer.interface, .{ .rows = 2, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    try vx.render(&writer.interface);
+    writer.clear();
+
+    try vx.deleteImages(&writer.interface, .{ .image = .{ .id = 5 } }, .{ .free = true, .batch = true });
+    _ = try vx.transmit(alloc, &writer.interface, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .batch = true });
+    try std.testing.expectEqual(0, writer.flushes);
+    try std.testing.expectEqualStrings(
+        ctlseqs.sync_set ++ "\x1b_Ga=d,d=I,i=5,q=1\x1b\\" ++ "\x1b_Gf=24,s=1,v=1,i=16777473,q=1;AAAA\x1b\\",
+        writer.written(),
+    );
+
+    // The render ends the update even when no cell changed
+    try vx.render(&writer.interface);
+    try std.testing.expectEqual(1, writer.flushes);
+    try std.testing.expectEqual(1, std.mem.count(u8, writer.written(), ctlseqs.sync_set));
+    try std.testing.expect(std.mem.endsWith(u8, writer.written(), ctlseqs.sync_reset));
+    writer.clear();
+    try vx.render(&writer.interface);
+    try std.testing.expectEqualStrings("", writer.written());
+}
+
+/// Collects output and counts flushes
+const FlushCounter = struct {
+    interface: std.Io.Writer,
+    out: std.Io.Writer.Allocating,
+    flushes: usize = 0,
+
+    fn init(alloc: std.mem.Allocator) FlushCounter {
+        return .{
+            .interface = .{ .vtable = &.{ .drain = drain, .flush = flush }, .buffer = &.{} },
+            .out = .init(alloc),
+        };
+    }
+
+    fn deinit(self: *FlushCounter) void {
+        self.out.deinit();
+    }
+
+    fn written(self: *FlushCounter) []const u8 {
+        return self.out.written();
+    }
+
+    fn clear(self: *FlushCounter) void {
+        self.out.clearRetainingCapacity();
+        self.flushes = 0;
+    }
+
+    fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+        const self: *FlushCounter = @fieldParentPtr("interface", w);
+        return self.out.writer.writeSplat(data, splat);
+    }
+
+    fn flush(w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const self: *FlushCounter = @fieldParentPtr("interface", w);
+        self.flushes += 1;
+    }
+};
 
 /// Checks the graphics commands in `writer`, in order, then clears it
 fn expectGraphics(writer: *std.Io.Writer.Allocating, expected: []const []const u8) !void {

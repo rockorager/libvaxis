@@ -579,6 +579,9 @@ typedef struct {
    * app, or 0 to let vaxis pick one. Not with a number. An id the app
    * picks itself can collide with one vaxis hands out later. */
   uint32_t id;
+  /* Send the image in the next render's synchronized update instead of
+   * flushing now. The terminal shows no changes until that render. */
+  bool batch;
 } vaxis_transmit;
 /* Returns an image id for a later vaxis_runtime_transmit, without writing
  * anything. Returns 0 if runtime is NULL. */
@@ -600,7 +603,9 @@ vaxis_result vaxis_runtime_transmit(vaxis_runtime *runtime,
 #define VAXIS_DELETE_ROW 9      /* placements over `row` */
 #define VAXIS_DELETE_Z_INDEX 10 /* placements with z-index `z` */
 /* Cells are 0-based. A placement_id of 0 means every placement. With
- * free_data set, image data that no placement uses is also freed.
+ * free_data set, image data that no placement uses is also freed. With
+ * batch set, the delete goes out in the next render's synchronized update
+ * instead of now, and the terminal shows no changes until that render.
  * Terminals don't reply to deletes. */
 typedef struct {
   int32_t target;
@@ -611,6 +616,7 @@ typedef struct {
   uint16_t row;
   int32_t z;
   bool free_data;
+  bool batch;
 } vaxis_image_delete;
 vaxis_result vaxis_runtime_delete_images(vaxis_runtime *runtime,
                                          const vaxis_image_delete *del);
