@@ -542,6 +542,9 @@ vaxis_result vaxis_runtime_transmit_image_base64(vaxis_runtime *runtime,
                                                  uint16_t width, uint16_t height,
                                                  int32_t format,
                                                  vaxis_image **image);
+/* Make the next render place an image again wherever it is on screen. Call it
+ * after sending an image again without vaxis_runtime_transmit. */
+void vaxis_runtime_invalidate_image(vaxis_runtime *runtime, uint32_t image_id);
 void vaxis_runtime_free_transmitted_image(vaxis_runtime *runtime,
                                           uint32_t image_id);
 
@@ -576,8 +579,13 @@ typedef struct {
    * until vaxis_image_resolve reads that reply. */
   uint32_t number;
   /* The image id, from vaxis_runtime_reserve_image_id or picked by the
-   * app, or 0 to let vaxis pick one. Not with a number. An id the app
-   * picks itself can collide with one vaxis hands out later. */
+   * app, or 0 to let vaxis pick one. Not with a number. Sending an id again
+   * replaces the image, and the next render places it again. Do this after
+   * the terminal evicts an image. The next render that places the evicted
+   * image causes a graphics reply event with a not-found error. A render
+   * places only images in changed cells, or all images after
+   * vaxis_runtime_queue_refresh. An id the app picks itself can collide with
+   * one vaxis hands out later. */
   uint32_t id;
   /* Send the image in the next render's synchronized update instead of
    * flushing now. The terminal shows no changes until that render. */

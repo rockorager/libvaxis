@@ -32,6 +32,7 @@ const checks = [_]harness.Check{
     .{ .name = "transmit_number", .run = transmitNumber },
     .{ .name = "free", .run = free },
     .{ .name = "render_is_quiet", .run = renderIsQuiet },
+    .{ .name = "render_reports_missing_image", .run = renderReportsMissingImage },
     .{ .name = "render_shows_image", .run = renderShowsImage },
     .{ .name = "render_moves_image", .run = renderMovesImage },
     .{ .name = "placeholder_shows_image", .run = placeholderShowsImage },
@@ -250,6 +251,21 @@ fn renderIsQuiet(h: *Harness) !Result {
     for (0..3) |i| try img.draw(win.child(.{ .x_off = @intCast(i * 4), .width = 4, .height = 2 }), .{});
     try h.vx.render(h.writer());
     return expectReplies(h, &.{});
+}
+
+/// A terminal can evict an image that vaxis still draws
+fn renderReportsMissingImage(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics) return no_graphics;
+    const img = try transmitSquare(h);
+    h.vx.freeImage(h.writer(), img.id);
+    _ = try h.sync();
+    const win = h.vx.window();
+    for (0..3) |i| try img.draw(win.child(.{ .x_off = @intCast(i * 4), .width = 4, .height = 2 }), .{});
+    try h.vx.render(h.writer());
+    const replies = try graphicsReplies(h);
+    if (replies.len != 1 or replies[0].image_id != img.id or replies[0].err != .not_found)
+        return .{ .fail = try std.fmt.allocPrint(h.arena, "want one ENOENT, got {f}", .{fmtReplies(replies)}) };
+    return .pass;
 }
 
 fn renderShowsImage(h: *Harness) !Result {

@@ -1399,6 +1399,9 @@ test "image_resolve" {
     try testing.expect(!image_resolve(&image, null));
 }
 
+pub fn runtime_invalidate_image(runtime: ?*CRuntime, id: u32) callconv(.c) void {
+    if (runtime) |r| r.vx.?.invalidateImage(id);
+}
 pub fn runtime_free_transmitted_image(runtime: ?*CRuntime, id: u32) callconv(.c) void {
     if (runtime) |r| r.vx.?.freeImage(r.tty.tty.?.writer(), id);
 }
