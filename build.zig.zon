@@ -9,6 +9,11 @@
             .hash = "uucode-0.2.0-ZZjBPm6FVgBcY-79AHV8ckQj86z0JwOyVyj89VeZrEiv",
             .lazy = true,
         },
+        .ziglint = .{
+            .url = "https://github.com/baskingspot/ziglint/archive/8322c4c516066f043fd2c0b414ed1fc937d19570.tar.gz",
+            .hash = "ziglint-0.13.0-t0bwL8WODgAqUiDO-3PE_fgrITMB9ASbucUYTG4aIJ_S",
+            .lazy = true,
+        },
     },
     .paths = .{
         "LICENSE",

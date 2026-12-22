@@ -339,6 +339,23 @@ pub fn build(b: *std.Build) void {
     });
     tests_step.dependOn(&b.addRunArtifact(c_tty_test).step);
 
+    // Lint only as the root project, so that dependents do not fetch ziglint
+    if (b.isRoot()) {
+        const ziglint = b.lazyImport(@This(), "ziglint") orelse return;
+        const ziglint_dep = b.dependencyLazy("ziglint", .{ .optimize = .fast }) catch return;
+        const run_ziglint = ziglint.addLint(b, ziglint_dep, &.{
+            b.path("build.zig"),
+            b.path("src"),
+            b.path("bench"),
+            b.path("examples"),
+            b.path("conformance"),
+        });
+
+        b.step("lint", "Run ziglint").dependOn(run_ziglint);
+        b.getInstallStep().dependOn(run_ziglint);
+        tests_step.dependOn(run_ziglint);
+    }
+
     // Docs
     const docs_step = b.step("docs", "Build the vaxis library docs");
     const docs_obj = b.addObject(.{
