@@ -9,6 +9,7 @@ const InternalScreen = @import("InternalScreen.zig");
 const Key = @import("Key.zig");
 const Mouse = @import("Mouse.zig");
 const CursorPositionRequests = @import("Parser.zig").CursorPositionRequests;
+const ImageTracker = @import("ImageTracker.zig");
 const Screen = @import("Screen.zig");
 const Cursor = Screen.Cursor;
 const unicode = @import("unicode.zig");
@@ -121,6 +122,7 @@ cursor_position_requests: CursorPositionRequests,
 /// and nonzero middle bytes. That leaves 8-bit and 24-bit ids to programs
 /// that cannot write all of an id in a Unicode placeholder.
 next_img_id: u32 = 1,
+image_tracker: ImageTracker = .{},
 
 /// Running inside tmux, from $TMUX. Set it before the first resize.
 /// Graphics commands go through tmux's passthrough, and images draw with
@@ -197,6 +199,7 @@ pub fn deinit(self: *Vaxis, alloc: ?std.mem.Allocator, tty: *std.Io.Writer) void
     if (alloc) |a| {
         self.screen.deinit(a);
         self.screen_last.deinit(a);
+        self.image_tracker.deinit(a);
     }
 }
 
@@ -1378,8 +1381,9 @@ pub const TransmitOptions = struct {
     /// `Image.resolve` reads that reply. Images waiting for their id need
     /// distinct numbers, since a reply names only the number.
     number: ?u32 = null,
-    /// The image id, by default the next one from `reserveImageId`. Sending
-    /// an id again replaces the image, and the next render places it again.
+    /// The image id, from `reserveImageId` or picked by the app. By default,
+    /// vaxis picks one and doesn't track the image. Sending an id again
+    /// replaces the image, and the next render places it again.
     /// Do this after the terminal evicts an image. The next render that
     /// places the evicted image causes a `graphics_reply` event with the
     /// error `not_found`. A render places only images in changed cells, or
@@ -1393,8 +1397,58 @@ pub const TransmitOptions = struct {
 };
 
 /// Returns an image id for a later `transmit`, without writing anything.
-/// Cells can then refer to the image before it is sent.
-pub fn reserveImageId(self: *Vaxis) u32 {
+/// Cells can then refer to the image before it is sent. `missingImages` lists
+/// the id while it is on screen and missing from the terminal. `alloc` must be
+/// the allocator passed to `deinit`.
+pub fn reserveImageId(self: *Vaxis, alloc: std.mem.Allocator) std.mem.Allocator.Error!u32 {
+    try self.image_tracker.ensureUnusedCapacity(alloc);
+    const id = self.takeImageId();
+    self.image_tracker.add(id);
+    return id;
+}
+
+/// Stops tracking an id from `reserveImageId`. Call it once the app is done
+/// with the image. Doesn't free the image in the terminal.
+pub fn releaseImageId(self: *Vaxis, id: u32) void {
+    self.image_tracker.remove(id);
+}
+
+/// Reserved ids on screen with images missing from the terminal, each once.
+/// Call it after drawing. Then `transmit` each image with its id and `batch`
+/// before `render`. Skipped ids are listed again by the next call. After
+/// several resends, an evicted image is left out until it goes off screen.
+/// The result is valid until the next call to this or `reserveImageId`. It is
+/// empty without kitty graphics.
+///
+/// Vaxis doesn't see images sent or freed without its functions.
+pub fn missingImages(self: *Vaxis) []const u32 {
+    if (!self.caps.kitty_graphics) return &.{};
+    return self.image_tracker.missing(self.screen.buf);
+}
+
+/// Whether the image with this reserved id was sent and is not known to be
+/// freed or evicted since
+pub fn hasImage(self: *const Vaxis, id: u32) bool {
+    return self.image_tracker.has(id);
+}
+
+/// Pass each `graphics_reply` event to this. The terminal reports an eviction
+/// only when a render places the image: in changed cells, or anywhere after
+/// `queueRefresh`. Returns true when the terminal evicted a reserved image: draw
+/// a new frame, and `missingImages` lists the image again. Returns false after
+/// several resends while the image stayed on screen, since the terminal can't
+/// keep it.
+pub fn handleGraphicsReply(self: *Vaxis, reply: kitty.Status) bool {
+    return self.image_tracker.handleReply(reply);
+}
+
+/// Treats every reserved image as missing. Call it when the terminal may have
+/// lost its images, such as after the program was suspended.
+pub fn markImagesMissing(self: *Vaxis) void {
+    self.image_tracker.markAllMissing();
+}
+
+fn takeImageId(self: *Vaxis) u32 {
     const id = self.next_img_id;
     std.debug.assert(validImageId(id));
     self.next_img_id = nextImageId(id);
@@ -1601,7 +1655,7 @@ fn sendTransmission(self: *Vaxis, tty: *std.Io.Writer, t: kitty.Transmission, en
         if (!opts.batch) try tty.flush();
         return .{ .id = 0, .number = number, .width = opts.width, .height = opts.height };
     }
-    const id = opts.id orelse self.reserveImageId();
+    const id = opts.id orelse self.takeImageId();
     const cmd: kitty.Command = .{
         .tmux = self.tmux,
         .op = .{ .transmit = t },
@@ -1612,6 +1666,7 @@ fn sendTransmission(self: *Vaxis, tty: *std.Io.Writer, t: kitty.Transmission, en
     if (!opts.batch) try tty.flush();
     // The terminal deletes the placements of an image that is sent again
     if (opts.id != null) self.invalidateImage(id);
+    self.image_tracker.markSent(id);
     return .{ .id = id, .width = opts.width, .height = opts.height };
 }
 
@@ -2087,6 +2142,13 @@ pub fn deleteImages(self: *Vaxis, tty: *std.Io.Writer, target: DeleteTarget, opt
         else => .{ 1, std.math.maxInt(u32) },
     };
     self.invalidateImages(ids[0], ids[1]);
+    // Other deletes may free images too. Placing one then gets a not_found reply.
+    const frees_images = opts.free and switch (target) {
+        .image => |t| t.placement_id == null,
+        .id_range => true,
+        else => false,
+    };
+    if (frees_images) self.image_tracker.markFreed(ids[0], ids[1]);
 }
 
 /// Makes the next render place an image again wherever it is on screen. Call
@@ -3584,8 +3646,8 @@ test "reserveImageId: transmit sends a reserved id" {
     vx.caps.kitty_graphics = true;
     vx.next_img_id = 0x0100_0101;
 
-    const first = vx.reserveImageId();
-    const second = vx.reserveImageId();
+    const first = try vx.reserveImageId(alloc);
+    const second = try vx.reserveImageId(alloc);
     try std.testing.expectEqual(0x0100_0101, first);
     try std.testing.expectEqual(0x0100_0102, second);
     try std.testing.expectEqualStrings("", writer.written());
@@ -4183,6 +4245,87 @@ test "transmit: sending an image again places its cells again" {
     try vx.render(&writer.writer);
     try std.testing.expectEqual(4, std.mem.count(u8, writer.written(), "\u{10EEEE}"));
     try expectGraphics(&writer, &.{"a=p,i=16909060,p=8389634,r=2,c=2,U=1,q=1"});
+}
+
+test "missingImages: lists tracked images on screen until they are sent" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.caps.kitty_graphics = true;
+
+    try vx.resize(alloc, &writer.writer, .{ .rows = 2, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    const shown = try vx.reserveImageId(alloc);
+    const early = try vx.reserveImageId(alloc);
+    const hidden = try vx.reserveImageId(alloc);
+    const untracked = 5;
+    const win = vx.window();
+    for ([_]u32{ shown, early, untracked, shown }, 0..) |id, col| {
+        win.writeCell(@intCast(col), 0, .{ .image = .{ .img_id = id, .options = .{} } });
+    }
+
+    const opts: TransmitOptions = .{ .format = .rgb, .width = 1, .height = 1 };
+    var early_opts = opts;
+    early_opts.id = early;
+    _ = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, early_opts);
+    try std.testing.expectEqualSlices(u32, &.{shown}, vx.missingImages());
+    try std.testing.expectEqualSlices(u32, &.{shown}, vx.missingImages());
+    vx.caps.kitty_graphics = false;
+    try std.testing.expectEqualSlices(u32, &.{}, vx.missingImages());
+    vx.caps.kitty_graphics = true;
+
+    for (vx.missingImages()) |id| {
+        var send = opts;
+        send.id = id;
+        _ = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, send);
+    }
+    try std.testing.expectEqualSlices(u32, &.{}, vx.missingImages());
+    try std.testing.expect(vx.hasImage(shown));
+    try std.testing.expect(!vx.hasImage(hidden));
+    try std.testing.expect(!vx.hasImage(untracked));
+
+    // Deleting placements keeps the image data
+    try vx.deleteImages(&writer.writer, .{ .image = .{ .id = shown } }, .{});
+    try vx.deleteImages(&writer.writer, .{ .image = .{ .id = shown, .placement_id = 1 } }, .{ .free = true });
+    try std.testing.expect(vx.hasImage(shown));
+    vx.freeImage(&writer.writer, shown);
+    try std.testing.expectEqualSlices(u32, &.{shown}, vx.missingImages());
+
+    try vx.deleteImages(&writer.writer, .{ .id_range = .{ .first = early, .last = early } }, .{ .free = true });
+    try std.testing.expectEqualSlices(u32, &.{ shown, early }, vx.missingImages());
+
+    vx.releaseImageId(shown);
+    try std.testing.expectEqualSlices(u32, &.{early}, vx.missingImages());
+}
+
+test "handleGraphicsReply: an evicted image is sent and placed again" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.caps.kitty_graphics = true;
+    vx.next_img_id = 0x0100_0101;
+
+    try vx.resize(alloc, &writer.writer, .{ .rows = 2, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    const id = try vx.reserveImageId(alloc);
+    const opts: TransmitOptions = .{ .format = .rgb, .width = 1, .height = 1, .id = id, .batch = true };
+    vx.window().writeCell(0, 0, .{ .image = .{ .img_id = id, .options = .{} } });
+    _ = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, opts);
+    try vx.render(&writer.writer);
+    writer.clearRetainingCapacity();
+
+    try std.testing.expect(vx.handleGraphicsReply(.{ .image_id = id, .err = .not_found }));
+    try std.testing.expectEqualSlices(u32, &.{id}, vx.missingImages());
+    _ = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, opts);
+    writer.clearRetainingCapacity();
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{"a=p,i=16777473,p=1,C=1,q=1"});
 }
 
 test "batch: images change inside the next render's synchronized update" {

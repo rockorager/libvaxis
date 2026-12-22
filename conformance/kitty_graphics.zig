@@ -33,6 +33,7 @@ const checks = [_]harness.Check{
     .{ .name = "free", .run = free },
     .{ .name = "render_is_quiet", .run = renderIsQuiet },
     .{ .name = "render_reports_missing_image", .run = renderReportsMissingImage },
+    .{ .name = "tracking_resends_missing_image", .run = trackingResendsMissingImage },
     .{ .name = "render_shows_image", .run = renderShowsImage },
     .{ .name = "render_moves_image", .run = renderMovesImage },
     .{ .name = "placeholder_shows_image", .run = placeholderShowsImage },
@@ -267,6 +268,35 @@ fn renderReportsMissingImage(h: *Harness) !Result {
     if (replies.len != 1 or replies[0].image_id != img.id or replies[0].err != .not_found)
         return .{ .fail = try std.fmt.allocPrint(h.arena, "want one ENOENT, got {f}", .{fmtReplies(replies)}) };
     return .pass;
+}
+
+fn trackingResendsMissingImage(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics) return no_graphics;
+    const id = try h.vx.reserveImageId(h.gpa);
+    defer h.vx.releaseImageId(id);
+    defer h.vx.freeImage(h.writer(), id);
+    const opts: vaxis.Vaxis.TransmitOptions = .{ .format = .rgb, .width = 1, .height = 1, .id = id, .batch = true };
+    const img = try h.vx.transmit(h.arena, h.writer(), .{ .base64 = "AAAA" }, opts);
+
+    // A raw delete stands in for an eviction, which vaxis can't see either
+    const evict: kitty.Command = .{
+        .tmux = h.vx.tmux,
+        .op = .{ .delete = .{ .target = .image, .free = true } },
+        .image_id = id,
+        .quiet = .all,
+    };
+    try evict.write(h.writer(), null);
+    try img.draw(h.vx.window().child(.{ .width = 4, .height = 2 }), .{});
+    if (h.vx.missingImages().len != 0) return .{ .fail = "listed a sent image" };
+    try h.vx.render(h.writer());
+
+    const replies = try graphicsReplies(h);
+    if (replies.len != 1 or !h.vx.handleGraphicsReply(replies[0]))
+        return .{ .fail = try std.fmt.allocPrint(h.arena, "want one ENOENT, got {f}", .{fmtReplies(replies)}) };
+    if (!std.mem.eql(u32, h.vx.missingImages(), &.{id})) return .{ .fail = "didn't list the missing image" };
+    _ = try h.vx.transmit(h.arena, h.writer(), .{ .base64 = "AAAA" }, opts);
+    try h.vx.render(h.writer());
+    return expectReplies(h, &.{});
 }
 
 fn renderShowsImage(h: *Harness) !Result {

@@ -1227,7 +1227,30 @@ pub fn runtime_transmit_image_base64(runtime: ?*CRuntime, data: ?[*]const u8, le
 }
 pub fn runtime_reserve_image_id(runtime: ?*CRuntime) callconv(.c) u32 {
     const r = runtime orelse return 0;
-    return r.vx.?.reserveImageId();
+    return r.vx.?.reserveImageId(r.allocator.get()) catch 0;
+}
+pub fn runtime_release_image_id(runtime: ?*CRuntime, id: u32) callconv(.c) void {
+    if (runtime) |r| r.vx.?.releaseImageId(id);
+}
+pub fn runtime_missing_images(runtime: ?*CRuntime, out: ?*?[*]const u32) callconv(.c) usize {
+    const o = out orelse return 0;
+    o.* = null;
+    const r = runtime orelse return 0;
+    const ids = r.vx.?.missingImages();
+    o.* = ids.ptr;
+    return ids.len;
+}
+pub fn runtime_has_image(runtime: ?*const CRuntime, id: u32) callconv(.c) bool {
+    const r = runtime orelse return false;
+    return r.vx.?.hasImage(id);
+}
+pub fn runtime_handle_graphics_reply(runtime: ?*CRuntime, event: ?*const CEvent) callconv(.c) bool {
+    const r = runtime orelse return false;
+    const reply = graphicsReplyOf(event) orelse return false;
+    return r.vx.?.handleGraphicsReply(reply.*);
+}
+pub fn runtime_mark_images_missing(runtime: ?*CRuntime) callconv(.c) void {
+    if (runtime) |r| r.vx.?.markImagesMissing();
 }
 pub fn runtime_transmit(runtime: ?*CRuntime, transmit: ?*const CTransmit, out: ?*?*CImage) callconv(.c) Result {
     const r = runtime orelse return .err_invalid;
@@ -2393,4 +2416,50 @@ test "c api: xtversion event without an allocator" {
     try testing.expectEqual(EventType.terminal_version, event_get_type(event));
     // Copied into the parser, because the parsed slice only borrows its input.
     try testing.expectEqualStrings("kitty(0.42.2)", event.?.terminal_version);
+}
+
+test "c api: image tracking accepts null arguments" {
+    var ids: ?[*]const u32 = &.{1};
+    try testing.expectEqual(0, runtime_reserve_image_id(null));
+    try testing.expectEqual(0, runtime_missing_images(null, &ids));
+    try testing.expectEqual(null, ids);
+    try testing.expectEqual(0, runtime_missing_images(null, null));
+    try testing.expect(!runtime_has_image(null, 1));
+    try testing.expect(!runtime_handle_graphics_reply(null, null));
+    runtime_release_image_id(null, 1);
+    runtime_mark_images_missing(null);
+}
+
+test "c api: image tracking" {
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    var runtime: CRuntime = .{ .allocator = .init(null), .tty = undefined, .env = undefined, .strings = undefined, .vx = null };
+    const gpa = runtime.allocator.get();
+    var discard: std.Io.Writer.Discarding = .init(&.{});
+    runtime.vx = try Vaxis.init(testing.io, gpa, &env, .{});
+    const vx = &runtime.vx.?;
+    defer vx.deinit(gpa, &discard.writer);
+    vx.caps.kitty_graphics = true;
+    try vx.resize(gpa, &discard.writer, .{ .rows = 1, .cols = 2, .x_pixel = 0, .y_pixel = 0 });
+
+    const id = runtime_reserve_image_id(&runtime);
+    vx.window().writeCell(0, 0, .{ .image = .{ .img_id = id, .options = .{} } });
+    var ids: ?[*]const u32 = null;
+    try testing.expectEqual(1, runtime_missing_images(&runtime, &ids));
+    try testing.expectEqual(id, ids.?[0]);
+
+    _ = try vx.transmit(gpa, &discard.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .id = id });
+    try testing.expect(runtime_has_image(&runtime, id));
+    try testing.expectEqual(0, runtime_missing_images(&runtime, &ids));
+    runtime_mark_images_missing(&runtime);
+    try testing.expectEqual(1, runtime_missing_images(&runtime, &ids));
+    vx.image_tracker.markSent(id);
+
+    const evicted: CEvent = .{ .type = .graphics_reply, .graphics_reply = .{ .image_id = id, .err = .not_found } };
+    try testing.expect(runtime_handle_graphics_reply(&runtime, &evicted));
+    try testing.expect(!runtime_has_image(&runtime, id));
+    try testing.expectEqual(1, runtime_missing_images(&runtime, &ids));
+
+    runtime_release_image_id(&runtime, id);
+    try testing.expectEqual(0, runtime_missing_images(&runtime, &ids));
 }
