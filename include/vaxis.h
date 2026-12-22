@@ -592,8 +592,35 @@ typedef struct {
   bool batch;
 } vaxis_transmit;
 /* Returns an image id for a later vaxis_runtime_transmit, without writing
- * anything. Returns 0 if runtime is NULL. */
+ * anything. Cells can then refer to the image before it is sent.
+ * vaxis_runtime_missing_images lists the id while it is on screen and missing
+ * from the terminal. Returns 0 if runtime is NULL or out of memory. */
 uint32_t vaxis_runtime_reserve_image_id(vaxis_runtime *runtime);
+/* Stops tracking a reserved id. Call it once the app is done with the image.
+ * Doesn't free the image in the terminal. */
+void vaxis_runtime_release_image_id(vaxis_runtime *runtime, uint32_t image_id);
+/* Points IDS at the reserved ids on screen with images missing from the
+ * terminal, each once, and returns their count. Call it after drawing. Then
+ * transmit each image with its id and batch before rendering. Skipped ids are
+ * listed again by the next call. After several resends, an evicted image is
+ * left out until it goes off screen. IDS is valid until the next call to this
+ * or vaxis_runtime_reserve_image_id. The count is 0 without kitty graphics. */
+size_t vaxis_runtime_missing_images(vaxis_runtime *runtime,
+                                    const uint32_t **ids);
+/* Whether the image with this reserved id was sent and is not known to be
+ * freed or evicted since */
+bool vaxis_runtime_has_image(const vaxis_runtime *runtime, uint32_t image_id);
+/* Pass each graphics reply event to this. The terminal reports an eviction only
+ * when a render places the image: in changed cells, or anywhere after
+ * vaxis_runtime_queue_refresh. Returns true when the terminal evicted a
+ * reserved image: draw a new frame, and vaxis_runtime_missing_images lists the
+ * image again. Returns false after several resends while the image stayed on
+ * screen, since the terminal can't keep it. */
+bool vaxis_runtime_handle_graphics_reply(vaxis_runtime *runtime,
+                                         const vaxis_event *event);
+/* Treats every reserved image as missing. Call it when the terminal may have
+ * lost its images, such as after the program was suspended. */
+void vaxis_runtime_mark_images_missing(vaxis_runtime *runtime);
 vaxis_result vaxis_runtime_transmit(vaxis_runtime *runtime,
                                     const vaxis_transmit *transmit,
                                     vaxis_image **image);

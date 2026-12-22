@@ -455,6 +455,38 @@ _ = try decoder.decodeFrame(dst, work) orelse return error.NoFrames;
 const img = try vx.transmitImage(alloc, tty.writer(), pixels, @intCast(config.width), @intCast(config.height), .rgba);
 ```
 
+Terminals evict images when their storage is full. To send images when they
+first show, and again after an eviction, reserve an id for each one:
+
+```zig
+const id = try vx.reserveImageId(alloc);
+
+// After drawing cells that show the image
+for (vx.missingImages()) |missing| {
+    const png = pngs.get(missing) orelse continue;
+    _ = try vx.transmit(alloc, tty.writer(), .{ .bytes = png.bytes }, .{
+        .format = .png,
+        .width = png.width,
+        .height = png.height,
+        .id = missing,
+        .batch = true,
+    });
+}
+try vx.render(tty.writer());
+
+// In the event loop
+.graphics_reply => |reply| if (vx.handleGraphicsReply(reply)) {
+    // Draw a new frame
+},
+
+// Once the app is done with the image
+vx.freeImage(tty.writer(), id);
+vx.releaseImageId(id);
+```
+
+The terminal reports an eviction only when a render places the image. Images in
+unchanged cells aren't placed again until `queueRefresh`.
+
 ## C library
 
 libvaxis can be built as a C library exposing the terminal input parser:
