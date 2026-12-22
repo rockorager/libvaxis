@@ -40,8 +40,21 @@ fn printResults(
     try writer.print(fmt ++ "\n", args);
 }
 
-fn printRenderResults(writer: *std.Io.Writer, label: []const u8, iterations: usize, elapsed: std.Io.Duration, total_bytes: u64) !void {
-    try printResults(writer, label, iterations, elapsed, "bytes={d} bytes/frame={d}", .{ total_bytes, total_bytes / iterations });
+fn printRenderResults(
+    writer: *std.Io.Writer,
+    label: []const u8,
+    iterations: usize,
+    elapsed: std.Io.Duration,
+    total_bytes: u64,
+) !void {
+    try printResults(
+        writer,
+        label,
+        iterations,
+        elapsed,
+        "bytes={d} bytes/frame={d}",
+        .{ total_bytes, total_bytes / iterations },
+    );
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -128,7 +141,12 @@ pub fn main(init: std.process.Init) !void {
         var text: std.ArrayList(u8) = .empty;
         defer text.deinit(allocator);
         for (0..200) |line| {
-            try text.print(allocator, "{d}: The quick brown fox jumps over the lazy dog, then naïve café owners say “héllo” to the fox. ", .{line});
+            try text.print(
+                allocator,
+                "{d}: The quick brown fox jumps over the lazy dog, " ++
+                    "then naïve café owners say “héllo” to the fox. ",
+                .{line},
+            );
             if (line % 3 == 0) try text.appendSlice(allocator, "\n");
         }
         const spans = [_]vaxis.Segment{
@@ -152,7 +170,14 @@ pub fn main(init: std.process.Init) !void {
             rows += surface.size.height;
         }
         const rich_ns = timer.untilNow(io, .real);
-        try printResults(stdout, "rich text", iterations, rich_ns, "text_bytes={d} rows/frame={d}", .{ text.items.len, rows / iterations });
+        try printResults(
+            stdout,
+            "rich text",
+            iterations,
+            rich_ns,
+            "text_bytes={d} rows/frame={d}",
+            .{ text.items.len, rows / iterations },
+        );
 
         // Wrap and draw the same text with vxfw.Text.
         const plain: vaxis.vxfw.Text = .{ .text = text.items };
@@ -170,7 +195,14 @@ pub fn main(init: std.process.Init) !void {
             rows += surface.size.height;
         }
         const text_ns = timer.untilNow(io, .real);
-        try printResults(stdout, "text", iterations, text_ns, "text_bytes={d} rows/frame={d}", .{ text.items.len, rows / iterations });
+        try printResults(
+            stdout,
+            "text",
+            iterations,
+            text_ns,
+            "text_bytes={d} rows/frame={d}",
+            .{ text.items.len, rows / iterations },
+        );
 
         // Print a screen of the text with Window.print, wrapping at words.
         const win = vx.window();
@@ -181,7 +213,14 @@ pub fn main(init: std.process.Init) !void {
             _ = win.print(&spans, .{ .wrap = .word });
         }
         const print_ns = timer.untilNow(io, .real);
-        try printResults(stdout, "print", iterations, print_ns, "text_bytes={d} rows/frame={d}", .{ text.items.len, win.height });
+        try printResults(
+            stdout,
+            "print",
+            iterations,
+            print_ns,
+            "text_bytes={d} rows/frame={d}",
+            .{ text.items.len, win.height },
+        );
     }
 
     {
@@ -198,7 +237,11 @@ pub fn main(init: std.process.Init) !void {
         var widgets: [200]vaxis.vxfw.Widget = undefined;
         for (&texts, &spans, &items, &bounded, &widgets, 0..) |*text, *span, *item, *bound, *child, n| {
             for (0..(n * 7) % 40 + 1) |line| {
-                try text.print(allocator, "{d}.{d}: The quick brown fox jumps over the lazy dog, then naïve café owners say “héllo”. ", .{ n, line });
+                try text.print(
+                    allocator,
+                    "{d}.{d}: The quick brown fox jumps over the lazy dog, then naïve café owners say “héllo”. ",
+                    .{ n, line },
+                );
                 if (line % 2 == 0) try text.appendSlice(allocator, "\n");
             }
             span.* = .{.{ .text = text.items, .style = .{ .fg = .{ .index = @intCast(n % 8) } } }};
@@ -240,7 +283,8 @@ pub fn main(init: std.process.Init) !void {
             render_ns += step.untilNow(io, .real).toNanoseconds();
         }
         const frame_ns = timer.untilNow(io, .real);
-        try printResults(stdout, "scroll frame", iterations, frame_ns, "draw_ns/frame={d} clear_ns/frame={d} compose_ns/frame={d} render_ns/frame={d} bytes/frame={d}", .{
+        const format = "draw_ns/frame={d} clear_ns/frame={d} compose_ns/frame={d} render_ns/frame={d} bytes/frame={d}";
+        try printResults(stdout, "scroll frame", iterations, frame_ns, format, .{
             @divTrunc(draw_ns, iterations),
             @divTrunc(clear_ns, iterations),
             @divTrunc(compose_ns, iterations),

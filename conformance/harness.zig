@@ -240,7 +240,11 @@ fn runChecks(init: std.process.Init, checks: []const Check, opts: Options, ident
             };
             vx.finishQueries();
         } else |err| switch (err) {
-            error.NoDeviceAttributes => identity.* = try std.fmt.allocPrint(persistent, "{s}, passthrough off", .{identity.*}),
+            error.NoDeviceAttributes => identity.* = try std.fmt.allocPrint(
+                persistent,
+                "{s}, passthrough off",
+                .{identity.*},
+            ),
             else => return err,
         }
     }

@@ -1,6 +1,5 @@
 const std = @import("std");
 const vaxis = @import("../main.zig");
-const uucode = @import("uucode");
 
 const testing = std.testing;
 
@@ -533,7 +532,12 @@ pub const Surface = struct {
 
     /// Walks the Surface tree to produce a list of all widgets that intersect Point. Point will
     /// always be translated to local Surface coordinates. Asserts that this Surface does contain Point
-    pub fn hitTest(self: Surface, allocator: Allocator, list: *std.ArrayList(HitResult), point: Point) Allocator.Error!void {
+    pub fn hitTest(
+        self: Surface,
+        allocator: Allocator,
+        list: *std.ArrayList(HitResult),
+        point: Point,
+    ) Allocator.Error!void {
         assert(point.col < self.size.width and point.row < self.size.height);
         // Add this widget to the hit list if it has an event or capture handler
         if (self.widget.eventHandler != null or self.widget.captureHandler != null)
@@ -590,8 +594,16 @@ pub const Surface = struct {
     };
 
     fn renderClipped(self: Surface, win: vaxis.Window, focused: Widget, images: *ImageRows) void {
-        if (@max(0, -@as(i32, win.x_off), -@as(i32, win.parent_x_off)) >= @min(win.width, @as(i32, win.screen.width) - win.x_off) or
-            @max(0, -@as(i32, win.y_off), -@as(i32, win.parent_y_off)) >= @min(win.height, @as(i32, win.screen.height) - win.y_off))
+        if (@max(
+            0,
+            -@as(i32, win.x_off),
+            -@as(i32, win.parent_x_off),
+        ) >= @min(win.width, @as(i32, win.screen.width) - win.x_off) or
+            @max(
+                0,
+                -@as(i32, win.y_off),
+                -@as(i32, win.parent_y_off),
+            ) >= @min(win.height, @as(i32, win.screen.height) - win.y_off))
             return;
 
         // render self first
@@ -825,7 +837,10 @@ test "Widget: measure matches draw" {
     const center: Center = .{ .child = text.widget() };
     const border: Border = .{ .child = padding.widget() };
     const framed: Border = .{ .child = rich.widget() };
-    const column: FlexColumn = .{ .children = &.{ .{ .widget = text.widget() }, .{ .widget = framed.widget(), .flex = 1 } } };
+    const column: FlexColumn = .{ .children = &.{
+        .{ .widget = text.widget() },
+        .{ .widget = framed.widget(), .flex = 1 },
+    } };
     const row: FlexRow = .{ .children = &.{ .{ .widget = text.widget() }, .{ .widget = rich.widget(), .flex = 1 } } };
     var drawn_only = padding.widget();
     drawn_only.measureFn = null;
@@ -948,7 +963,14 @@ test "All widgets have a doctest and refAllDecls test" {
             file.name[0..idx]
         else
             continue;
-        const data = try cwd.readFileAllocOptions(io, file.name, std.testing.allocator, .limited(10_000_000), .of(u8), 0x00);
+        const data = try cwd.readFileAllocOptions(
+            io,
+            file.name,
+            std.testing.allocator,
+            .limited(10_000_000),
+            .of(u8),
+            0x00,
+        );
         defer std.testing.allocator.free(data);
         var ast = try std.zig.Ast.parse(std.testing.allocator, data, .{});
         defer ast.deinit(std.testing.allocator);
@@ -1027,8 +1049,15 @@ test "Surface: render draws children in z-index order" {
     var bottom = [_]vaxis.Cell{.{ .char = .{ .grapheme = "b", .width = 1 } }};
     const size: Size = .{ .width = 1, .height = 1 };
     var children = [_]SubSurface{
-        .{ .origin = .{ .row = 0, .col = 0 }, .z_index = 1, .surface = .{ .size = size, .widget = undefined, .buffer = &top, .children = &.{} } },
-        .{ .origin = .{ .row = 0, .col = 0 }, .surface = .{ .size = size, .widget = undefined, .buffer = &bottom, .children = &.{} } },
+        .{
+            .origin = .{ .row = 0, .col = 0 },
+            .z_index = 1,
+            .surface = .{ .size = size, .widget = undefined, .buffer = &top, .children = &.{} },
+        },
+        .{
+            .origin = .{ .row = 0, .col = 0 },
+            .surface = .{ .size = size, .widget = undefined, .buffer = &bottom, .children = &.{} },
+        },
     };
     const root: Surface = .{ .size = size, .widget = undefined, .buffer = &.{}, .children = &children };
     root.render(vx.window(), .{ .userdata = undefined, .drawFn = undefined });
@@ -1043,13 +1072,26 @@ test "Surface: render clips to the window like writeCell" {
         .style = .{ .fg = .{ .index = @intCast(i) }, .bold = i % 2 == 0 },
         .link = .{ .uri = if (i % 3 == 0) "https://example.com" else "" },
     };
-    const surface: Surface = .{ .size = .{ .width = 4, .height = 3 }, .widget = undefined, .buffer = &cells, .children = &.{} };
+    const surface: Surface = .{
+        .size = .{ .width = 4, .height = 3 },
+        .widget = undefined,
+        .buffer = &cells,
+        .children = &.{},
+    };
     const winsize: vaxis.Winsize = .{ .rows = 5, .cols = 6, .x_pixel = 0, .y_pixel = 0 };
     var screen = try vaxis.Screen.init(testing.allocator, winsize);
     defer screen.deinit(testing.allocator);
     var want = try vaxis.Screen.init(testing.allocator, winsize);
     defer want.deinit(testing.allocator);
-    const root: vaxis.Window = .{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = 6, .height = 5, .screen = &screen };
+    const root: vaxis.Window = .{
+        .x_off = 0,
+        .y_off = 0,
+        .parent_x_off = 0,
+        .parent_y_off = 0,
+        .width = 6,
+        .height = 5,
+        .screen = &screen,
+    };
 
     var wins: std.ArrayList(vaxis.Window) = .empty;
     defer wins.deinit(testing.allocator);
@@ -1061,7 +1103,10 @@ test "Surface: render clips to the window like writeCell" {
             while (y_off <= 6) : (y_off += 1) {
                 for ([_]?u16{ null, 2 }) |size| {
                     const parent = root.child(.{ .x_off = parent_off, .y_off = -parent_off });
-                    try wins.append(testing.allocator, parent.child(.{ .x_off = x_off, .y_off = y_off, .width = size, .height = size }));
+                    try wins.append(
+                        testing.allocator,
+                        parent.child(.{ .x_off = x_off, .y_off = y_off, .width = size, .height = size }),
+                    );
                 }
             }
         }
@@ -1126,14 +1171,27 @@ test "Surface: render clips image slices" {
     for (cases) |case| {
         var screen = try vaxis.Screen.init(testing.allocator, .{ .rows = 1, .cols = 20, .x_pixel = 0, .y_pixel = 0 });
         defer screen.deinit(testing.allocator);
-        const root: vaxis.Window = .{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = case.width, .height = 1, .screen = &screen };
+        const root: vaxis.Window = .{
+            .x_off = 0,
+            .y_off = 0,
+            .parent_x_off = 0,
+            .parent_y_off = 0,
+            .width = case.width,
+            .height = 1,
+            .screen = &screen,
+        };
         var children: std.ArrayList(SubSurface) = .empty;
         try children.append(arena, .{ .origin = .{ .row = 0, .col = case.col }, .surface = picture });
         for (case.covers) |cover| try children.append(arena, .{
             .origin = .{ .row = 0, .col = cover[0] },
             .surface = try .init(arena, picture.widget, .{ .width = cover[1], .height = 1 }),
         });
-        const surface: Surface = .{ .size = .{ .width = 20, .height = 1 }, .widget = picture.widget, .buffer = &.{}, .children = children.items };
+        const surface: Surface = .{
+            .size = .{ .width = 20, .height = 1 },
+            .widget = picture.widget,
+            .buffer = &.{},
+            .children = children.items,
+        };
         surface.render(root, picture.widget);
         try testing.expectEqualDeep(case.want, try imageSlices(arena, screen, 0));
     }
@@ -1143,8 +1201,14 @@ test "Surface: render clips slices without a pixel size, thin slices, and overla
     const Slice = struct { u16, ?u16, ?u16 };
     const Placed = struct { col: usize, options: vaxis.Image.DrawOptions };
     const fill: vaxis.Image.DrawOptions = .{ .scale = .fill, .size = .{ .rows = 1, .cols = 6 } };
-    const thin: vaxis.Image.DrawOptions = .{ .clip_region = .{ .x = 0, .y = 0, .width = 2, .height = 18 }, .size = .{ .rows = 1, .cols = 6 } };
-    const wide: vaxis.Image.DrawOptions = .{ .clip_region = .{ .x = 0, .y = 0, .width = 60, .height = 18 }, .size = .{ .rows = 1, .cols = 6 } };
+    const thin: vaxis.Image.DrawOptions = .{
+        .clip_region = .{ .x = 0, .y = 0, .width = 2, .height = 18 },
+        .size = .{ .rows = 1, .cols = 6 },
+    };
+    const wide: vaxis.Image.DrawOptions = .{
+        .clip_region = .{ .x = 0, .y = 0, .width = 60, .height = 18 },
+        .size = .{ .rows = 1, .cols = 6 },
+    };
     const cases = [_]struct { placed: []const Placed, cover: struct { i17, u16 }, want: [10]?Slice }{
         .{
             .placed = &.{.{ .col = 0, .options = fill }},
@@ -1166,15 +1230,44 @@ test "Surface: render clips slices without a pixel size, thin slices, and overla
         // Two rows: only the second has images
         var screen = try vaxis.Screen.init(testing.allocator, .{ .rows = 2, .cols = 10, .x_pixel = 0, .y_pixel = 0 });
         defer screen.deinit(testing.allocator);
-        const win: vaxis.Window = .{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = 10, .height = 2, .screen = &screen };
+        const win: vaxis.Window = .{
+            .x_off = 0,
+            .y_off = 0,
+            .parent_x_off = 0,
+            .parent_y_off = 0,
+            .width = 10,
+            .height = 2,
+            .screen = &screen,
+        };
         var under: [10]vaxis.Cell = @splat(.{});
         for (case.placed) |placed| under[placed.col].image = .{ .img_id = 4, .options = placed.options };
         var over: [6]vaxis.Cell = @splat(.{});
         var children = [_]SubSurface{
-            .{ .origin = .{ .row = 1, .col = 0 }, .surface = .{ .size = .{ .width = 10, .height = 1 }, .widget = undefined, .buffer = &under, .children = &.{} } },
-            .{ .origin = .{ .row = 0, .col = case.cover[0] }, .surface = .{ .size = .{ .width = case.cover[1], .height = 2 }, .widget = undefined, .buffer = over[0 .. case.cover[1] * 2], .children = &.{} } },
+            .{
+                .origin = .{ .row = 1, .col = 0 },
+                .surface = .{
+                    .size = .{ .width = 10, .height = 1 },
+                    .widget = undefined,
+                    .buffer = &under,
+                    .children = &.{},
+                },
+            },
+            .{
+                .origin = .{ .row = 0, .col = case.cover[0] },
+                .surface = .{
+                    .size = .{ .width = case.cover[1], .height = 2 },
+                    .widget = undefined,
+                    .buffer = over[0 .. case.cover[1] * 2],
+                    .children = &.{},
+                },
+            },
         };
-        const root: Surface = .{ .size = .{ .width = 10, .height = 2 }, .widget = undefined, .buffer = &.{}, .children = &children };
+        const root: Surface = .{
+            .size = .{ .width = 10, .height = 2 },
+            .widget = undefined,
+            .buffer = &.{},
+            .children = &children,
+        };
         root.render(win, .{ .userdata = undefined, .drawFn = undefined });
         for (case.want, screen.buf[10..]) |want, cell| {
             const got: ?Slice = if (cell.image) |placement| .{
@@ -1190,15 +1283,44 @@ test "Surface: render clips slices without a pixel size, thin slices, and overla
 test "Surface: render clips slices around a wide character that overflows its surface" {
     var screen = try vaxis.Screen.init(testing.allocator, .{ .rows = 1, .cols = 6, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(testing.allocator);
-    const win: vaxis.Window = .{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = 6, .height = 1, .screen = &screen };
+    const win: vaxis.Window = .{
+        .x_off = 0,
+        .y_off = 0,
+        .parent_x_off = 0,
+        .parent_y_off = 0,
+        .width = 6,
+        .height = 1,
+        .screen = &screen,
+    };
     var under: [6]vaxis.Cell = @splat(.{});
     under[0].image = .{ .img_id = 4, .options = .{ .scale = .fill, .size = .{ .rows = 1, .cols = 6 } } };
     var over = [_]vaxis.Cell{.{ .char = .{ .grapheme = "界", .width = 2 } }};
     var children = [_]SubSurface{
-        .{ .origin = .{ .row = 0, .col = 0 }, .surface = .{ .size = .{ .width = 6, .height = 1 }, .widget = undefined, .buffer = &under, .children = &.{} } },
-        .{ .origin = .{ .row = 0, .col = 2 }, .surface = .{ .size = .{ .width = 1, .height = 1 }, .widget = undefined, .buffer = &over, .children = &.{} } },
+        .{
+            .origin = .{ .row = 0, .col = 0 },
+            .surface = .{
+                .size = .{ .width = 6, .height = 1 },
+                .widget = undefined,
+                .buffer = &under,
+                .children = &.{},
+            },
+        },
+        .{
+            .origin = .{ .row = 0, .col = 2 },
+            .surface = .{
+                .size = .{ .width = 1, .height = 1 },
+                .widget = undefined,
+                .buffer = &over,
+                .children = &.{},
+            },
+        },
     };
-    const root: Surface = .{ .size = .{ .width = 6, .height = 1 }, .widget = undefined, .buffer = &.{}, .children = &children };
+    const root: Surface = .{
+        .size = .{ .width = 6, .height = 1 },
+        .widget = undefined,
+        .buffer = &.{},
+        .children = &children,
+    };
     root.render(win, .{ .userdata = undefined, .drawFn = undefined });
     try testing.expectEqual(2, screen.buf[0].image.?.options.size.?.cols);
     try testing.expectEqual(null, screen.buf[3].image);
@@ -1211,12 +1333,41 @@ test "Surface: render hides partly covered images without a clip region" {
     for ([_]struct { i17, bool }{ .{ 1, false }, .{ 2, true } }) |case| {
         var screen = try vaxis.Screen.init(testing.allocator, .{ .rows = 1, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
         defer screen.deinit(testing.allocator);
-        const win: vaxis.Window = .{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = 4, .height = 1, .screen = &screen };
-        var children = [_]SubSurface{
-            .{ .origin = .{ .row = 0, .col = 0 }, .surface = .{ .size = .{ .width = 2, .height = 1 }, .widget = undefined, .buffer = &icon, .children = &.{} } },
-            .{ .origin = .{ .row = 0, .col = case[0] }, .surface = .{ .size = .{ .width = 1, .height = 1 }, .widget = undefined, .buffer = &cover, .children = &.{} } },
+        const win: vaxis.Window = .{
+            .x_off = 0,
+            .y_off = 0,
+            .parent_x_off = 0,
+            .parent_y_off = 0,
+            .width = 4,
+            .height = 1,
+            .screen = &screen,
         };
-        const root: Surface = .{ .size = .{ .width = 4, .height = 1 }, .widget = undefined, .buffer = &.{}, .children = &children };
+        var children = [_]SubSurface{
+            .{
+                .origin = .{ .row = 0, .col = 0 },
+                .surface = .{
+                    .size = .{ .width = 2, .height = 1 },
+                    .widget = undefined,
+                    .buffer = &icon,
+                    .children = &.{},
+                },
+            },
+            .{
+                .origin = .{ .row = 0, .col = case[0] },
+                .surface = .{
+                    .size = .{ .width = 1, .height = 1 },
+                    .widget = undefined,
+                    .buffer = &cover,
+                    .children = &.{},
+                },
+            },
+        };
+        const root: Surface = .{
+            .size = .{ .width = 4, .height = 1 },
+            .widget = undefined,
+            .buffer = &.{},
+            .children = &children,
+        };
         root.render(win, .{ .userdata = undefined, .drawFn = undefined });
         try testing.expectEqual(case[1], screen.buf[0].image != null);
     }
@@ -1295,7 +1446,12 @@ test "Surface: secondary cursors in screen coordinates" {
             .secondary_cursors = &cursors,
         },
     }};
-    const root: Surface = .{ .size = .{ .width = 4, .height = 4 }, .widget = undefined, .buffer = &.{}, .children = &children };
+    const root: Surface = .{
+        .size = .{ .width = 4, .height = 4 },
+        .widget = undefined,
+        .buffer = &.{},
+        .children = &children,
+    };
     try root.renderSecondaryCursors(testing.allocator, vx.window());
     try testing.expectEqualSlices(
         vaxis.Screen.SecondaryCursor,
@@ -1374,6 +1530,9 @@ test "DrawContext keeps the terminal width method under child constraints" {
         DrawContext.init(method);
         const child = ctx.withConstraints(.{}, .{ .width = 10 });
         try testing.expectEqual(method, child.widthMethod());
-        try testing.expectEqual(@as(usize, vaxis.gwidth.gwidth("👩‍🚀", method)), child.stringWidth("👩‍🚀"));
+        try testing.expectEqual(
+            @as(usize, vaxis.gwidth.gwidth("👩‍🚀", method)),
+            child.stringWidth("👩‍🚀"),
+        );
     }
 }

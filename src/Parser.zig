@@ -97,7 +97,10 @@ pub const CursorPositionRequests = struct {
     }
 
     /// Open the capability probe window with every probe report owed.
-    pub fn openProbes(self: *CursorPositionRequests) error{ TerminalQueriesPending, CursorPositionQueriesPending }!void {
+    pub fn openProbes(self: *CursorPositionRequests) error{
+        TerminalQueriesPending,
+        CursorPositionQueriesPending,
+    }!void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         const now = std.Io.Timestamp.now(self.io, .awake);
@@ -758,7 +761,10 @@ inline fn parseApc(input: []const u8) Result {
                 .n = sequence.len,
             };
             if (query and reply.image_id == ctlseqs.kitty_graphics_feature_query_id) {
-                const features = kitty.Features.fromReply(reply.keys) orelse return .{ .event = null, .n = sequence.len };
+                const features = kitty.Features.fromReply(reply.keys) orelse return .{
+                    .event = null,
+                    .n = sequence.len,
+                };
                 return .{ .event = .{ .cap_kitty_graphics_features = features }, .n = sequence.len };
             }
             if (query and reply.image_id == ctlseqs.kitty_graphics_probe_id) {
@@ -911,8 +917,17 @@ fn parseOsc(self: *Parser, input: []const u8, paste_allocator: ?std.mem.Allocato
 
     switch (ps) {
         4 => {
-            const color_idx_delim = std.mem.indexOfScalarPos(u8, sequence[0..payload_end], semicolon_idx + 1, ';') orelse return null_event;
-            const ps_idx = std.fmt.parseUnsigned(u8, sequence[semicolon_idx + 1 .. color_idx_delim], 10) catch return null_event;
+            const color_idx_delim = std.mem.indexOfScalarPos(
+                u8,
+                sequence[0..payload_end],
+                semicolon_idx + 1,
+                ';',
+            ) orelse return null_event;
+            const ps_idx = std.fmt.parseUnsigned(
+                u8,
+                sequence[semicolon_idx + 1 .. color_idx_delim],
+                10,
+            ) catch return null_event;
             const color_spec = sequence[color_idx_delim + 1 .. payload_end];
 
             const color = Color.rgbFromSpec(color_spec) catch return null_event;
@@ -1149,6 +1164,7 @@ inline fn parseCsi(input: []const u8, text_buf: []u8, cursor_position_requests: 
                     switch (ps) {
                         997 => {
                             // Color scheme update (CSI 997 ; Ps n)
+                            // ziglint-ignore: Z024 -- URL
                             // See https://github.com/contour-terminal/contour/blob/master/docs/vt-extensions/color-palette-update-notifications.md
                             switch (sequence[delim_idx + 1]) {
                                 '1' => return .{
@@ -1273,7 +1289,9 @@ inline fn parseCsi(input: []const u8, text_buf: []u8, cursor_position_requests: 
                     0, 4 => return null_event,
                     else => return .{ .event = .cap_unicode, .n = sequence.len },
                 },
-                // Color scheme reportnig, see https://github.com/contour-terminal/contour/blob/master/docs/vt-extensions/color-palette-update-notifications.md
+                // Color scheme reporting
+                // ziglint-ignore: Z024 -- URL
+                // See https://github.com/contour-terminal/contour/blob/master/docs/vt-extensions/color-palette-update-notifications.md
                 2031 => switch (pm) {
                     0, 4 => return null_event,
                     else => return .{ .event = .cap_color_scheme_updates, .n = sequence.len },
@@ -1562,11 +1580,20 @@ test "parse: xterm modifyOtherKeys" {
     // Shift-Enter and Ctrl-Alt-c, as tmux and xterm send them.
     const shift_enter = try parser.parse("\x1b[27;2;13~", null);
     try testing.expectEqual(10, shift_enter.n);
-    try testing.expectEqual(@as(?Event, .{ .key_press = .{ .codepoint = Key.enter, .mods = .{ .shift = true } } }), shift_enter.event);
+    try testing.expectEqual(
+        @as(?Event, .{ .key_press = .{ .codepoint = Key.enter, .mods = .{ .shift = true } } }),
+        shift_enter.event,
+    );
     const ctrl_alt_c = try parser.parse("\x1b[27;7;99~", null);
-    try testing.expectEqual(@as(?Event, .{ .key_press = .{ .codepoint = 'c', .mods = .{ .alt = true, .ctrl = true } } }), ctrl_alt_c.event);
+    try testing.expectEqual(
+        @as(?Event, .{ .key_press = .{ .codepoint = 'c', .mods = .{ .alt = true, .ctrl = true } } }),
+        ctrl_alt_c.event,
+    );
     const super_tab = try parser.parse("\x1b[27;9;9~", null);
-    try testing.expectEqual(@as(?Event, .{ .key_press = .{ .codepoint = Key.tab, .mods = .{ .super = true } } }), super_tab.event);
+    try testing.expectEqual(
+        @as(?Event, .{ .key_press = .{ .codepoint = Key.tab, .mods = .{ .super = true } } }),
+        super_tab.event,
+    );
     // CSI 27 ~ alone and malformed fields are consumed as unknown, never a key.
     for ([_][]const u8{
         "\x1b[27~",        "\x1b[27;0;13~",    "\x1b[27;17;13~",
@@ -1610,10 +1637,16 @@ test "parse: escape before a sequence is its alt prefix" {
     // rxvt sends Alt-Left as ESC, then the Left sequence.
     const left = try parser.parse("\x1b\x1b[Db", alloc);
     try testing.expectEqual(4, left.n);
-    try testing.expectEqual(@as(?Event, .{ .key_press = .{ .codepoint = Key.left, .mods = .{ .alt = true } } }), left.event);
+    try testing.expectEqual(
+        @as(?Event, .{ .key_press = .{ .codepoint = Key.left, .mods = .{ .alt = true } } }),
+        left.event,
+    );
     const ss3 = try parser.parse("\x1b\x1bOA", alloc);
     try testing.expectEqual(4, ss3.n);
-    try testing.expectEqual(@as(?Event, .{ .key_press = .{ .codepoint = Key.up, .mods = .{ .alt = true } } }), ss3.event);
+    try testing.expectEqual(
+        @as(?Event, .{ .key_press = .{ .codepoint = Key.up, .mods = .{ .alt = true } } }),
+        ss3.event,
+    );
     // A sequence that is not a key keeps its meaning: the marker is consumed
     // and the parser starts collecting the paste.
     var paste_parser: Parser = .{};
@@ -1628,7 +1661,10 @@ test "parse: escape before a sequence is its alt prefix" {
     // ESC ESC alone is still Alt-Escape.
     const alt_escape = try parser.parse("\x1b\x1b", alloc);
     try testing.expectEqual(2, alt_escape.n);
-    try testing.expectEqual(@as(?Event, .{ .key_press = .{ .codepoint = Key.escape, .mods = .{ .alt = true } } }), alt_escape.event);
+    try testing.expectEqual(
+        @as(?Event, .{ .key_press = .{ .codepoint = Key.escape, .mods = .{ .alt = true } } }),
+        alt_escape.event,
+    );
 }
 
 test "parse: xterm shift+tab" {

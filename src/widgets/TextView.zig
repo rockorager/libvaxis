@@ -54,7 +54,12 @@ pub const BufferWriter = struct {
 
 pub const Buffer = struct {
     const StyleList = std.ArrayList(vaxis.Style);
-    const StyleMap = std.HashMapUnmanaged(usize, usize, std.hash_map.AutoContext(usize), std.hash_map.default_max_load_percentage);
+    const StyleMap = std.HashMapUnmanaged(
+        usize,
+        usize,
+        std.hash_map.AutoContext(usize),
+        std.hash_map.default_max_load_percentage,
+    );
 
     pub const Content = struct {
         bytes: []const u8,

@@ -41,11 +41,13 @@ pub fn main(init: std.process.Init) !void {
     try vx.enterAltScreen(tty.writer());
     try vx.queryTerminal(tty.writer(), .fromMilliseconds(250));
 
+    // ziglint-ignore-start: Z024 -- text art
     const logo =
         \\░█░█░█▀█░█░█░▀█▀░█▀▀░░░▀█▀░█▀█░█▀▄░█░░░█▀▀░
         \\░▀▄▀░█▀█░▄▀▄░░█░░▀▀█░░░░█░░█▀█░█▀▄░█░░░█▀▀░
         \\░░▀░░▀░▀░▀░▀░▀▀▀░▀▀▀░░░░▀░░▀░▀░▀▀░░▀▀▀░▀▀▀░
     ;
+    // ziglint-ignore-end: Z024
     const title_logo = vaxis.Cell.Segment{
         .text = logo,
         .style = .{},
@@ -160,7 +162,10 @@ pub fn main(init: std.process.Init) !void {
                             demo_tbl.sel_rows = try rows_list.toOwnedSlice(alloc);
                         }
                         // See Row Content
-                        if (key.matches(vaxis.Key.enter, .{}) or key.matches('j', .{ .ctrl = true })) see_content = !see_content;
+                        if (key.matches(
+                            vaxis.Key.enter,
+                            .{},
+                        ) or key.matches('j', .{ .ctrl = true })) see_content = !see_content;
                     },
                     .btm => {
                         if (key.matchesAny(&.{ vaxis.Key.up, 'k' }, .{}) and moving) active = .mid
@@ -216,12 +221,14 @@ pub fn main(init: std.process.Init) !void {
                         .height = 4,
                     });
                     see_win.fill(.{ .style = .{ .bg = ctx.bg } });
+                    // ziglint-ignore-start: Z024 -- text art
                     const content_logo =
                         \\
                         \\░█▀▄░█▀█░█░█░░░█▀▀░█▀█░█▀█░▀█▀░█▀▀░█▀█░▀█▀
                         \\░█▀▄░█░█░█▄█░░░█░░░█░█░█░█░░█░░█▀▀░█░█░░█░
                         \\░▀░▀░▀▀▀░▀░▀░░░▀▀▀░▀▀▀░▀░▀░░▀░░▀▀▀░▀░▀░░▀░
                     ;
+                    // ziglint-ignore-end: Z024
                     const content_segs: []const vaxis.Cell.Segment = &.{
                         .{
                             .text = ctx.row,
@@ -313,37 +320,103 @@ const users = [_]User{
     .{ .first = "Nancy", .last = "Dudley", .user = "angela73", .email = "brian47@rodriguez.biz", .phone = null },
     .{ .first = "Emily", .last = "Thornton", .user = "mrogers", .email = null, .phone = "(558)888-8604x094" },
     .{ .first = "Kyle", .last = "Huff", .user = "xsmith", .email = null, .phone = "301.127.0801x12398" },
-    .{ .first = "Christine", .last = "Dodson", .user = "amandabradley", .email = "cheryl21@sullivan.com", .phone = null },
+    .{
+        .first = "Christine",
+        .last = "Dodson",
+        .user = "amandabradley",
+        .email = "cheryl21@sullivan.com",
+        .phone = null,
+    },
     .{ .first = "Nathaniel", .last = "Kennedy", .user = "nrobinson", .email = null, .phone = null },
     .{ .first = "Laura", .last = "Leon", .user = "dawnjones", .email = "fjenkins@patel.com", .phone = "1833013180" },
-    .{ .first = "Patrick", .last = "Landry", .user = "michaelhutchinson", .email = "daniel17@medina-wallace.net", .phone = "+1-634-486-6444x964" },
+    .{
+        .first = "Patrick",
+        .last = "Landry",
+        .user = "michaelhutchinson",
+        .email = "daniel17@medina-wallace.net",
+        .phone = "+1-634-486-6444x964",
+    },
     .{ .first = "Tammy", .last = "Hall", .user = "jamessmith", .email = null, .phone = "(926)810-3385x22059" },
-    .{ .first = "Stephanie", .last = "Anderson", .user = "wgillespie", .email = "campbelljaime@yahoo.com", .phone = null },
+    .{
+        .first = "Stephanie",
+        .last = "Anderson",
+        .user = "wgillespie",
+        .email = "campbelljaime@yahoo.com",
+        .phone = null,
+    },
     .{ .first = "Jennifer", .last = "Williams", .user = "shawn60", .email = null, .phone = "611-385-4771x97523" },
-    .{ .first = "Elizabeth", .last = "Ortiz", .user = "jennifer76", .email = "johnbradley@delgado.info", .phone = null },
+    .{
+        .first = "Elizabeth",
+        .last = "Ortiz",
+        .user = "jennifer76",
+        .email = "johnbradley@delgado.info",
+        .phone = null,
+    },
     .{ .first = "Stacy", .last = "Mays", .user = "scottgonzalez", .email = "kramermatthew@gmail.com", .phone = null },
-    .{ .first = "Jennifer", .last = "Smith", .user = "joseph75", .email = "masseyalexander@hill-moore.net", .phone = null },
+    .{
+        .first = "Jennifer",
+        .last = "Smith",
+        .user = "joseph75",
+        .email = "masseyalexander@hill-moore.net",
+        .phone = null,
+    },
     .{ .first = "Gary", .last = "Hammond", .user = "brittany26", .email = null, .phone = null },
     .{ .first = "Lisa", .last = "Johnson", .user = "tina28", .email = null, .phone = "850-606-2978x1081" },
     .{ .first = "Zachary", .last = "Hopkins", .user = "vargasmichael", .email = null, .phone = null },
     .{ .first = "Joshua", .last = "Kidd", .user = "ghanna", .email = "jbrown@yahoo.com", .phone = null },
     .{ .first = "Dawn", .last = "Jones", .user = "alisonlindsey", .email = null, .phone = null },
-    .{ .first = "Monica", .last = "Berry", .user = "barbara40", .email = "michael00@hotmail.com", .phone = "(295)346-6453x343" },
+    .{
+        .first = "Monica",
+        .last = "Berry",
+        .user = "barbara40",
+        .email = "michael00@hotmail.com",
+        .phone = "(295)346-6453x343",
+    },
     .{ .first = "Shannon", .last = "Roberts", .user = "krystal37", .email = null, .phone = "980-920-9386x454" },
-    .{ .first = "Thomas", .last = "Mitchell", .user = "williamscorey", .email = "richardduncan@roberts.com", .phone = null },
+    .{
+        .first = "Thomas",
+        .last = "Mitchell",
+        .user = "williamscorey",
+        .email = "richardduncan@roberts.com",
+        .phone = null,
+    },
     .{ .first = "Nicole", .last = "Shaffer", .user = "rogerstroy", .email = null, .phone = "(570)128-5662" },
     .{ .first = "Edward", .last = "Bennett", .user = "andersonchristina", .email = null, .phone = null },
     .{ .first = "Duane", .last = "Howard", .user = "pcarpenter", .email = "griffithwayne@parker.net", .phone = null },
-    .{ .first = "Mary", .last = "Brown", .user = "kimberlyfrost", .email = "perezsara@anderson-andrews.net", .phone = null },
-    .{ .first = "Pamela", .last = "Sloan", .user = "kvelez", .email = "huynhlacey@moore-bell.biz", .phone = "001-359-125-1393x8716" },
-    .{ .first = "Timothy", .last = "Charles", .user = "anthony04", .email = "morrissara@hawkins.info", .phone = "+1-619-369-9572" },
+    .{
+        .first = "Mary",
+        .last = "Brown",
+        .user = "kimberlyfrost",
+        .email = "perezsara@anderson-andrews.net",
+        .phone = null,
+    },
+    .{
+        .first = "Pamela",
+        .last = "Sloan",
+        .user = "kvelez",
+        .email = "huynhlacey@moore-bell.biz",
+        .phone = "001-359-125-1393x8716",
+    },
+    .{
+        .first = "Timothy",
+        .last = "Charles",
+        .user = "anthony04",
+        .email = "morrissara@hawkins.info",
+        .phone = "+1-619-369-9572",
+    },
     .{ .first = "Sydney", .last = "Torres", .user = "scott42", .email = "asnyder@mitchell.net", .phone = null },
     .{ .first = "John", .last = "Jones", .user = "anthonymoore", .email = null, .phone = "701.236.0571x99622" },
     .{ .first = "Erik", .last = "Johnson", .user = "allisonsanders", .email = null, .phone = null },
     .{ .first = "Donna", .last = "Kirk", .user = "laurie81", .email = null, .phone = null },
     .{ .first = "Karina", .last = "White", .user = "uperez", .email = null, .phone = null },
     .{ .first = "Jesse", .last = "Schwartz", .user = "ryan60", .email = "latoyawilliams@gmail.com", .phone = null },
-    .{ .first = "Cindy", .last = "Romero", .user = "christopher78", .email = "faulknerchristina@gmail.com", .phone = "780.288.2319x583" },
+    .{
+        .first = "Cindy",
+        .last = "Romero",
+        .user = "christopher78",
+        .email = "faulknerchristina@gmail.com",
+        .phone = "780.288.2319x583",
+    },
     .{ .first = "Tyler", .last = "Sanders", .user = "bennettjessica", .email = null, .phone = "1966269423" },
     .{ .first = "Pamela", .last = "Carter", .user = "zsnyder", .email = null, .phone = "125-062-9130x58413" },
 };

@@ -130,7 +130,8 @@ pub fn main(init: std.process.Init) !void {
         _ = controls_win.print(
             if (win.width >= 112) &.{
                 .{ .text = "Controls:", .style = .{ .bold = true, .ul_style = .single } },
-                .{ .text = " Exit: ctrl + c | Scroll: dpad | Quick Scroll: ctrl + dpad | Goto Side: shift + dpad | Zoom: z | Mini: m" },
+                .{ .text = " Exit: ctrl + c | Scroll: dpad | Quick Scroll: ctrl + dpad" ++
+                    " | Goto Side: shift + dpad | Zoom: z | Mini: m" },
             } else if (win.width >= 25) &.{
                 .{ .text = "Controls:", .style = .{ .bold = true, .ul_style = .single } },
                 .{ .text = " Win too small!" },
@@ -217,6 +218,7 @@ const sm_map_height = mapHeight: {
     break :mapHeight mem.count(u8, sm_world_map, "\n");
 };
 
+// ziglint-ignore-start: Z024 -- text art
 const lg_world_map =
     \\  +NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN+
     \\  W...........................................................................................................................................................................................................................................................................................................................................................................................................E
@@ -341,6 +343,7 @@ const lg_world_map =
     \\  +SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS+
     \\
 ;
+// ziglint-ignore-end: Z024
 const lg_map_width: u16 = mapWidth: {
     @setEvalBranchQuota(100_000);
     break :mapWidth @intCast(mem.indexOfScalar(u8, lg_world_map, '\n').?);
