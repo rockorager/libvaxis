@@ -113,7 +113,8 @@ pub const Tick = struct {
 pub const Command = union(enum) {
     /// Callback the event with a tick event at the specified deadlline
     tick: Tick,
-    /// Change the mouse shape. This also has an implicit redraw
+    /// Change the mouse shape. This also has an implicit redraw. `Widget.mouse_shape` takes
+    /// precedence, unless the handler also consumes a mouse event, as during a drag
     set_mouse_shape: vaxis.Mouse.Shape,
     /// Request that this widget receives focus
     request_focus: Widget,
@@ -344,6 +345,9 @@ pub const Widget = struct {
     drawFn: *const fn (userdata: *anyopaque, ctx: DrawContext) Allocator.Error!Surface,
     /// Returns the size `drawFn` would return. Null means `measure` draws to find the size.
     measureFn: ?*const fn (userdata: *anyopaque, ctx: DrawContext) Allocator.Error!Size = null,
+    /// The shape of the mouse over this widget and its children. A child can declare its own shape.
+    /// Null uses the shape of the parent.
+    mouse_shape: ?vaxis.Mouse.Shape = null,
 
     pub fn captureEvent(self: Widget, ctx: *EventContext, event: Event) anyerror!void {
         if (self.captureHandler) |handle| {
@@ -541,6 +545,25 @@ pub const Surface = struct {
             };
             try child.surface.hitTest(allocator, list, child_point);
         }
+    }
+
+    /// The declared mouse shape of the innermost widget at Point. Skips widgets with a null shape,
+    /// so an overlay must declare `.default` to hide the shapes below it. Where siblings overlap, the
+    /// last one in `children` wins. Asserts that this Surface does contain Point
+    pub fn mouseShape(self: Surface, point: Point) ?vaxis.Mouse.Shape {
+        assert(point.col < self.size.width and point.row < self.size.height);
+        var i = self.children.len;
+        while (i > 0) {
+            i -= 1;
+            const child = self.children[i];
+            if (!child.containsPoint(point)) continue;
+            const child_point: Point = .{
+                .row = @intCast(point.row - child.origin.row),
+                .col = @intCast(point.col - child.origin.col),
+            };
+            if (child.surface.mouseShape(child_point)) |shape| return shape;
+        }
+        return self.widget.mouse_shape;
     }
 
     /// Copies all cells from Surface to Window
@@ -821,6 +844,41 @@ test "All widgets have a doctest and refAllDecls test" {
             return error.TestExpectedRefAllDecls;
         }
     }
+}
+
+test "Surface: mouseShape returns the innermost declared shape" {
+    const Shaped = struct {
+        fn draw(_: *anyopaque, _: DrawContext) Allocator.Error!Surface {
+            unreachable;
+        }
+
+        fn surface(size: Size, shape: ?vaxis.Mouse.Shape, children: []SubSurface) Surface {
+            return .{
+                .size = size,
+                .widget = .{ .userdata = undefined, .drawFn = draw, .mouse_shape = shape },
+                .buffer = &.{},
+                .children = children,
+            };
+        }
+    };
+    const one: Size = .{ .width = 1, .height = 1 };
+    var inner = [_]SubSurface{
+        .{ .origin = .{ .row = 0, .col = 0 }, .surface = Shaped.surface(one, .pointer, &.{}) },
+        .{ .origin = .{ .row = 0, .col = 1 }, .surface = Shaped.surface(one, null, &.{}) },
+        // Two siblings at one place: the last one is on top
+        .{ .origin = .{ .row = 0, .col = 2 }, .surface = Shaped.surface(one, .pointer, &.{}) },
+        .{ .origin = .{ .row = 0, .col = 2 }, .surface = Shaped.surface(one, .default, &.{}) },
+    };
+    var outer = [_]SubSurface{
+        .{ .origin = .{ .row = 1, .col = 1 }, .surface = Shaped.surface(.{ .width = 4, .height = 1 }, .text, &inner) },
+    };
+    const root = Shaped.surface(.{ .width = 6, .height = 2 }, null, &outer);
+
+    try testing.expectEqual(null, root.mouseShape(.{ .row = 0, .col = 0 }));
+    try testing.expectEqual(.pointer, root.mouseShape(.{ .row = 1, .col = 1 }));
+    try testing.expectEqual(.text, root.mouseShape(.{ .row = 1, .col = 2 }));
+    try testing.expectEqual(.default, root.mouseShape(.{ .row = 1, .col = 3 }));
+    try testing.expectEqual(.text, root.mouseShape(.{ .row = 1, .col = 4 }));
 }
 
 test "Surface: render draws children in z-index order" {
