@@ -2400,10 +2400,12 @@ pub fn prettyPrint(self: *Vaxis, tty: *std.Io.Writer) !void {
     if (self.state.alt_screen) return error.NotInPrimaryScreen;
 
     try tty.writeAll(ctlseqs.hide_cursor);
-    try tty.writeAll(ctlseqs.sync_set);
-    defer tty.writeAll(ctlseqs.sync_reset) catch {};
+    try self.beginSync(tty);
+    errdefer {
+        tty.writeAll(ctlseqs.sgr_reset ++ ctlseqs.sync_reset) catch {};
+        self.state.sync_open = false;
+    }
     try tty.writeAll(ctlseqs.sgr_reset);
-    defer tty.writeAll(ctlseqs.sgr_reset) catch {};
 
     var reposition: bool = false;
     var row: u16 = 0;
@@ -2649,7 +2651,8 @@ pub fn prettyPrint(self: *Vaxis, tty: *std.Io.Writer) !void {
         cursor_pos.col = col + w;
         cursor_pos.row = row;
     }
-    try tty.writeAll("\r\n");
+    try tty.writeAll("\r\n" ++ ctlseqs.sgr_reset ++ ctlseqs.sync_reset);
+    self.state.sync_open = false;
     try tty.flush();
 }
 
@@ -4246,11 +4249,38 @@ test "batch: images change inside the next render's synchronized update" {
     try std.testing.expect(std.mem.startsWith(u8, writer.written(), ctlseqs.sync_set));
 }
 
+test "batch: prettyPrint ends the open synchronized update" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: FlushCounter = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.interface);
+    vx.caps.kitty_graphics = true;
+    try vx.resize(alloc, &writer.interface, .{ .rows = 1, .cols = 1, .x_pixel = 0, .y_pixel = 0 });
+    try vx.render(&writer.interface);
+    writer.clear();
+
+    const img: Image = .init(5, 1, 1);
+    try vx.animate(&writer.interface, img, .{ .state = .loop }, .{ .batch = true });
+    try vx.prettyPrint(&writer.interface);
+    try std.testing.expectEqual(1, std.mem.count(u8, writer.written(), ctlseqs.sync_set));
+    try std.testing.expectEqual(1, std.mem.count(u8, writer.written(), ctlseqs.sync_reset));
+    try std.testing.expectEqual(writer.written().len, writer.flushed);
+    writer.clear();
+
+    try vx.animate(&writer.interface, img, .{ .state = .loop }, .{ .batch = true });
+    try std.testing.expect(std.mem.startsWith(u8, writer.written(), ctlseqs.sync_set));
+}
+
 /// Collects output and counts flushes
 const FlushCounter = struct {
     interface: std.Io.Writer,
     out: std.Io.Writer.Allocating,
     flushes: usize = 0,
+    /// Output length at the last flush
+    flushed: usize = 0,
 
     fn init(alloc: std.mem.Allocator) FlushCounter {
         return .{
@@ -4270,6 +4300,7 @@ const FlushCounter = struct {
     fn clear(self: *FlushCounter) void {
         self.out.clearRetainingCapacity();
         self.flushes = 0;
+        self.flushed = 0;
     }
 
     fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
@@ -4280,6 +4311,7 @@ const FlushCounter = struct {
     fn flush(w: *std.Io.Writer) std.Io.Writer.Error!void {
         const self: *FlushCounter = @fieldParentPtr("interface", w);
         self.flushes += 1;
+        self.flushed = self.written().len;
     }
 };
 
