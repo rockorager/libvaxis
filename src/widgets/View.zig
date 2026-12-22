@@ -72,6 +72,7 @@ pub fn draw(self: *View, win: Window, opts: DrawOptions) void {
         const dst_start: usize = @intCast(win.x_off + ((row + win.y_off) * win.screen.width));
         const dst_end: usize = @intCast(dst_start + width);
         @memcpy(win.screen.buf[dst_start..dst_end], self.screen.buf[src_start..src_end]);
+        win.screen.stacked.copy(dst_start, self.screen.stacked, src_start, width);
     }
 }
 
@@ -130,7 +131,7 @@ pub fn readCell(self: *const View, col: u16, row: u16) ?Cell {
 }
 
 /// Fills the View with the default cell
-pub fn clear(self: View) void {
+pub fn clear(self: *View) void {
     self.fill(.{ .default = true });
 }
 
@@ -140,8 +141,9 @@ pub fn gwidth(self: View, str: []const u8) u16 {
 }
 
 /// Fills the View with the provided cell
-pub fn fill(self: View, cell: Cell) void {
+pub fn fill(self: *View, cell: Cell) void {
     @memset(self.screen.buf, cell);
+    self.screen.stacked = .{};
 }
 
 /// Prints segments to the View. Returns true if the text overflowed with the
@@ -153,4 +155,30 @@ pub fn print(self: *View, segments: []const Cell.Segment, opts: Window.PrintOpti
 /// Print a single segment. This is just a shortcut for print(&.{segment}, opts)
 pub fn printSegment(self: *View, segment: Cell.Segment, opts: Window.PrintOptions) Window.PrintResult {
     return self.print(&.{segment}, opts);
+}
+
+test "draw: replaces the window's stacked images with the view's" {
+    const alloc = std.testing.allocator;
+    var screen: Screen = try .init(alloc, .{ .rows = 2, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(alloc);
+    var view: View = try .init(alloc, .{ .width = 4, .height = 2 });
+    defer view.deinit();
+    const win: Window = .{
+        .x_off = 0,
+        .y_off = 0,
+        .parent_x_off = 0,
+        .parent_y_off = 0,
+        .width = 4,
+        .height = 1,
+        .screen = &screen,
+    };
+    try std.testing.expect(screen.stacked.add(1, .{ .img_id = 1, .options = .{} }));
+    try std.testing.expect(view.screen.stacked.add(6, .{ .img_id = 2, .options = .{} }));
+    view.draw(win, .{ .y_off = 1 });
+    try std.testing.expectEqual(1, screen.stacked.items().len);
+    try std.testing.expectEqual(2, screen.stacked.get(2).?.img_id);
+
+    view.clear();
+    view.draw(win, .{ .y_off = 1 });
+    try std.testing.expectEqual(0, screen.stacked.items().len);
 }

@@ -5,6 +5,7 @@ const Allocator = std.mem.Allocator;
 
 const Cell = @import("Cell.zig");
 const kitty = @import("graphics/kitty.zig");
+const StackedImages = @import("StackedImages.zig");
 
 const ImageTracker = @This();
 
@@ -69,24 +70,29 @@ pub fn markAllMissing(self: *ImageTracker) void {
     for (self.entries.values()) |*entry| entry.* = .{};
 }
 
-/// Tracked images in `cells` missing from the terminal, each once
-pub fn missing(self: *ImageTracker, cells: []const Cell) []const u32 {
+/// Tracked images in `cells` and `stacked` missing from the terminal, each once
+pub fn missing(self: *ImageTracker, cells: []const Cell, stacked: []const StackedImages.Entry) []const u32 {
     self.missing_ids.clearRetainingCapacity();
     if (self.entries.count() == 0) return &.{};
     for (self.entries.values()) |*entry| entry.shown = false;
     for (cells) |cell| {
         const placement = cell.image orelse continue;
-        const entry = self.entries.getPtr(placement.img_id) orelse continue;
-        if (entry.shown) continue;
-        entry.shown = true;
-        if (!entry.sent and !entry.gave_up) self.missing_ids.appendAssumeCapacity(placement.img_id);
+        self.show(placement.img_id);
     }
+    for (stacked) |entry| self.show(entry.placement.img_id);
     for (self.entries.values()) |*entry| {
         if (entry.shown) continue;
         entry.resends = 0;
         entry.gave_up = false;
     }
     return self.missing_ids.items;
+}
+
+fn show(self: *ImageTracker, id: u32) void {
+    const entry = self.entries.getPtr(id) orelse return;
+    if (entry.shown) return;
+    entry.shown = true;
+    if (!entry.sent and !entry.gave_up) self.missing_ids.appendAssumeCapacity(id);
 }
 
 /// Returns whether the reply reports an evicted image to send again
@@ -137,16 +143,16 @@ test "evictions: resends stop until a frame leaves the image out" {
         tracker.markSent(1);
         for (0..max_resends) |_| {
             try testing.expect(tracker.handleReply(evicted));
-            try testing.expectEqualSlices(u32, &.{1}, tracker.missing(&cells));
+            try testing.expectEqualSlices(u32, &.{1}, tracker.missing(&cells, &.{}));
             tracker.markSent(1);
         }
         try testing.expect(!tracker.handleReply(evicted));
         try testing.expect(!tracker.has(1));
-        try testing.expectEqualSlices(u32, &.{}, tracker.missing(&cells));
+        try testing.expectEqualSlices(u32, &.{}, tracker.missing(&cells, &.{}));
         tracker.markFreed(1, 1);
-        try testing.expectEqualSlices(u32, &.{1}, tracker.missing(&cells));
-        try testing.expectEqualSlices(u32, &.{}, tracker.missing(cells[1..]));
-        try testing.expectEqualSlices(u32, &.{1}, tracker.missing(&cells));
+        try testing.expectEqualSlices(u32, &.{1}, tracker.missing(&cells, &.{}));
+        try testing.expectEqualSlices(u32, &.{}, tracker.missing(cells[1..], &.{}));
+        try testing.expectEqualSlices(u32, &.{1}, tracker.missing(&cells, &.{}));
     }
 }
 
@@ -159,7 +165,7 @@ test "markAllMissing: every image is missing again" {
         tracker.add(@intCast(id));
         tracker.markSent(@intCast(id));
     }
-    try testing.expectEqualSlices(u32, &.{}, tracker.missing(&cells));
+    try testing.expectEqualSlices(u32, &.{}, tracker.missing(&cells, &.{}));
     tracker.markAllMissing();
-    try testing.expectEqualSlices(u32, &.{ 1, 2 }, tracker.missing(&cells));
+    try testing.expectEqualSlices(u32, &.{ 1, 2 }, tracker.missing(&cells, &.{}));
 }

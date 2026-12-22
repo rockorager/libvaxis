@@ -221,6 +221,7 @@ pub fn fill(self: Window, cell: Cell) void {
         const start = @min(first_row * self.width, self.screen.buf.len);
         const end = @min(start + (@as(usize, @intCast(self.height)) * self.width), self.screen.buf.len);
         @memset(self.screen.buf[start..end], cell);
+        self.screen.stacked.remove(start, end);
     } else {
         // Non-contiguous. Iterate over rows an memset
         var row: usize = first_row;
@@ -231,6 +232,7 @@ pub fn fill(self: Window, cell: Cell) void {
             var end = @min(start + self.width, start + (self.screen.width - first_col));
             end = @min(end, self.screen.buf.len);
             @memset(self.screen.buf[start..end], cell);
+            self.screen.stacked.remove(start, end);
         }
     }
 }
@@ -550,6 +552,7 @@ pub fn scroll(self: Window, n: u16) void {
         const src_start = ((row + n) * self.screen.width) + first_col;
         const src_end = src_start + self.width;
         @memcpy(self.screen.buf[dst_start..dst_end], self.screen.buf[src_start..src_end]);
+        self.screen.stacked.copy(dst_start, self.screen.stacked, src_start, self.width);
     }
     const last_row = self.child(.{
         .y_off = self.height - n,
@@ -612,6 +615,27 @@ test "Window replaceDefaultColors" {
             if (inside) try std.testing.expect(!cell.default);
         }
     }
+}
+
+test "scroll: moves stacked images with their cells" {
+    const alloc = std.testing.allocator;
+    var screen: Screen = try .init(alloc, .{ .rows = 3, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(alloc);
+    const win: Window = .{
+        .x_off = 0,
+        .y_off = 0,
+        .parent_x_off = 0,
+        .parent_y_off = 0,
+        .width = 4,
+        .height = 3,
+        .screen = &screen,
+    };
+    for ([_]usize{ 1, 6, 11 }, 1..) |index, id|
+        try std.testing.expect(screen.stacked.add(index, .{ .img_id = @intCast(id), .options = .{} }));
+    win.scroll(1);
+    try std.testing.expectEqual(2, screen.stacked.items().len);
+    try std.testing.expectEqual(2, screen.stacked.get(2).?.img_id);
+    try std.testing.expectEqual(3, screen.stacked.get(7).?.img_id);
 }
 
 test "Window size set" {
