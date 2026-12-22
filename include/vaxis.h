@@ -638,8 +638,9 @@ vaxis_result vaxis_runtime_delete_images(vaxis_runtime *runtime,
  * that starts transparent or filled with background (0xRRGGBBAA).
  * background is sent only with has_background. gap is milliseconds to show
  * the frame, negative to skip it. Zero leaves out x, y, base_frame, frame
- * and gap. Errors come back as graphics replies. Check
- * VAXIS_GRAPHICS_FEATURE_ANIMATION first. */
+ * and gap. With batch set, the frame goes out in the next render's
+ * synchronized update instead of at once. Errors come back as graphics
+ * replies. Check VAXIS_GRAPHICS_FEATURE_ANIMATION first. */
 typedef struct {
   int32_t source;
   const uint8_t *data;
@@ -658,6 +659,7 @@ typedef struct {
   bool has_background;
   bool overwrite;
   bool compress;
+  bool batch;
 } vaxis_frame;
 vaxis_result vaxis_runtime_add_frame(vaxis_runtime *runtime,
                                      const vaxis_image *image,
@@ -669,13 +671,15 @@ vaxis_result vaxis_runtime_add_frame(vaxis_runtime *runtime,
 #define VAXIS_ANIMATION_LOOP 3
 /* loops: 1 loops forever, and n loops n-1 times. current_frame is the
  * 1-based frame to show now. gap sets the milliseconds to show the 1-based
- * `frame`. Zero leaves a field out. The terminal runs the animation. */
+ * `frame`. Zero leaves a field out. batch works as in vaxis_frame. The
+ * terminal runs the animation. */
 typedef struct {
   int32_t state;
   uint32_t loops;
   uint32_t current_frame;
   uint32_t frame;
   int32_t gap;
+  bool batch;
 } vaxis_animation;
 vaxis_result vaxis_runtime_animate(vaxis_runtime *runtime,
                                    const vaxis_image *image,
@@ -684,7 +688,8 @@ vaxis_result vaxis_runtime_animate(vaxis_runtime *runtime,
 /* Copy a rectangle from one 1-based frame onto another. source_frame and
  * dest_frame must not be 0. Positions and sizes are in pixels, and 0 for
  * width or height means the whole image. overwrite replaces pixels instead
- * of blending them. Check VAXIS_GRAPHICS_FEATURE_COMPOSE first. */
+ * of blending them. batch works as in vaxis_frame. Check
+ * VAXIS_GRAPHICS_FEATURE_COMPOSE first. */
 typedef struct {
   uint32_t source_frame;
   uint32_t dest_frame;
@@ -695,6 +700,7 @@ typedef struct {
   uint32_t width;
   uint32_t height;
   bool overwrite;
+  bool batch;
 } vaxis_composition;
 vaxis_result vaxis_runtime_compose_frames(vaxis_runtime *runtime,
                                           const vaxis_image *image,

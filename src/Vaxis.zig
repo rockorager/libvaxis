@@ -166,7 +166,7 @@ state: struct {
     cursor_secondary_hash: u64 = 0,
     /// A kitty graphics feature query was answered
     graphics_features_answered: bool = false,
-    /// resize started a synchronized update that the next render ends
+    /// A synchronized update is open. The next render ends it.
     sync_open: bool = false,
     /// enableDetectedFeatures sent the graphics probes
     graphics_probes_sent: bool = false,
@@ -1511,6 +1511,9 @@ pub const FrameOptions = struct {
     gap: ?i32 = null,
     /// Compress `bytes` with zlib before sending
     compress: bool = false,
+    /// Send the frame in the next render's synchronized update instead of
+    /// flushing now. The terminal shows no changes until that render.
+    batch: bool = false,
 };
 
 /// Adds an animation frame to an image, or changes one. Errors arrive as
@@ -1543,30 +1546,39 @@ pub fn addFrame(
     const payload = try encodePayload(alloc, source, &frame.transmission, opts.format, opts.width, opts.height, opts.compress);
     defer payload.deinit(alloc);
     const cmd: kitty.Command = .{ .op = .{ .frame = frame }, .image_id = img.id, .quiet = .ok, .tmux = self.tmux };
+    if (opts.batch) try self.beginSync(tty);
     try cmd.writeChunked(tty, payload.encoded);
-    try tty.flush();
+    if (!opts.batch) try tty.flush();
 }
+
+pub const AnimationOptions = struct {
+    /// Send the command in the next render's synchronized update instead of
+    /// flushing now. The terminal shows no changes until that render.
+    batch: bool = false,
+};
 
 /// Controls an image's animation. The terminal runs it. Errors arrive as
 /// `graphics_reply` events. Check caps.kitty_graphics_features.animation
 /// first.
-pub fn animate(self: *Vaxis, tty: *std.Io.Writer, img: Image, opts: kitty.Animation) !void {
+pub fn animate(self: *Vaxis, tty: *std.Io.Writer, img: Image, animation: kitty.Animation, opts: AnimationOptions) !void {
     if (!self.caps.kitty_graphics) return error.NoGraphicsCapability;
     if (img.id == 0) return error.NoImageId;
-    const cmd: kitty.Command = .{ .op = .{ .animate = opts }, .image_id = img.id, .quiet = .ok, .tmux = self.tmux };
+    const cmd: kitty.Command = .{ .op = .{ .animate = animation }, .image_id = img.id, .quiet = .ok, .tmux = self.tmux };
+    if (opts.batch) try self.beginSync(tty);
     try cmd.write(tty, null);
-    try tty.flush();
+    if (!opts.batch) try tty.flush();
 }
 
 /// Copies a rectangle from one of an image's frames onto another. Errors
 /// arrive as `graphics_reply` events. Check
 /// caps.kitty_graphics_features.compose first.
-pub fn composeFrames(self: *Vaxis, tty: *std.Io.Writer, img: Image, opts: kitty.Composition) !void {
+pub fn composeFrames(self: *Vaxis, tty: *std.Io.Writer, img: Image, composition: kitty.Composition, opts: AnimationOptions) !void {
     if (!self.caps.kitty_graphics) return error.NoGraphicsCapability;
     if (img.id == 0) return error.NoImageId;
-    const cmd: kitty.Command = .{ .op = .{ .compose = opts }, .image_id = img.id, .quiet = .ok, .tmux = self.tmux };
+    const cmd: kitty.Command = .{ .op = .{ .compose = composition }, .image_id = img.id, .quiet = .ok, .tmux = self.tmux };
+    if (opts.batch) try self.beginSync(tty);
     try cmd.write(tty, null);
-    try tty.flush();
+    if (!opts.batch) try tty.flush();
 }
 
 fn transmission(self: *const Vaxis, opts: TransmitOptions) kitty.Transmission {
@@ -3976,24 +3988,24 @@ test "addFrame, animate and composeFrames: send animation commands" {
     try std.testing.expectError(error.InvalidImageSize, vx.addFrame(alloc, &writer.writer, img, .{ .bytes = &pixels }, .{ .format = .rgba, .width = 2, .height = 2 }));
     const unresolved: Image = .{ .id = 0, .number = 3, .width = 4, .height = 4 };
     try std.testing.expectError(error.NoImageId, vx.addFrame(alloc, &writer.writer, unresolved, .{ .bytes = &pixels }, .{ .format = .rgba, .width = 2, .height = 1 }));
-    try std.testing.expectError(error.NoImageId, vx.animate(&writer.writer, unresolved, .{ .state = .loop }));
-    try std.testing.expectError(error.NoImageId, vx.composeFrames(&writer.writer, unresolved, .{ .source_frame = 1, .dest_frame = 2 }));
+    try std.testing.expectError(error.NoImageId, vx.animate(&writer.writer, unresolved, .{ .state = .loop }, .{}));
+    try std.testing.expectError(error.NoImageId, vx.composeFrames(&writer.writer, unresolved, .{ .source_frame = 1, .dest_frame = 2 }, .{}));
     try std.testing.expectEqualStrings("", writer.written());
 
-    try vx.animate(&writer.writer, img, .{ .state = .loop, .loops = 2, .current_frame = 1, .frame = 3, .gap = 40 });
+    try vx.animate(&writer.writer, img, .{ .state = .loop, .loops = 2, .current_frame = 1, .frame = 3, .gap = 40 }, .{});
     try std.testing.expectEqualStrings("\x1b_Ga=a,i=5,s=3,v=2,c=1,r=3,z=40,q=1\x1b\\", writer.written());
     writer.clearRetainingCapacity();
 
-    try vx.animate(&writer.writer, img, .{ .state = .wait });
+    try vx.animate(&writer.writer, img, .{ .state = .wait }, .{});
     try std.testing.expectEqualStrings("\x1b_Ga=a,i=5,s=2,q=1\x1b\\", writer.written());
     writer.clearRetainingCapacity();
 
-    try vx.composeFrames(&writer.writer, img, .{ .source_frame = 1, .dest_frame = 2, .dest_x = 3, .width = 2, .height = 2, .overwrite = true });
+    try vx.composeFrames(&writer.writer, img, .{ .source_frame = 1, .dest_frame = 2, .dest_x = 3, .width = 2, .height = 2, .overwrite = true }, .{});
     try std.testing.expectEqualStrings("\x1b_Ga=c,i=5,r=1,c=2,x=3,w=2,h=2,C=1,q=1\x1b\\", writer.written());
     writer.clearRetainingCapacity();
 
     vx.caps.kitty_graphics = false;
-    try std.testing.expectError(error.NoGraphicsCapability, vx.animate(&writer.writer, img, .{ .state = .stop }));
+    try std.testing.expectError(error.NoGraphicsCapability, vx.animate(&writer.writer, img, .{ .state = .stop }, .{}));
 }
 
 test "placeRelative: places an image relative to another placement" {
@@ -4192,15 +4204,46 @@ test "batch: images change inside the next render's synchronized update" {
         ctlseqs.sync_set ++ "\x1b_Ga=d,d=I,i=5,q=1\x1b\\" ++ "\x1b_Gf=24,s=1,v=1,i=16777473,q=1;AAAA\x1b\\",
         writer.written(),
     );
+    writer.clear();
+
+    const img: Image = .init(5, 1, 1);
+    try vx.addFrame(alloc, &writer.interface, img, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .batch = true });
+    try vx.animate(&writer.interface, img, .{ .state = .loop }, .{ .batch = true });
+    try vx.composeFrames(&writer.interface, img, .{ .source_frame = 1, .dest_frame = 2 }, .{ .batch = true });
+    try std.testing.expectEqual(0, writer.flushes);
+    // The update is already open
+    try std.testing.expectEqualStrings(
+        "\x1b_Ga=f,f=24,s=1,v=1,i=5,q=1;AAAA\x1b\\" ++ "\x1b_Ga=a,i=5,s=3,q=1\x1b\\" ++ "\x1b_Ga=c,i=5,r=1,c=2,q=1\x1b\\",
+        writer.written(),
+    );
 
     // The render ends the update even when no cell changed
     try vx.render(&writer.interface);
     try std.testing.expectEqual(1, writer.flushes);
-    try std.testing.expectEqual(1, std.mem.count(u8, writer.written(), ctlseqs.sync_set));
+    try std.testing.expectEqual(0, std.mem.count(u8, writer.written(), ctlseqs.sync_set));
     try std.testing.expect(std.mem.endsWith(u8, writer.written(), ctlseqs.sync_reset));
     writer.clear();
     try vx.render(&writer.interface);
     try std.testing.expectEqualStrings("", writer.written());
+
+    // A rejected call doesn't open an update
+    const unresolved: Image = .{ .id = 0, .number = 7, .width = 1, .height = 1 };
+    try std.testing.expectError(error.NoImageId, vx.animate(&writer.interface, unresolved, .{ .state = .loop }, .{ .batch = true }));
+    try std.testing.expectError(error.NoImageId, vx.composeFrames(&writer.interface, unresolved, .{ .source_frame = 1, .dest_frame = 2 }, .{ .batch = true }));
+    try std.testing.expectError(error.InvalidImageSize, vx.addFrame(alloc, &writer.interface, img, .{ .bytes = "abc" }, .{ .format = .rgb, .width = 2, .height = 1, .batch = true }));
+    try std.testing.expectEqualStrings("", writer.written());
+
+    // Each call opens the update by itself
+    try vx.animate(&writer.interface, img, .{ .state = .loop }, .{ .batch = true });
+    try std.testing.expect(std.mem.startsWith(u8, writer.written(), ctlseqs.sync_set));
+    try vx.render(&writer.interface);
+    writer.clear();
+    try vx.composeFrames(&writer.interface, img, .{ .source_frame = 1, .dest_frame = 2 }, .{ .batch = true });
+    try std.testing.expect(std.mem.startsWith(u8, writer.written(), ctlseqs.sync_set));
+    try vx.render(&writer.interface);
+    writer.clear();
+    try vx.addFrame(alloc, &writer.interface, img, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .batch = true });
+    try std.testing.expect(std.mem.startsWith(u8, writer.written(), ctlseqs.sync_set));
 }
 
 /// Collects output and counts flushes

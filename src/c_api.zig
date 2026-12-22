@@ -300,6 +300,7 @@ pub const CFrame = extern struct {
     has_background: bool,
     overwrite: bool,
     compress: bool,
+    batch: bool,
 };
 pub const CAnimation = extern struct {
     state: i32,
@@ -307,6 +308,7 @@ pub const CAnimation = extern struct {
     current_frame: u32,
     frame: u32,
     gap: i32,
+    batch: bool,
 };
 pub const CComposition = extern struct {
     source_frame: u32,
@@ -318,6 +320,7 @@ pub const CComposition = extern struct {
     width: u32,
     height: u32,
     overwrite: bool,
+    batch: bool,
 };
 pub const CImageDelete = extern struct {
     target: i32,
@@ -1264,7 +1267,7 @@ pub fn runtime_add_frame(runtime: ?*CRuntime, image: ?*const CImage, frame: ?*co
         .quiet = 1,
         .number = 0,
         .id = 0,
-        .batch = false,
+        .batch = f.batch,
     }) orelse return .err_invalid;
     r.vx.?.addFrame(r.allocator.get(), r.tty.tty.?.writer(), i.image, args.source, .{
         .format = args.opts.format,
@@ -1278,6 +1281,7 @@ pub fn runtime_add_frame(runtime: ?*CRuntime, image: ?*const CImage, frame: ?*co
         .background = if (f.has_background) f.background else null,
         .gap = nonZero(f.gap),
         .compress = f.compress,
+        .batch = f.batch,
     }) catch |err| return animationError(err);
     return .ok;
 }
@@ -1293,7 +1297,7 @@ pub fn runtime_animate(runtime: ?*CRuntime, image: ?*const CImage, animation: ?*
         .current_frame = nonZero(a.current_frame),
         .frame = nonZero(a.frame),
         .gap = nonZero(a.gap),
-    }) catch |err| return animationError(err);
+    }, .{ .batch = a.batch }) catch |err| return animationError(err);
     return .ok;
 }
 
@@ -1312,7 +1316,7 @@ pub fn runtime_compose_frames(runtime: ?*CRuntime, image: ?*const CImage, compos
         .width = nonZero(c.width),
         .height = nonZero(c.height),
         .overwrite = c.overwrite,
-    }) catch |err| return animationError(err);
+    }, .{ .batch = c.batch }) catch |err| return animationError(err);
     return .ok;
 }
 
