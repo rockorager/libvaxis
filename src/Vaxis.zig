@@ -781,6 +781,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
             // repositioning
             if (link.uri.len > 0) {
                 try tty.writeAll(ctlseqs.osc8_clear);
+                link = .{};
             }
             continue;
         }
@@ -3075,6 +3076,27 @@ fn writeRows(vx: *Vaxis, rows: []const []const u8) void {
             win.writeCell(@intCast(col), @intCast(row), .{ .char = .{ .grapheme = byte[0..1], .width = 1 } });
         }
     }
+}
+
+test "render: closes a link once before unchanged cells" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.state.alt_screen = true;
+    try vx.resize(alloc, &writer.writer, .{ .rows = 2, .cols = 8, .x_pixel = 0, .y_pixel = 0 });
+    try vx.render(&writer.writer);
+    writer.clearRetainingCapacity();
+
+    const link: Hyperlink = .{ .uri = "https://example.com" };
+    vx.window().writeCell(0, 0, .{ .char = .{ .grapheme = "a" }, .link = link });
+    vx.window().writeCell(7, 1, .{ .char = .{ .grapheme = "b" }, .link = link });
+    try vx.render(&writer.writer);
+    try std.testing.expectEqual(2, std.mem.count(u8, writer.written(), link.uri));
+    try std.testing.expectEqual(1, std.mem.count(u8, writer.written(), ctlseqs.osc8_clear));
 }
 
 test "render: scrolls rows that moved instead of drawing them again" {
