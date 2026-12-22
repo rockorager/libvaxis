@@ -655,7 +655,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         col: u16 = 0,
     };
     var cursor_pos: CursorPos = .{};
-    var virtual_placements: VirtualPlacements = .{};
+    var sent: SentGraphics = .{};
     var prev_virtual = false;
 
     const startRender = struct {
@@ -823,14 +823,15 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         if (last_image_id != 0 and !last_image_virtual and (last_image_id != image_id or virtual))
             try deletePlacement(tty, last_image_id, placement_id, self.tmux);
         if (cell.image) |img| {
-            if (virtual)
-                try virtual_placements.send(tty, img, self)
-            else if (self.refresh or
+            if (virtual) {
+                if (self.caps.kitty_graphics and sent.add(virtualKey(img)))
+                    try writeVirtualPlacement(tty, img, sent.quiet(img.img_id), self.tmux);
+            } else if (self.refresh or
                 last_skipped or
                 last_image_stale or
                 last_image_id != image_id or
                 last_image_options != self.screen_last.buf[i].image_options)
-                try writePlacement(tty, img, placement_id, self.tmux);
+                try writePlacement(tty, img, placement_id, sent.quiet(img.img_id), self.tmux);
         }
 
         // something is different, so let's loop through everything and
@@ -1370,9 +1371,14 @@ pub const TransmitOptions = struct {
     /// `Image.resolve` reads that reply. Images waiting for their id need
     /// distinct numbers, since a reply names only the number.
     number: ?u32 = null,
-    /// The image id, by default the next one from `reserveImageId`. An
-    /// id the app picks itself can collide with one vaxis hands out
-    /// later. It can't be 0, vaxis's query ids or used with `number`.
+    /// The image id, by default the next one from `reserveImageId`. Sending
+    /// an id again replaces the image, and the next render places it again.
+    /// Do this after the terminal evicts an image. The next render that
+    /// places the evicted image causes a `graphics_reply` event with the
+    /// error `not_found`. A render places only images in changed cells, or
+    /// all images after `queueRefresh`. An id the app picks itself can
+    /// collide with one vaxis hands out later. It can't be 0, vaxis's query
+    /// ids or used with `number`.
     id: ?u32 = null,
     /// Send the image in the next render's synchronized update instead of
     /// flushing now. The terminal shows no changes until that render.
@@ -1585,6 +1591,8 @@ fn sendTransmission(self: *Vaxis, tty: *std.Io.Writer, t: kitty.Transmission, en
     };
     try cmd.writeChunked(tty, encoded);
     if (!opts.batch) try tty.flush();
+    // The terminal deletes the placements of an image that is sent again
+    if (opts.id != null) self.invalidateImage(id);
     return .{ .id = id, .width = opts.width, .height = opts.height };
 }
 
@@ -1697,7 +1705,7 @@ fn graphicsFormat(format: Image.TransmitFormat) kitty.Format {
     };
 }
 
-fn writePlacement(tty: *std.Io.Writer, img: Image.Placement, placement_id: ?u32, tmux: bool) std.Io.Writer.Error!void {
+fn writePlacement(tty: *std.Io.Writer, img: Image.Placement, placement_id: ?u32, quiet: kitty.Quiet, tmux: bool) std.Io.Writer.Error!void {
     const opts = img.options;
     const offset = opts.pixel_offset;
     const clip = opts.clip_region orelse @as(@TypeOf(opts.clip_region.?), .{});
@@ -1718,44 +1726,56 @@ fn writePlacement(tty: *std.Io.Writer, img: Image.Placement, placement_id: ?u32,
         } },
         .image_id = img.img_id,
         .placement_id = placement_id,
-        // A reply per placement per frame would flood the input
-        .quiet = .all,
+        .quiet = quiet,
     };
     try cmd.write(tty, null);
 }
 
-/// The virtual placements one frame has sent, so each is sent once. Once
-/// the table is full, new keys are sent every time.
-const VirtualPlacements = struct {
-    sent: [256]u64 = @splat(0),
+/// The image ids and virtual placements one frame has sent. Once the table is
+/// full, new keys count as unsent every time.
+const SentGraphics = struct {
+    keys: [256]u64 = @splat(0),
 
-    fn send(self: *VirtualPlacements, tty: *std.Io.Writer, img: Image.Placement, vx: *const Vaxis) std.Io.Writer.Error!void {
-        if (!vx.caps.kitty_graphics) return;
-        const key = @as(u64, img.img_id) << 32 | img.virtualId();
-        const start = std.hash.int(key) % self.sent.len;
-        for (0..self.sent.len) |n| {
-            const slot = &self.sent[(start + n) % self.sent.len];
-            if (slot.* == key) return;
+    /// Adds a nonzero key. Returns false if the frame already has it.
+    fn add(self: *SentGraphics, key: u64) bool {
+        const start = std.hash.int(key) % self.keys.len;
+        for (0..self.keys.len) |n| {
+            const slot = &self.keys[(start + n) % self.keys.len];
+            if (slot.* == key) return false;
             if (slot.* == 0) {
                 slot.* = key;
                 break;
             }
         }
-        const size = img.options.size orelse return;
-        const cmd: kitty.Command = .{
-            .tmux = vx.tmux,
-            .op = .{ .place = .{
-                .rows = widen(size.rows),
-                .columns = widen(size.cols),
-                .virtual = true,
-            } },
-            .image_id = img.img_id,
-            .placement_id = img.virtualId(),
-            .quiet = .all,
-        };
-        try cmd.write(tty, null);
+        return true;
+    }
+
+    /// Asks for errors once per image and frame. A reply per placement would
+    /// flood the input.
+    fn quiet(self: *SentGraphics, img_id: u32) kitty.Quiet {
+        return if (self.add(img_id)) .ok else .all;
     }
 };
+
+fn virtualKey(img: Image.Placement) u64 {
+    return @as(u64, img.img_id) << 32 | img.virtualId();
+}
+
+fn writeVirtualPlacement(tty: *std.Io.Writer, img: Image.Placement, quiet: kitty.Quiet, tmux: bool) std.Io.Writer.Error!void {
+    const size = img.options.size orelse return;
+    const cmd: kitty.Command = .{
+        .tmux = tmux,
+        .op = .{ .place = .{
+            .rows = widen(size.rows),
+            .columns = widen(size.cols),
+            .virtual = true,
+        } },
+        .image_id = img.img_id,
+        .placement_id = img.virtualId(),
+        .quiet = quiet,
+    };
+    try cmd.write(tty, null);
+}
 
 const Shift = struct {
     top: u16,
@@ -2022,8 +2042,18 @@ pub fn deleteImages(self: *Vaxis, tty: *std.Io.Writer, target: DeleteTarget, opt
         .id_range => |r| .{ r.first, r.last },
         else => .{ 1, std.math.maxInt(u32) },
     };
+    self.invalidateImages(ids[0], ids[1]);
+}
+
+/// Makes the next render place an image again wherever it is on screen. Call
+/// it after sending an image again without `transmit`.
+pub fn invalidateImage(self: *Vaxis, id: u32) void {
+    if (id != 0) self.invalidateImages(id, id);
+}
+
+fn invalidateImages(self: *Vaxis, first: u32, last: u32) void {
     for (self.screen_last.buf) |*cell| {
-        if (cell.image_id >= ids[0] and cell.image_id <= ids[1]) cell.image_stale = true;
+        if (cell.image_id >= first and cell.image_id <= last) cell.image_stale = true;
     }
 }
 
@@ -2335,7 +2365,7 @@ pub fn prettyPrint(self: *Vaxis, tty: *std.Io.Writer) !void {
     var row: u16 = 0;
     var col: u16 = 0;
     var cursor: Style = .{};
-    var virtual_placements: VirtualPlacements = .{};
+    var sent: SentGraphics = .{};
     var prev_virtual = false;
     var link: Hyperlink = .{};
     var cursor_pos: struct {
@@ -2400,10 +2430,11 @@ pub fn prettyPrint(self: *Vaxis, tty: *std.Io.Writer) !void {
         }
 
         if (cell.image) |img| {
-            if (img.placeholder != null)
-                try virtual_placements.send(tty, img, self)
-            else
-                try writePlacement(tty, img, null, self.tmux);
+            // The app may exit before a reply arrives
+            if (img.placeholder == null)
+                try writePlacement(tty, img, null, .all, self.tmux)
+            else if (self.caps.kitty_graphics and sent.add(virtualKey(img)))
+                try writeVirtualPlacement(tty, img, .all, self.tmux);
         }
 
         // something is different, so let's loop through everything and
@@ -3585,13 +3616,13 @@ test "image commands: transmit, place and free" {
         .z_index = -1,
     } };
     vx.window().writeCell(1, 0, .{ .image = placement });
-    const keys = "X=1,Y=2,x=3,y=4,w=5,h=6,r=7,c=8,z=-1,C=1,q=2";
+    const keys = "X=1,Y=2,x=3,y=4,w=5,h=6,r=7,c=8,z=-1,C=1,q=";
 
     try vx.render(&writer.writer);
-    try expectGraphics(&writer, &.{"a=p,i=5,p=2," ++ keys});
+    try expectGraphics(&writer, &.{"a=p,i=5,p=2," ++ keys ++ "1"});
 
     try vx.prettyPrint(&writer.writer);
-    try expectGraphics(&writer, &.{"a=p,i=5," ++ keys});
+    try expectGraphics(&writer, &.{"a=p,i=5," ++ keys ++ "2"});
 }
 
 test "render: an image waiting for its id is not placed" {
@@ -3613,7 +3644,7 @@ test "render: an image waiting for its id is not placed" {
     _ = img.resolve(.{ .image_id = 9, .image_number = 7 });
     try img.draw(vx.window(), .{});
     try vx.render(&writer.writer);
-    try expectGraphics(&writer, &.{"a=p,i=9,p=1,C=1,q=2"});
+    try expectGraphics(&writer, &.{"a=p,i=9,p=1,C=1,q=1"});
 }
 
 test "render: draws images with Unicode placeholders" {
@@ -3634,7 +3665,7 @@ test "render: draws images with Unicode placeholders" {
     try vx.render(&writer.writer);
     const out = try alloc.dupe(u8, writer.written());
     defer alloc.free(out);
-    try expectGraphics(&writer, &.{"a=p,i=16909060,p=8389634,r=2,c=2,U=1,q=2"});
+    try expectGraphics(&writer, &.{"a=p,i=16909060,p=8389634,r=2,c=2,U=1,q=1"});
     try std.testing.expect(std.mem.indexOf(u8, out, "\x1b[38:2:2:3:4m") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "\x1b[58:2::128:4:2m") != null);
     for ([_][]const u8{
@@ -3728,11 +3759,11 @@ test "render: a placeholder replaces a placed image" {
     const img: Image = .init(0x0102_0304, 10, 10);
     try img.draw(vx.window(), .{ .size = .{ .rows = 1, .cols = 1 } });
     try vx.render(&writer.writer);
-    try expectGraphics(&writer, &.{"a=p,i=16909060,p=1,r=1,c=1,C=1,q=2"});
+    try expectGraphics(&writer, &.{"a=p,i=16909060,p=1,r=1,c=1,C=1,q=1"});
 
     try img.draw(vx.window(), .{ .placeholder = true, .size = .{ .rows = 1, .cols = 1 } });
     try vx.render(&writer.writer);
-    try expectGraphics(&writer, &.{ "a=d,d=i,i=16909060,p=1,q=2", "a=p,i=16909060,p=8389121,r=1,c=1,U=1,q=2" });
+    try expectGraphics(&writer, &.{ "a=d,d=i,i=16909060,p=1,q=2", "a=p,i=16909060,p=8389121,r=1,c=1,U=1,q=1" });
 }
 
 test "render: places images incrementally" {
@@ -3753,7 +3784,7 @@ test "render: places images incrementally" {
     win.writeCell(1, 0, .{ .image = img });
     win.writeCell(2, 1, .{ .image = img });
     try vx.render(&writer.writer);
-    try expectGraphics(&writer, &.{ "a=p,i=5,p=2,C=1,q=2", "a=p,i=5,p=7,C=1,q=2" });
+    try expectGraphics(&writer, &.{ "a=p,i=5,p=2,C=1,q=1", "a=p,i=5,p=7,C=1,q=2" });
 
     win.writeCell(0, 0, .{ .char = .{ .grapheme = "x", .width = 1 } });
     win.writeCell(1, 0, .{ .image = img, .style = .{ .bold = true } });
@@ -3762,12 +3793,12 @@ test "render: places images incrementally" {
 
     win.writeCell(1, 0, .{ .image = .{ .img_id = 5, .options = .{ .z_index = 1 } } });
     try vx.render(&writer.writer);
-    try expectGraphics(&writer, &.{"a=p,i=5,p=2,z=1,C=1,q=2"});
+    try expectGraphics(&writer, &.{"a=p,i=5,p=2,z=1,C=1,q=1"});
 
     win.writeCell(1, 0, .{});
     win.writeCell(3, 0, .{ .image = img });
     try vx.render(&writer.writer);
-    try expectGraphics(&writer, &.{ "a=d,d=i,i=5,p=2,q=2", "a=p,i=5,p=4,C=1,q=2" });
+    try expectGraphics(&writer, &.{ "a=d,d=i,i=5,p=2,q=2", "a=p,i=5,p=4,C=1,q=1" });
 
     win.writeCell(2, 1, .{});
     try vx.render(&writer.writer);
@@ -3775,11 +3806,11 @@ test "render: places images incrementally" {
 
     vx.queueRefresh();
     try vx.render(&writer.writer);
-    try expectGraphics(&writer, &.{"a=p,i=5,p=4,C=1,q=2"});
+    try expectGraphics(&writer, &.{"a=p,i=5,p=4,C=1,q=1"});
 
     try vx.enterAltScreen(&writer.writer);
     try vx.render(&writer.writer);
-    try expectGraphics(&writer, &.{"a=p,i=5,p=4,C=1,q=2"});
+    try expectGraphics(&writer, &.{"a=p,i=5,p=4,C=1,q=1"});
 
     try vx.resize(alloc, &writer.writer, .{ .rows = 3, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
     try expectGraphics(&writer, &.{"a=d,d=i,i=5,p=4,q=2"});
@@ -3928,16 +3959,16 @@ test "deleteImages: the next render places the deleted images again" {
 
     try vx.deleteImages(&writer.writer, .{ .image = .{ .id = 5 } }, .{});
     try vx.render(&writer.writer);
-    try expectGraphics(&writer, &.{ "a=d,d=i,i=5,q=1", "a=p,i=5,p=2,C=1,q=2" });
+    try expectGraphics(&writer, &.{ "a=d,d=i,i=5,q=1", "a=p,i=5,p=2,C=1,q=1" });
 
     try vx.deleteImages(&writer.writer, .{ .row = 1 }, .{});
     try vx.render(&writer.writer);
-    try expectGraphics(&writer, &.{ "a=d,d=y,y=2,q=1", "a=p,i=5,p=2,C=1,q=2", "a=p,i=6,p=7,C=1,q=2" });
+    try expectGraphics(&writer, &.{ "a=d,d=y,y=2,q=1", "a=p,i=5,p=2,C=1,q=1", "a=p,i=6,p=7,C=1,q=1" });
 
     try vx.deleteImages(&writer.writer, .{ .row = 0 }, .{});
     win.writeCell(2, 1, .{});
     try vx.render(&writer.writer);
-    try expectGraphics(&writer, &.{ "a=d,d=y,y=1,q=1", "a=p,i=5,p=2,C=1,q=2", "a=d,d=i,i=6,p=7,q=2" });
+    try expectGraphics(&writer, &.{ "a=d,d=y,y=1,q=1", "a=p,i=5,p=2,C=1,q=1", "a=d,d=i,i=6,p=7,q=2" });
 
     try vx.deleteImages(&writer.writer, .{ .frames = 5 }, .{});
     try vx.render(&writer.writer);
@@ -3945,12 +3976,72 @@ test "deleteImages: the next render places the deleted images again" {
 
     try vx.deleteImages(&writer.writer, .{ .frames = 5 }, .{ .free = true });
     try vx.render(&writer.writer);
-    try expectGraphics(&writer, &.{ "a=d,d=F,i=5,q=1", "a=p,i=5,p=2,C=1,q=2" });
+    try expectGraphics(&writer, &.{ "a=d,d=F,i=5,q=1", "a=p,i=5,p=2,C=1,q=1" });
 
     vx.freeImage(&writer.writer, 5);
     win.writeCell(1, 0, .{});
     try vx.render(&writer.writer);
     try expectGraphics(&writer, &.{ "a=d,d=I,i=5,q=1", "a=d,d=i,i=5,p=2,q=2" });
+}
+
+test "render: one placement per image and frame reports errors" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.caps.kitty_graphics = true;
+
+    try vx.resize(alloc, &writer.writer, .{ .rows = 2, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    const win = vx.window();
+    win.writeCell(0, 0, .{ .image = .{ .img_id = 5, .options = .{} } });
+    win.writeCell(1, 0, .{ .image = .{ .img_id = 6, .options = .{} } });
+    win.writeCell(2, 0, .{ .image = .{ .img_id = 5, .options = .{} } });
+    for (0..2) |_| {
+        vx.queueRefresh();
+        try vx.render(&writer.writer);
+        try expectGraphics(&writer, &.{ "a=p,i=5,p=1,C=1,q=1", "a=p,i=6,p=2,C=1,q=1", "a=p,i=5,p=3,C=1,q=2" });
+    }
+}
+
+test "transmit: sending an image again places its cells again" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.caps.kitty_graphics = true;
+
+    try vx.resize(alloc, &writer.writer, .{ .rows = 2, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    const win = vx.window();
+    win.writeCell(0, 0, .{ .image = .{ .img_id = 5, .options = .{} } });
+    win.writeCell(1, 0, .{ .image = .{ .img_id = 6, .options = .{} } });
+    try vx.render(&writer.writer);
+    writer.clearRetainingCapacity();
+
+    _ = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .id = 5 });
+    writer.clearRetainingCapacity();
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{"a=p,i=5,p=1,C=1,q=1"});
+
+    vx.invalidateImage(6);
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{"a=p,i=6,p=2,C=1,q=1"});
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{});
+
+    const img: Image = .init(0x0102_0304, 10, 10);
+    try img.draw(win.child(.{ .x_off = 2 }), .{ .placeholder = true, .size = .{ .rows = 2, .cols = 2 } });
+    try vx.render(&writer.writer);
+    writer.clearRetainingCapacity();
+    vx.invalidateImage(img.id);
+    try vx.render(&writer.writer);
+    try std.testing.expectEqual(4, std.mem.count(u8, writer.written(), "\u{10EEEE}"));
+    try expectGraphics(&writer, &.{"a=p,i=16909060,p=8389634,r=2,c=2,U=1,q=1"});
 }
 
 test "batch: images change inside the next render's synchronized update" {
@@ -4169,7 +4260,7 @@ test "render: draws images with placeholders in tmux" {
     const img: Image = .init(0x0102_0304, 10, 10);
     try img.draw(vx.window(), .{ .size = .{ .rows = 1, .cols = 1 } });
     try vx.render(&writer.writer);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1bPtmux;\x1b\x1b_Ga=p,i=16909060,p=8389121,r=1,c=1,U=1,q=2\x1b\x1b\\\x1b\\") != null);
+    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1bPtmux;\x1b\x1b_Ga=p,i=16909060,p=8389121,r=1,c=1,U=1,q=1\x1b\x1b\\\x1b\\") != null);
     try std.testing.expect(std.mem.indexOf(u8, writer.written(), "C=1") == null);
 }
 
