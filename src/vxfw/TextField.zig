@@ -608,7 +608,7 @@ pub const Buffer = struct {
         const new_idx = self.cursor -| n;
         const dst = self.buffer[new_idx + self.gap_size ..];
         const src = self.buffer[new_idx..self.cursor];
-        std.mem.copyForwards(u8, dst, src);
+        @memmove(dst[0..src.len], src);
         self.cursor = new_idx;
     }
 
@@ -616,7 +616,7 @@ pub const Buffer = struct {
         const new_idx = self.cursor + n;
         const dst = self.buffer[self.cursor..];
         const src = self.buffer[self.cursor + self.gap_size .. new_idx + self.gap_size];
-        std.mem.copyForwards(u8, dst, src);
+        @memmove(dst[0..src.len], src);
         self.cursor = new_idx;
     }
 
@@ -689,6 +689,15 @@ test "TextField.zig: Buffer" {
     try std.testing.expectEqualStrings("ab", gap_buf.firstHalf());
     try std.testing.expectEqualStrings("", gap_buf.secondHalf());
     try std.testing.expectEqual(2, gap_buf.cursor);
+
+    @memset(gap_buf.buffer[gap_buf.cursor..][0 .. gap_buf.gap_size - 6], ' ');
+    gap_buf.cursor += gap_buf.gap_size - 6;
+    gap_buf.gap_size = 6;
+    try gap_buf.insertSliceAtCursor("defg");
+    gap_buf.moveGapLeft(4);
+    try std.testing.expectEqualStrings("defg", gap_buf.secondHalf());
+    gap_buf.moveGapRight(4);
+    try std.testing.expectEqualStrings("defg", gap_buf.firstHalf()[gap_buf.cursor - 4 ..]);
 }
 
 test TextField {
