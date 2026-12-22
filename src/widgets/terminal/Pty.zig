@@ -64,7 +64,7 @@ fn openPtyLinux(io: std.Io) !Pty {
         @intFromPtr(&n),
     ) != 0) return error.IoctlError;
     var buf: [16]u8 = undefined;
-    const sname = try std.fmt.bufPrint(&buf, "/dev/pts/{d}", .{n});
+    const sname = try std.mem.print(&buf, "/dev/pts/{d}", .{n});
     std.log.debug("pts: {s}", .{sname});
 
     const tty = try std.Io.Dir.openFileAbsolute(io, sname, .{

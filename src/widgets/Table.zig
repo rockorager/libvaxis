@@ -157,7 +157,7 @@ pub fn drawTable(
                 if (is_al) break :getData data_list.items;
 
                 // Probably a MultiArrayList
-                const is_mal = if (mem.indexOf(u8, @typeName(DataListT), "MultiArrayList") != null and
+                const is_mal = if (mem.find(u8, @typeName(DataListT), "MultiArrayList") != null and
                     mal_fields.len == di_fields.len)
                 isMAL: {
                     var is = true;
@@ -250,8 +250,7 @@ pub fn drawTable(
         };
         hdr_win.fill(.{ .style = .{ .bg = hdr_bg } });
         var seg = [_]vaxis.Cell.Segment{.{
-            .text = if (hdr_txt.len > col_width and alloc != null) try fmt.allocPrint(
-                alloc.?,
+            .text = if (hdr_txt.len > col_width and alloc != null) try alloc.?.print(
                 "{s}...",
                 .{hdr_txt[0..(col_width -| 4)]},
             ) else hdr_txt,
@@ -295,7 +294,7 @@ pub fn drawTable(
             if (table_ctx.active and table_ctx.start + row == table_ctx.row)
                 break :rowColors .{ table_ctx.active_fg, table_ctx.active_bg };
             if (table_ctx.sel_rows) |rows| {
-                if (mem.indexOfScalar(u16, rows, @intCast(table_ctx.start + row)) != null)
+                if (mem.findScalar(u16, rows, @intCast(table_ctx.start + row)) != null)
                     break :rowColors .{ table_ctx.selected_fg, table_ctx.selected_bg };
             }
             if (row % 2 == 0) break :rowColors .{ .default, table_ctx.row_bg_1 };
@@ -345,7 +344,7 @@ pub fn drawTable(
                 const item_txt = switch (ItemT) {
                     []const u8 => item,
                     [][]const u8, []const []const u8 => strSlice: {
-                        if (alloc) |_alloc| break :strSlice try fmt.allocPrint(_alloc, "{s}", .{item});
+                        if (alloc) |_alloc| break :strSlice try _alloc.print("{s}", .{item});
                         break :strSlice item;
                     },
                     else => nonStr: {
@@ -356,8 +355,7 @@ pub fn drawTable(
                                 switch (@typeInfo(ItemT).optional.child) {
                                     []const u8 => break :nonStr opt_item,
                                     [][]const u8, []const []const u8 => {
-                                        break :nonStr if (alloc) |_alloc| try fmt.allocPrint(
-                                            _alloc,
+                                        break :nonStr if (alloc) |_alloc| try _alloc.print(
                                             "{s}",
                                             .{opt_item},
                                         ) else fmt.comptimePrint("[unsupported ({s})]", .{@typeName(DataT)});
@@ -393,8 +391,7 @@ pub fn drawTable(
                     };
                 };
                 var seg = [_]vaxis.Cell.Segment{.{
-                    .text = if (item_txt.len > col_width and alloc != null) try fmt.allocPrint(
-                        alloc.?,
+                    .text = if (item_txt.len > col_width and alloc != null) try alloc.?.print(
                         "{s}...",
                         .{item_txt[0..(col_width -| 4)]},
                     ) else item_txt,
@@ -413,9 +410,9 @@ fn formatCellValue(
 ) ![]const u8 {
     if (alloc) |_alloc| {
         if (comptime std.meta.hasFn(@TypeOf(item), "format")) {
-            return try fmt.allocPrint(_alloc, "{f}", .{item});
+            return try _alloc.print("{f}", .{item});
         }
-        return try fmt.allocPrint(_alloc, "{any}", .{item});
+        return try _alloc.print("{any}", .{item});
     }
     return fmt.comptimePrint("[unsupported ({s})]", .{@typeName(DataT)});
 }
@@ -501,7 +498,7 @@ test "drawTable draws list items" {
 
     var text: [20]u8 = undefined;
     for (&text, 0..) |*c, col| c.* = screen.readCell(@intCast(col), 1).?.char.grapheme[0];
-    try std.testing.expect(mem.indexOf(u8, &text, "alice") != null);
+    try std.testing.expect(mem.find(u8, &text, "alice") != null);
 
     try std.testing.expectError(error.UnsupportedTableDataType, drawTable(null, win, Row{ .name = "bob" }, &ctx));
 }

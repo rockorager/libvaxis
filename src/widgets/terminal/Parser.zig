@@ -17,7 +17,8 @@ const Event = union(enum) {
     apc: []const u8,
 };
 
-buf: std.array_list.Managed(u8),
+gpa: std.mem.Allocator,
+buf: std.ArrayList(u8) = .empty,
 /// a leftover byte from a ground event
 pending_byte: ?u8 = null,
 
@@ -41,11 +42,11 @@ pub fn parseReader(self: *Parser, reader: *Reader) !Event {
                     0x5F => return self.parseApc(reader), // APC
 
                     0x20...0x2F => {
-                        try self.buf.append(next);
+                        try self.buf.append(self.gpa, next);
                         return self.parseEscape(reader); // ESC
                     },
                     else => {
-                        try self.buf.append(next);
+                        try self.buf.append(self.gpa, next);
                         return .{ .escape = self.buf.items };
                     },
                 }
@@ -55,7 +56,7 @@ pub fn parseReader(self: *Parser, reader: *Reader) !Event {
             0x1c...0x1f,
             => return .{ .c0 = @fromBackingInt(@intCast(b)) },
             else => {
-                try self.buf.append(b);
+                try self.buf.append(self.gpa, b);
                 return self.parseGround(reader);
             },
         }
@@ -72,7 +73,7 @@ inline fn parseGround(self: *Parser, reader: *Reader) !Event {
         while (i < len) : (i += 1) {
             const read = try reader.readSliceShort(&buf);
             if (read == 0) return error.EOF;
-            try self.buf.append(buf[0]);
+            try self.buf.append(self.gpa, buf[0]);
         }
     }
     while (true) {
@@ -86,14 +87,14 @@ inline fn parseGround(self: *Parser, reader: *Reader) !Event {
                 return .{ .print = self.buf.items };
             },
             else => {
-                try self.buf.append(b);
+                try self.buf.append(self.gpa, b);
                 const len = try std.unicode.utf8ByteSequenceLength(b);
                 var i: usize = 1;
                 while (i < len) : (i += 1) {
                     const read = try reader.readSliceShort(&buf);
                     if (read == 0) return error.EOF;
 
-                    try self.buf.append(buf[0]);
+                    try self.buf.append(self.gpa, buf[0]);
                 }
             },
         }
@@ -107,7 +108,7 @@ inline fn parseEscape(self: *Parser, reader: *Reader) !Event {
         switch (b) {
             0x20...0x2F => continue,
             else => {
-                try self.buf.append(b);
+                try self.buf.append(self.gpa, b);
                 return .{ .escape = self.buf.items };
             },
         }
@@ -126,7 +127,7 @@ inline fn parseApc(self: *Parser, reader: *Reader) !Event {
                 _ = try reader.discard(std.Io.Limit.limited(1));
                 return .{ .apc = self.buf.items };
             },
-            else => try self.buf.append(b),
+            else => try self.buf.append(self.gpa, b),
         }
     }
 }
@@ -152,7 +153,7 @@ inline fn parseOsc(self: *Parser, reader: *Reader) !Event {
                 return .{ .osc = self.buf.items };
             },
             0x07 => return .{ .osc = self.buf.items },
-            else => try self.buf.append(b),
+            else => try self.buf.append(self.gpa, b),
         }
     }
 }
@@ -165,7 +166,7 @@ inline fn parseCsi(self: *Parser, reader: *Reader) !Event {
         const b = try reader.takeByte();
         switch (b) {
             0x20...0x2F => intermediate = b,
-            0x30...0x3B => try self.buf.append(b),
+            0x30...0x3B => try self.buf.append(self.gpa, b),
             0x3C...0x3F => pm = b, // we only allow one
             // Really we should execute C0 controls, but we just ignore them
             0x40...0xFF => return .{

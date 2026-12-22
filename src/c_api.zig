@@ -421,7 +421,7 @@ fn populateEnv(
         const key = sliceFrom(entry.key.ptr, entry.key.len) orelse return error.Invalid;
         const value = sliceFrom(entry.value.ptr, entry.value.len) orelse return error.Invalid;
         if (!std.process.Environ.Map.validateKeyForPut(key) or
-            std.mem.indexOfScalar(u8, value, 0) != null)
+            std.mem.findScalar(u8, value, 0) != null)
             return error.Invalid;
         map.put(key, value) catch return error.OutOfMemory;
     }

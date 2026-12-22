@@ -305,10 +305,13 @@ pub fn parse(self: *Parser, input: []const u8, paste_allocator: ?std.mem.Allocat
             // it has all arrived, not its lead byte.
             0x80...0xFF => switch (utf8Start(input[1..])) {
                 .whole => |len| return .{
-                    .event = .{ .key_press = .{
-                        .codepoint = std.unicode.utf8Decode(input[1..][0..len]) catch unreachable,
-                        .mods = .{ .alt = true },
-                    } },
+                    .event = .{
+                        .key_press = .{
+                            // ziglint-ignore: Z011 -- std has no replacement
+                            .codepoint = std.unicode.utf8Decode(input[1..][0..len]) catch unreachable,
+                            .mods = .{ .alt = true },
+                        },
+                    },
                     .n = 1 + len,
                 },
                 .partial => return .{ .event = null, .n = 0 },
@@ -341,7 +344,7 @@ fn parsePaste(self: *Parser, input: []const u8) !Result {
     std.debug.assert(input.len > 0);
     const paste = &self.paste.?;
 
-    const esc = std.mem.indexOfScalar(u8, input, 0x1b) orelse input.len;
+    const esc = std.mem.findScalar(u8, input, 0x1b) orelse input.len;
     const rest = input[esc..];
     const len = @min(rest.len, ctlseqs.bp_end.len);
     const is_marker = rest.len > 0 and std.mem.eql(u8, rest[0..len], ctlseqs.bp_end[0..len]);
@@ -430,7 +433,7 @@ fn collectOsc(self: *Parser, bytes: []const u8) !void {
 /// reply is complete. A packet is `key=value:key=value;payload`, and the
 /// payload and the mime and pw values are base64.
 fn parseClipboard(self: *Parser, body: []const u8, alloc: std.mem.Allocator) !?Event {
-    const meta_end = std.mem.indexOfScalar(u8, body, ';') orelse body.len;
+    const meta_end = std.mem.findScalar(u8, body, ';') orelse body.len;
     const payload = if (meta_end < body.len) body[meta_end + 1 ..] else "";
     var kind: []const u8 = "";
     var status: []const u8 = "";
@@ -439,7 +442,7 @@ fn parseClipboard(self: *Parser, body: []const u8, alloc: std.mem.Allocator) !?E
     var location: clipboard.Location = .clipboard;
     var pairs = std.mem.splitScalar(u8, body[0..meta_end], ':');
     while (pairs.next()) |pair| {
-        const eq = std.mem.indexOfScalar(u8, pair, '=') orelse continue;
+        const eq = std.mem.findScalar(u8, pair, '=') orelse continue;
         const key = pair[0..eq];
         const value = pair[eq + 1 ..];
         if (std.mem.eql(u8, key, "type")) kind = value;
@@ -531,12 +534,12 @@ fn parseClipboard(self: *Parser, body: []const u8, alloc: std.mem.Allocator) !?E
 /// Returns the status of a clipboard write reply, or null when `body` is not
 /// one
 fn parseClipboardWrite(body: []const u8) ?clipboard.WriteStatus {
-    const meta_end = std.mem.indexOfScalar(u8, body, ';') orelse body.len;
+    const meta_end = std.mem.findScalar(u8, body, ';') orelse body.len;
     var is_write = false;
     var status: []const u8 = "";
     var pairs = std.mem.splitScalar(u8, body[0..meta_end], ':');
     while (pairs.next()) |pair| {
-        const eq = std.mem.indexOfScalar(u8, pair, '=') orelse continue;
+        const eq = std.mem.findScalar(u8, pair, '=') orelse continue;
         const key = pair[0..eq];
         const value = pair[eq + 1 ..];
         if (std.mem.eql(u8, key, "type")) is_write = std.mem.eql(u8, value, "write");
@@ -738,7 +741,7 @@ inline fn parseApc(input: []const u8) Result {
             .n = 0,
         };
     }
-    const end = std.mem.indexOfScalarPos(u8, input, 2, 0x1b) orelse return .{
+    const end = std.mem.findScalarPos(u8, input, 2, 0x1b) orelse return .{
         .event = null,
         .n = 0,
     };
@@ -849,7 +852,7 @@ inline fn skipUntilST(input: []const u8) Result {
             .n = 0,
         };
     }
-    const end = std.mem.indexOfScalarPos(u8, input, 2, 0x1b) orelse return .{
+    const end = std.mem.findScalarPos(u8, input, 2, 0x1b) orelse return .{
         .event = null,
         .n = 0,
     };
@@ -912,12 +915,12 @@ fn parseOsc(self: *Parser, input: []const u8, paste_allocator: ?std.mem.Allocato
     // slices must never go past this
     const payload_end = if (bel_terminated) sequence.len - 1 else sequence.len - 2;
 
-    const semicolon_idx = std.mem.indexOfScalarPos(u8, sequence[0..payload_end], 2, ';') orelse return null_event;
+    const semicolon_idx = std.mem.findScalarPos(u8, sequence[0..payload_end], 2, ';') orelse return null_event;
     const ps = std.fmt.parseUnsigned(u16, sequence[2..semicolon_idx], 10) catch return null_event;
 
     switch (ps) {
         4 => {
-            const color_idx_delim = std.mem.indexOfScalarPos(
+            const color_idx_delim = std.mem.findScalarPos(
                 u8,
                 sequence[0..payload_end],
                 semicolon_idx + 1,
@@ -1159,7 +1162,7 @@ inline fn parseCsi(input: []const u8, text_buf: []u8, cursor_position_requests: 
             std.debug.assert(sequence.len >= 3);
             switch (sequence[2]) {
                 '?' => {
-                    const delim_idx = std.mem.indexOfScalarPos(u8, input, 3, ';') orelse return null_event;
+                    const delim_idx = std.mem.findScalarPos(u8, input, 3, ';') orelse return null_event;
                     const ps = std.fmt.parseUnsigned(u16, input[3..delim_idx], 10) catch return null_event;
                     switch (ps) {
                         997 => {
@@ -1275,7 +1278,7 @@ inline fn parseCsi(input: []const u8, text_buf: []u8, cursor_position_requests: 
         },
         'y' => {
             // DECRPM (CSI ? Ps ; Pm $ y)
-            const delim_idx = std.mem.indexOfScalarPos(u8, input, 3, ';') orelse return null_event;
+            const delim_idx = std.mem.findScalarPos(u8, input, 3, ';') orelse return null_event;
             const ps = std.fmt.parseUnsigned(u16, input[3..delim_idx], 10) catch return null_event;
             const pm = std.fmt.parseUnsigned(u8, input[delim_idx + 1 .. sequence.len - 2], 10) catch return null_event;
             switch (ps) {
@@ -1397,9 +1400,9 @@ inline fn parseMouse(input: []const u8, full_input: []const u8) Result {
         py = full_input[5] - 32;
     } else if (input.len >= 4 and input[2] == '<') {
         xterm = false;
-        const delim1 = std.mem.indexOfScalarPos(u8, input, 3, ';') orelse return null_event;
+        const delim1 = std.mem.findScalarPos(u8, input, 3, ';') orelse return null_event;
         button_mask = parseParam(u16, input[3..delim1], null) orelse return null_event;
-        const delim2 = std.mem.indexOfScalarPos(u8, input, delim1 + 1, ';') orelse return null_event;
+        const delim2 = std.mem.findScalarPos(u8, input, delim1 + 1, ';') orelse return null_event;
         px = parseParam(i16, input[delim1 + 1 .. delim2], 1) orelse return null_event;
         py = parseParam(i16, input[delim2 + 1 .. input.len - 1], 1) orelse return null_event;
     } else {

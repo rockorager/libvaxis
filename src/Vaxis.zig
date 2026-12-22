@@ -1228,6 +1228,7 @@ pub const ProgramStatus = struct {
             var cp_len: usize = 1;
             if (std.unicode.utf8ByteSequenceLength(text[i])) |len| {
                 if (i + len <= text.len) {
+                    // ziglint-ignore: Z011 -- std has no replacement
                     if (std.unicode.utf8Decode(text[i..][0..len])) |cp| {
                         cp_len = len;
                         bytes = text[i..][0..len];
@@ -2897,7 +2898,7 @@ test "clipboard: paste events, reads and writes" {
     try std.testing.expectEqualStrings("\x1b[?5522h", writer.written());
     writer.clearRetainingCapacity();
     try vx.resetState(&writer.writer);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1b[?5522l") != null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "\x1b[?5522l") != null);
     try std.testing.expect(!vx.state.clipboard_paste_events);
     writer.clearRetainingCapacity();
 
@@ -3224,7 +3225,7 @@ test "render and prettyPrint: close a link at the end of a row and frame" {
         if (draw == .pretty_print) try vx.prettyPrint(&writer.writer) else try vx.render(&writer.writer);
         const after = std.mem.cutPrefix(
             u8,
-            writer.written()[std.mem.indexOfScalar(u8, writer.written(), 'L').?..],
+            writer.written()[std.mem.findScalar(u8, writer.written(), 'L').?..],
             "L",
         ).?;
         try std.testing.expectStringStartsWith(after, ctlseqs.osc8_clear);
@@ -3256,8 +3257,8 @@ test "render: scrolls rows that moved instead of drawing them again" {
     try vx.render(&writer.writer);
     try term.apply(writer.written());
     try term.expectRows(&second);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1b[2;7r\x1b[1S") != null);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "delta") == null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "\x1b[2;7r\x1b[1S") != null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "delta") == null);
 }
 
 test "render: the screen matches after rows move by any amount" {
@@ -3278,7 +3279,7 @@ test "render: the screen matches after rows move by any amount" {
     const random = prng.random();
     var names: [40][10]u8 = undefined;
     var lines: [40][]const u8 = undefined;
-    for (&names, &lines, 0..) |*name, *line, n| line.* = try std.fmt.bufPrint(name, "item {d}", .{n});
+    for (&names, &lines, 0..) |*name, *line, n| line.* = try std.mem.print(name, "item {d}", .{n});
     var top: usize = 0;
     var rows: [12][]const u8 = undefined;
     var scrolls: usize = 0;
@@ -3291,7 +3292,7 @@ test "render: the screen matches after rows move by any amount" {
         if (random.intRangeLessThan(u8, 0, 4) == 0) rows[random.intRangeLessThan(usize, 1, 11)] = "changed";
         writeRows(&vx, &rows);
         try vx.render(&writer.writer);
-        if (std.mem.indexOf(u8, writer.written(), "\x1b[r") != null) scrolls += 1;
+        if (std.mem.find(u8, writer.written(), "\x1b[r") != null) scrolls += 1;
         try term.apply(writer.written());
         try term.expectRows(&rows);
         writer.clearRetainingCapacity();
@@ -3313,7 +3314,7 @@ test "render: scrolls by more than half the screen, and past restyled rows" {
 
     var names: [40][10]u8 = undefined;
     var lines: [40][]const u8 = undefined;
-    for (&names, &lines, 0..) |*name, *line, n| line.* = try std.fmt.bufPrint(name, "item {d}", .{n});
+    for (&names, &lines, 0..) |*name, *line, n| line.* = try std.mem.print(name, "item {d}", .{n});
     for ([_]usize{ 0, 8, 2, 5 }, [_]bool{ false, false, false, true }) |top, restyle| {
         const rows = lines[top..][0..12];
         writeRows(&vx, rows);
@@ -3324,7 +3325,7 @@ test "render: scrolls by more than half the screen, and past restyled rows" {
         try vx.render(&writer.writer);
         try term.apply(writer.written());
         try term.expectRows(rows);
-        if (top != 0) try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1b[r") != null);
+        if (top != 0) try std.testing.expect(std.mem.find(u8, writer.written(), "\x1b[r") != null);
     }
 }
 
@@ -3350,7 +3351,7 @@ test "render: moves no rows outside the alternate screen, or with scaled text" {
             });
             writer.clearRetainingCapacity();
             try vx.render(&writer.writer);
-            try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1b[r") == null);
+            try std.testing.expect(std.mem.find(u8, writer.written(), "\x1b[r") == null);
         }
     }
 }
@@ -3415,7 +3416,7 @@ test "render: sends the mouse shape by name" {
 
     vx.setMouseShape(.grabbing);
     try vx.render(&writer.writer);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1b]22;grabbing\x1b\\") != null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "\x1b]22;grabbing\x1b\\") != null);
 }
 
 fn scaledTextTest(vx: *Vaxis, alloc: std.mem.Allocator, writer: *std.Io.Writer.Allocating, cols: u16, rows: u16) !void {
@@ -3441,9 +3442,9 @@ test "render: scaled text that doesn't fit is drawn plainly" {
     win.writeCell(3, 0, .{ .char = .{ .grapheme = "A", .width = 1 }, .scale = .{ .scale = 2 } });
     win.writeCell(0, 1, .{ .char = .{ .grapheme = "B", .width = 1 }, .scale = .{ .scale = 2 } });
     try vx.render(&writer.writer);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "]66;") == null);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1b[1;4HA") != null);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "B") != null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "]66;") == null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "\x1b[1;4HA") != null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "B") != null);
 }
 
 test "render: wide scaled text covers twice its width" {
@@ -3461,10 +3462,10 @@ test "render: wide scaled text covers twice its width" {
     win.writeCell(3, 1, .{ .char = .{ .grapheme = "x", .width = 1 } });
     win.writeCell(4, 1, .{ .char = .{ .grapheme = "y", .width = 1 } });
     try vx.render(&writer.writer);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1b]66;s=2:w=2;中\x1b\\") != null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "\x1b]66;s=2:w=2;中\x1b\\") != null);
     // The fourth column is covered, the fifth is not
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "x") == null);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "y") != null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "x") == null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "y") != null);
 }
 
 test "render: cells under unchanged scaled text stay hidden" {
@@ -3485,7 +3486,7 @@ test "render: cells under unchanged scaled text stay hidden" {
     win.writeCell(1, 0, .{ .char = .{ .grapheme = "x", .width = 1 } });
     win.writeCell(1, 1, .{ .char = .{ .grapheme = "y", .width = 1 } });
     try vx.render(&writer.writer);
-    try std.testing.expect(std.mem.indexOfAny(u8, writer.written(), "xy") == null);
+    try std.testing.expect(std.mem.findAny(u8, writer.written(), "xy") == null);
 }
 
 test "render: replacing scaled text redraws the cells it covered" {
@@ -3506,7 +3507,7 @@ test "render: replacing scaled text redraws the cells it covered" {
     win.clear();
     try vx.render(&writer.writer);
     // The second row's covered cells are written again
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1b[2;1H") != null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "\x1b[2;1H") != null);
 }
 
 test "render: scaled text with horizontal alignment" {
@@ -3524,7 +3525,7 @@ test "render: scaled text with horizontal alignment" {
         .scale = .{ .denominator = 2, .vertical_alignment = .center, .horizontal_alignment = .center },
     });
     try vx.render(&writer.writer);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1b]66;s=1:w=1:n=1:d=2:v=2:h=2;A\x1b\\") != null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "\x1b]66;s=1:w=1:n=1:d=2:v=2:h=2;A\x1b\\") != null);
 }
 
 test "render: no output when nothing changed and the cursor is visible" {
@@ -3580,8 +3581,8 @@ test "resize: hides the cursor when the frame is left empty" {
     try vx.render(&writer.writer);
 
     const output = writer.written();
-    const hide = std.mem.lastIndexOf(u8, output, ctlseqs.hide_cursor) orelse return error.TestUnexpectedResult;
-    if (std.mem.lastIndexOf(u8, output, ctlseqs.show_cursor)) |show|
+    const hide = std.mem.findLast(u8, output, ctlseqs.hide_cursor) orelse return error.TestUnexpectedResult;
+    if (std.mem.findLast(u8, output, ctlseqs.show_cursor)) |show|
         try std.testing.expect(show < hide);
 }
 
@@ -3623,15 +3624,15 @@ test "resize: the screen is cleared inside the next frame" {
     try vx.resize(std.testing.allocator, &writer.writer, .{ .rows = 3, .cols = 3, .x_pixel = 0, .y_pixel = 0 });
     const resized = writer.written();
     try std.testing.expect(std.mem.startsWith(u8, resized, ctlseqs.sync_set));
-    try std.testing.expect(std.mem.indexOf(u8, resized, ctlseqs.erase_below_cursor) != null);
-    try std.testing.expect(std.mem.indexOf(u8, resized, ctlseqs.sync_reset) == null);
+    try std.testing.expect(std.mem.find(u8, resized, ctlseqs.erase_below_cursor) != null);
+    try std.testing.expect(std.mem.find(u8, resized, ctlseqs.sync_reset) == null);
 
     // An empty frame still ends the synchronized update, without starting
     // another.
     writer.clearRetainingCapacity();
     try vx.render(&writer.writer);
     try std.testing.expect(std.mem.endsWith(u8, writer.written(), ctlseqs.sync_reset));
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), ctlseqs.sync_set) == null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), ctlseqs.sync_set) == null);
 
     // A resize that fails partway still leaves the next render to end it.
     var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .fail_index = 0 });
@@ -3647,7 +3648,7 @@ test "resize: the screen is cleared inside the next frame" {
     try vx.resize(std.testing.allocator, &writer.writer, .{ .rows = 4, .cols = 3, .x_pixel = 0, .y_pixel = 0 });
     writer.clearRetainingCapacity();
     try vx.resetState(&writer.writer);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), ctlseqs.sync_reset) != null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), ctlseqs.sync_reset) != null);
 }
 
 test "loadImage: sends a PNG as it is, sized from its header" {
@@ -3699,7 +3700,7 @@ test "image ids follow kitty's rules for random ids" {
         try std.testing.expect(start.* & 0x00ff_ff00 != 0);
         try std.testing.expect(start.* < ctlseqs.kitty_graphics_feature_query_id);
     }
-    try std.testing.expect(std.mem.indexOfNone(u32, &starts, starts[0..1]) != null);
+    try std.testing.expect(std.mem.findNone(u32, &starts, starts[0..1]) != null);
 
     var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
     defer vx.deinit(alloc, &writer.writer);
@@ -3869,7 +3870,7 @@ test "transmit: sources and options" {
 /// Checks that `written` is one transmit command with `keys`, whose payload
 /// decompresses to `want`
 fn expectCompressed(alloc: std.mem.Allocator, written: []const u8, keys: []const u8, want: []const u8) !void {
-    const header_end = std.mem.indexOfScalar(u8, written, ';').?;
+    const header_end = std.mem.findScalar(u8, written, ';').?;
     try std.testing.expectEqualStrings(keys, written[3..header_end]);
     try std.testing.expect(std.mem.endsWith(u8, written, "\x1b\\"));
     const encoded = written[header_end + 1 .. written.len - 2];
@@ -4058,12 +4059,12 @@ test "render: draws images with Unicode placeholders" {
     const out = try alloc.dupe(u8, writer.written());
     defer alloc.free(out);
     try expectGraphics(&writer, &.{"a=p,i=16909060,p=8389634,r=2,c=2,U=1,q=1"});
-    try std.testing.expect(std.mem.indexOf(u8, out, "\x1b[38:2:2:3:4m") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "\x1b[58:2::128:4:2m") != null);
+    try std.testing.expect(std.mem.find(u8, out, "\x1b[38:2:2:3:4m") != null);
+    try std.testing.expect(std.mem.find(u8, out, "\x1b[58:2::128:4:2m") != null);
     for ([_][]const u8{
         "\u{10EEEE}\u{0305}\u{0305}\u{030D}\u{10EEEE}\u{0305}\u{030D}\u{030D}",
         "\u{10EEEE}\u{030D}\u{0305}\u{030D}\u{10EEEE}\u{030D}\u{030D}\u{030D}",
-    }) |row| try std.testing.expect(std.mem.indexOf(u8, out, row) != null);
+    }) |row| try std.testing.expect(std.mem.find(u8, out, row) != null);
 
     // Nothing changed, so nothing is sent
     try img.draw(vx.window(), opts);
@@ -4074,8 +4075,8 @@ test "render: draws images with Unicode placeholders" {
     vx.window().clear();
     try img.draw(vx.window().child(.{ .x_off = -1 }), opts);
     try vx.render(&writer.writer);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\u{10EEEE}\u{0305}\u{030D}\u{030D}") != null);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\u{10EEEE}\u{0305}\u{0305}\u{030D}") == null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "\u{10EEEE}\u{0305}\u{030D}\u{030D}") != null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "\u{10EEEE}\u{0305}\u{0305}\u{030D}") == null);
     writer.clearRetainingCapacity();
 
     // The next render deletes virtual placements, not the resize
@@ -4224,13 +4225,13 @@ test "render: placeholder colors survive NO_COLOR" {
     win.writeCell(1, 0, .{ .char = .{ .grapheme = "x", .width = 1 }, .style = .{ .fg = .{ .index = 1 } } });
     try vx.render(&writer.writer);
     const out = writer.written();
-    const x = std.mem.indexOfScalar(u8, out, 'x').?;
-    try std.testing.expect(std.mem.indexOf(u8, out[0..x], "\x1b[38:2:2:3:4m") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out[0..x], "\x1b[58:2::128:2:1m") != null);
+    const x = std.mem.findScalar(u8, out, 'x').?;
+    try std.testing.expect(std.mem.find(u8, out[0..x], "\x1b[38:2:2:3:4m") != null);
+    try std.testing.expect(std.mem.find(u8, out[0..x], "\x1b[58:2::128:2:1m") != null);
     // The next cell gets no color: the placeholder's colors are reset
-    try std.testing.expect(std.mem.indexOf(u8, out[0..x], ctlseqs.fg_reset) != null);
-    try std.testing.expect(std.mem.indexOf(u8, out[0..x], ctlseqs.ul_reset) != null);
-    try std.testing.expect(std.mem.indexOf(u8, out[x..], "\x1b[3") == null);
+    try std.testing.expect(std.mem.find(u8, out[0..x], ctlseqs.fg_reset) != null);
+    try std.testing.expect(std.mem.find(u8, out[0..x], ctlseqs.ul_reset) != null);
+    try std.testing.expect(std.mem.find(u8, out[x..], "\x1b[3") == null);
 }
 
 test "render: a placeholder replaces a placed image" {
@@ -4824,8 +4825,8 @@ fn expectGraphics(writer: *std.Io.Writer.Allocating, expected: []const []const u
     var commands: std.ArrayList([]const u8) = .empty;
     defer commands.deinit(std.testing.allocator);
     var rest = writer.written();
-    while (std.mem.indexOf(u8, rest, "\x1b_G")) |start| {
-        const end = std.mem.indexOfPos(u8, rest, start, "\x1b\\").?;
+    while (std.mem.find(u8, rest, "\x1b_G")) |start| {
+        const end = std.mem.findPos(u8, rest, start, "\x1b\\").?;
         try commands.append(std.testing.allocator, rest[start + 3 .. end]);
         rest = rest[end..];
     }
@@ -4918,13 +4919,13 @@ test "queryTerminalSend: sends graphics queries through tmux" {
 
     try vx.queryTerminalSend(&writer.writer);
     const out = writer.written();
-    try std.testing.expect(std.mem.indexOf(u8, out, ctlseqs.kitty_graphics_query) == null);
-    try std.testing.expect(std.mem.indexOf(
+    try std.testing.expect(std.mem.find(u8, out, ctlseqs.kitty_graphics_query) == null);
+    try std.testing.expect(std.mem.find(
         u8,
         out,
         "\x1bPtmux;\x1b\x1b_Gi=4294967295,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\x1b\\\x1b\\",
     ) != null);
-    try std.testing.expect(std.mem.indexOf(
+    try std.testing.expect(std.mem.find(
         u8,
         out,
         "\x1bPtmux;\x1b\x1b_Ga=q,e=c,i=4294967294\x1b\x1b\\\x1b\\",
@@ -4948,15 +4949,15 @@ test "render: writes spaces for placeholders without graphics" {
     const img: Image = .init(0x0102_0304, 10, 10);
     try img.draw(vx.window(), .{ .size = .{ .rows = 1, .cols = 1 } });
     try vx.render(&writer.writer);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "_G") == null);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\u{10eeee}") == null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "_G") == null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "\u{10eeee}") == null);
 
     // Graphics found later show the image on the next render
     vx.caps.kitty_graphics = true;
     writer.clearRetainingCapacity();
     try vx.render(&writer.writer);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "U=1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\u{10eeee}") != null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "U=1") != null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "\u{10eeee}") != null);
 }
 
 test "render: draws images with placeholders in tmux" {
@@ -4975,12 +4976,12 @@ test "render: draws images with placeholders in tmux" {
     const img: Image = .init(0x0102_0304, 10, 10);
     try img.draw(vx.window(), .{ .size = .{ .rows = 1, .cols = 1 } });
     try vx.render(&writer.writer);
-    try std.testing.expect(std.mem.indexOf(
+    try std.testing.expect(std.mem.find(
         u8,
         writer.written(),
         "\x1bPtmux;\x1b\x1b_Ga=p,i=16909060,p=8389121,r=1,c=1,U=1,q=1\x1b\x1b\\\x1b\\",
     ) != null);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "C=1") == null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "C=1") == null);
 }
 
 test "enableDetectedFeatures: probes graphics features only when the queries went unanswered" {
@@ -5000,7 +5001,7 @@ test "enableDetectedFeatures: probes graphics features only when the queries wen
     vx.finishQueries();
     writer.clearRetainingCapacity();
     try vx.enableDetectedFeatures(&writer.writer);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "4294967293") == null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "4294967293") == null);
 
     // Graphics, and no feature query answered
     try vx.queryTerminalSend(&writer.writer);
@@ -5008,12 +5009,12 @@ test "enableDetectedFeatures: probes graphics features only when the queries wen
     vx.finishQueries();
     writer.clearRetainingCapacity();
     try vx.enableDetectedFeatures(&writer.writer);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), probes) != null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), probes) != null);
 
     // Once per session
     writer.clearRetainingCapacity();
     try vx.enableDetectedFeatures(&writer.writer);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "4294967293") == null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "4294967293") == null);
 
     // A probe reply replaces the guess.
     vx.addGraphicsFeatures(.{ .animation = true });
@@ -5027,7 +5028,7 @@ test "enableDetectedFeatures: probes graphics features only when the queries wen
     // Graphics, and a feature query answered
     writer.clearRetainingCapacity();
     try vx.enableDetectedFeatures(&writer.writer);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "4294967293") == null);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "4294967293") == null);
 
     // Through tmux
     vx.tmux = true;
@@ -5035,7 +5036,7 @@ test "enableDetectedFeatures: probes graphics features only when the queries wen
     vx.state.graphics_probes_sent = false;
     writer.clearRetainingCapacity();
     try vx.enableDetectedFeatures(&writer.writer);
-    try std.testing.expect(std.mem.indexOf(
+    try std.testing.expect(std.mem.find(
         u8,
         writer.written(),
         "\x1bPtmux;\x1b\x1b_Ga=f,i=4294967293,s=1,v=1,f=24;AAAA\x1b\x1b\\\x1b\\",
@@ -5051,8 +5052,8 @@ test "queryTerminalSend: program status query precedes DA1" {
     defer vx.deinit(std.testing.allocator, &writer.writer);
 
     try vx.queryTerminalSend(&writer.writer);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), ctlseqs.decrqm_clipboard) != null);
-    const graphics = std.mem.indexOf(u8, writer.written(), ctlseqs.kitty_graphics_query ++
+    try std.testing.expect(std.mem.find(u8, writer.written(), ctlseqs.decrqm_clipboard) != null);
+    const graphics = std.mem.find(u8, writer.written(), ctlseqs.kitty_graphics_query ++
         "\x1b_Ga=q,e=T,i=4294967294,U=1\x1b\\" ++
         "\x1b_Ga=q,e=p,i=4294967294,P=1\x1b\\" ++
         "\x1b_Ga=q,e=f,i=4294967294\x1b\\" ++
@@ -5069,8 +5070,8 @@ test "queryTerminalSend: program status query precedes DA1" {
 
 /// Decodes the base64 value of `key` from a single OSC 7501 report
 fn testProgramStatusText(buf: []u8, report: []const u8, comptime key: []const u8) ![]const u8 {
-    const start = (std.mem.indexOf(u8, report, ":" ++ key ++ "=") orelse return error.MissingKey) + key.len + 2;
-    const end = std.mem.indexOfAnyPos(u8, report, start, ":\x1b").?;
+    const start = (std.mem.find(u8, report, ":" ++ key ++ "=") orelse return error.MissingKey) + key.len + 2;
+    const end = std.mem.findAnyPos(u8, report, start, ":\x1b").?;
     const decoder = std.base64.standard.Decoder;
     const len = try decoder.calcSizeForSlice(report[start..end]);
     try decoder.decode(buf[0..len], report[start..end]);
@@ -5325,12 +5326,12 @@ test "secondary cursors: drawn and cleared while the main cursor is hidden" {
     try vx.addTerminalSecondaryCursor(std.testing.allocator, .{ .row = 1, .col = 2, .shape = .underline });
     try vx.addTerminalSecondaryCursor(std.testing.allocator, .{ .row = 2, .col = 0 });
     try vx.render(&w.writer);
-    try std.testing.expect(std.mem.indexOf(u8, w.written(), "\x1b[>0;4 q\x1b[>3;2:2:3 q\x1b[>29;2:3:1 q") != null);
+    try std.testing.expect(std.mem.find(u8, w.written(), "\x1b[>0;4 q\x1b[>3;2:2:3 q\x1b[>29;2:3:1 q") != null);
     w.clearRetainingCapacity();
 
     vx.resetAllTerminalSecondaryCursors();
     try vx.render(&w.writer);
-    try std.testing.expect(std.mem.indexOf(u8, w.written(), "\x1b[>0;4 q") != null);
+    try std.testing.expect(std.mem.find(u8, w.written(), "\x1b[>0;4 q") != null);
     w.clearRetainingCapacity();
 
     try vx.render(&w.writer);
@@ -5378,9 +5379,9 @@ test "resetState: clears secondary cursors and their color" {
 
     try vx.resetState(&w.writer);
     const out = w.written();
-    try std.testing.expect(std.mem.indexOf(u8, out, "\x1b[>0;4 q") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "\x1b[>40;0 q") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, ctlseqs.osc12_reset) == null);
+    try std.testing.expect(std.mem.find(u8, out, "\x1b[>0;4 q") != null);
+    try std.testing.expect(std.mem.find(u8, out, "\x1b[>40;0 q") != null);
+    try std.testing.expect(std.mem.find(u8, out, ctlseqs.osc12_reset) == null);
 }
 
 test "methods take Vaxis by pointer" {

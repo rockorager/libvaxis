@@ -374,6 +374,7 @@ fn decodeCodepointAt(bytes: []const u8, start: usize) DecodedCodepoint {
     const len = std.unicode.utf8ByteSequenceLength(first) catch 1;
     const capped_len = @min(len, bytes.len - start);
     const slice = bytes[start .. start + capped_len];
+    // ziglint-ignore: Z011 -- std has no replacement
     const cp = std.unicode.utf8Decode(slice) catch {
         return .{ .cp = first, .start = start, .len = 1 };
     };
@@ -388,6 +389,7 @@ fn decodeCodepointBefore(bytes: []const u8, end: usize) DecodedCodepoint {
     var start = end - 1;
     while (start > 0 and isUtf8ContinuationByte(bytes[start])) : (start -= 1) {}
     const slice = bytes[start..end];
+    // ziglint-ignore: Z011 -- std has no replacement
     const cp = std.unicode.utf8Decode(slice) catch {
         return .{ .cp = bytes[end - 1], .start = end - 1, .len = 1 };
     };
