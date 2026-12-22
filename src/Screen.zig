@@ -5,6 +5,7 @@ const Cell = @import("Cell.zig");
 const Method = @import("gwidth.zig").Method;
 const Winsize = @import("main.zig").Winsize;
 const MouseShape = @import("Mouse.zig").Shape;
+const StackedImages = @import("StackedImages.zig");
 
 const Screen = @This();
 pub const Cursor = struct { row: u16 = 0, col: u16 = 0 };
@@ -30,6 +31,9 @@ width_pix: u16 = 0,
 height_pix: u16 = 0,
 
 buf: []Cell = &.{},
+/// Images drawn over cells that show another image. Writing a cell removes the parts over it. The
+/// list holds up to 32 images, and any more are not drawn over the lower image.
+stacked: StackedImages = .{},
 
 cursor: Cursor = .{},
 cursor_vis: bool = false,
@@ -72,6 +76,7 @@ pub fn writeCell(self: *Screen, col: u16, row: u16, cell: Cell) void {
     const i = (@as(usize, @intCast(row)) * self.width) + col;
     assert(i < self.buf.len);
     self.buf[i] = cell;
+    self.stacked.remove(i, i + 1);
 }
 
 pub fn readCell(self: *const Screen, col: u16, row: u16) ?Cell {
@@ -85,6 +90,7 @@ pub fn readCell(self: *const Screen, col: u16, row: u16) ?Cell {
 
 pub fn clear(self: *Screen) void {
     @memset(self.buf, .{});
+    self.stacked = .{};
 }
 
 test "refAllDecls" {

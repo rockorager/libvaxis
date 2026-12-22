@@ -36,6 +36,23 @@ pub const Placement = struct {
         const size = self.options.size orelse return placeholderId(0, 0);
         return placeholderId(size.rows orelse 0, size.cols orelse 0);
     }
+
+    /// The columns from `start` to `end` of a placement with a size, or null if they can't be drawn
+    /// alone
+    pub fn columns(self: Placement, start: usize, end: usize) ?Placement {
+        var out = self;
+        if (out.options.clip_region) |*clip| {
+            const cols: usize = out.options.size.?.cols.?;
+            const width: usize = clip.width orelse return null;
+            const left = start * width / cols;
+            const right = end * width / cols;
+            if (left == right) return null;
+            clip.x = @intCast((clip.x orelse 0) + left);
+            clip.width = @intCast(right - left);
+        } else if (out.options.scale != .fill) return null;
+        out.options.size.?.cols = @intCast(end - start);
+        return out;
+    }
 };
 
 pub const CellSize = struct {

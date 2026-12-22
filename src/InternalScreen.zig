@@ -6,6 +6,7 @@ const CursorShape = Cell.CursorShape;
 const Style = @import("Cell.zig").Style;
 const Image = @import("Image.zig");
 const MouseShape = @import("Mouse.zig").Shape;
+const StackedImages = @import("StackedImages.zig");
 
 const log = std.log.scoped(.vaxis);
 
@@ -86,6 +87,9 @@ spare_row: []InternalCell,
 row_hashes: []u64,
 next_row_hashes: []u64,
 row_hashes_known: bool = false,
+
+/// The images last drawn over other images
+stacked: StackedImages = .{},
 
 /// Whether a cell can have `skip` set
 has_skips: bool = false,

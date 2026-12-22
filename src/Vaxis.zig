@@ -307,6 +307,8 @@ pub fn resize(
         if (cell.image_id == 0 or cell.virtual_id != 0) continue;
         try deletePlacement(tty, cell.image_id, @intCast(i + 1), self.tmux);
     }
+    for (self.screen_last.stacked.items()) |entry|
+        try deletePlacement(tty, entry.placement.img_id, self.stackedPlacementId(entry.index), self.tmux);
     const replacements = blk: {
         var screen: Screen = try .init(alloc, winsize);
         errdefer screen.deinit(alloc);
@@ -731,6 +733,22 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         try startRender.run(self, tty, &cursor_pos, &reposition, &started, &sync_active);
     }
 
+    for (self.screen_last.stacked.items()) |entry| {
+        if (self.screen.stacked.get(entry.index)) |placement| {
+            if (placement.img_id == entry.placement.img_id) continue;
+        }
+        try startRender.run(self, tty, &cursor_pos, &reposition, &started, &sync_active);
+        try deletePlacement(tty, entry.placement.img_id, self.stackedPlacementId(entry.index), self.tmux);
+    }
+    for (self.screen.stacked.items()) |entry| {
+        if (self.screen_last.stacked.get(entry.index)) |placement| {
+            if (std.meta.eql(placement, entry.placement)) continue;
+        }
+        // Draw the cell again to place the image
+        self.screen_last.buf[entry.index].skipped = true;
+    }
+    self.screen_last.stacked = self.screen.stacked;
+
     var i: usize = 0;
     while (i < self.screen.buf.len) {
         const cell = &self.screen.buf[i];
@@ -858,6 +876,8 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
                 last_image_options != self.screen_last.buf[i].image_options)
                 try writePlacement(tty, img, placement_id, sent.quiet(img.img_id), self.tmux);
         }
+        if (self.screen.stacked.get(i)) |img|
+            try writePlacement(tty, img, self.stackedPlacementId(i), sent.quiet(img.img_id), self.tmux);
 
         // something is different, so let's loop through everything and
         // find out what
@@ -1442,7 +1462,7 @@ pub fn releaseImageId(self: *Vaxis, id: u32) void {
 /// Vaxis doesn't see images sent or freed without its functions.
 pub fn missingImages(self: *Vaxis) []const u32 {
     if (!self.caps.kitty_graphics) return &.{};
-    return self.image_tracker.missing(self.screen.buf);
+    return self.image_tracker.missing(self.screen.buf, self.screen.stacked.items());
 }
 
 /// Whether the image with this reserved id was sent and is not known to be
@@ -1897,6 +1917,11 @@ const SentGraphics = struct {
     }
 };
 
+/// The placement id of a stacked image. The ids of the cells' own images come before it.
+fn stackedPlacementId(self: *const Vaxis, index: usize) u32 {
+    return @intCast(self.screen_last.buf.len + index + 1);
+}
+
 /// Deletes the virtual placements that no cell shows.
 fn deleteUnusedVirtuals(self: *Vaxis, tty: *std.Io.Writer) !void {
     const virtuals = &self.screen_last.virtuals;
@@ -2237,6 +2262,10 @@ pub fn invalidateImage(self: *Vaxis, id: u32) void {
 fn invalidateImages(self: *Vaxis, first: u32, last: u32) void {
     for (self.screen_last.buf) |*cell| {
         if (cell.image_id >= first and cell.image_id <= last) cell.image_stale = true;
+    }
+    for (self.screen_last.stacked.items()) |entry| {
+        const id = entry.placement.img_id;
+        if (id >= first and id <= last) self.screen_last.buf[entry.index].skipped = true;
     }
 }
 
@@ -2639,6 +2668,7 @@ pub fn prettyPrint(self: *Vaxis, tty: *std.Io.Writer) !void {
             else if (self.caps.kitty_graphics and sent.add(virtualKey(img)))
                 try writeVirtualPlacement(tty, img, .all, self.tmux);
         }
+        if (self.screen.stacked.get(i)) |img| try writePlacement(tty, img, null, .all, self.tmux);
 
         // something is different, so let's loop through everything and
         // find out what
@@ -4308,6 +4338,46 @@ test "render: places images incrementally" {
 
     try vx.resize(alloc, &writer.writer, .{ .rows = 3, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
     try expectGraphics(&writer, &.{"a=d,d=i,i=5,p=4,q=2"});
+}
+
+test "render: draws stacked images over other images" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.caps.kitty_graphics = true;
+
+    try vx.resize(alloc, &writer.writer, .{ .rows = 2, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    const win = vx.window();
+    const under: Image.Placement = .{ .img_id = 5, .options = .{} };
+    const over: Image.Placement = .{ .img_id = 6, .options = .{ .z_index = 1 } };
+    win.writeCell(1, 1, .{ .image = under });
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{"a=p,i=5,p=6,C=1,q=1"});
+
+    try std.testing.expect(vx.screen.stacked.add(5, over));
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{ "a=p,i=5,p=6,C=1,q=1", "a=p,i=6,p=14,z=1,C=1,q=1" });
+
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{});
+
+    vx.invalidateImage(6);
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{ "a=p,i=5,p=6,C=1,q=1", "a=p,i=6,p=14,z=1,C=1,q=1" });
+
+    win.writeCell(1, 1, .{ .image = under });
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{"a=d,d=i,i=6,p=14,q=2"});
+
+    try std.testing.expect(vx.screen.stacked.add(5, over));
+    try vx.render(&writer.writer);
+    writer.clearRetainingCapacity();
+    try vx.resize(alloc, &writer.writer, .{ .rows = 3, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    try expectGraphics(&writer, &.{ "a=d,d=i,i=5,p=6,q=2", "a=d,d=i,i=6,p=14,q=2" });
 }
 
 test "addFrame, animate and composeFrames: send animation commands" {
