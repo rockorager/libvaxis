@@ -3,9 +3,11 @@ const vaxis = @import("vaxis");
 const vxfw = vaxis.vxfw;
 
 const Model = struct {
-    split: vxfw.SplitView,
-    lhs: vxfw.Text,
-    rhs: vxfw.Text,
+    outer: vxfw.SplitView,
+    inner: vxfw.SplitView,
+    left: vxfw.Text,
+    top: vxfw.Text,
+    bottom: vxfw.Text,
     children: [1]vxfw.SubSurface = undefined,
 
     pub fn widget(self: *Model) vxfw.Widget {
@@ -19,14 +21,14 @@ const Model = struct {
     fn typeErasedEventHandler(ptr: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.Event) anyerror!void {
         const self: *Model = @ptrCast(@alignCast(ptr));
         switch (event) {
-            .init => {
-                self.split.lhs = self.lhs.widget();
-                self.split.rhs = self.rhs.widget();
-            },
             .key_press => |key| {
                 if (key.matches('c', .{ .ctrl = true })) {
                     ctx.quit = true;
                     return;
+                }
+                if (key.matches('z', .{})) {
+                    self.outer.zoomed = if (self.outer.zoomed == null) .second else null;
+                    ctx.redraw = true;
                 }
             },
             else => {},
@@ -35,7 +37,7 @@ const Model = struct {
 
     fn typeErasedDrawFn(ptr: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator.Error!vxfw.Surface {
         const self: *Model = @ptrCast(@alignCast(ptr));
-        const surf = try self.split.widget().draw(ctx);
+        const surf = try self.outer.widget().draw(ctx);
         self.children[0] = .{
             .surface = surf,
             .origin = .{ .row = 0, .col = 0 },
@@ -60,13 +62,22 @@ pub fn main(init: std.process.Init) !void {
     const model = try alloc.create(Model);
     defer alloc.destroy(model);
     model.* = .{
-        .lhs = .{ .text = "Left hand side" },
-        .rhs = .{ .text = "right hand side" },
-        .split = .{ .lhs = undefined, .rhs = undefined, .width = 10 },
+        .left = .{ .text = "Drag the separators to resize" },
+        .top = .{ .text = "Press z to zoom the right side" },
+        .bottom = .{ .text = "Press ctrl+c to quit" },
+        .inner = .{
+            .first = model.top.widget(),
+            .second = model.bottom.widget(),
+            .direction = .column,
+            .active_style = .{ .fg = .{ .index = 4 } },
+        },
+        .outer = .{
+            .first = model.left.widget(),
+            .second = model.inner.widget(),
+            .size = .{ .first = 32 },
+            .active_style = .{ .fg = .{ .index = 4 } },
+        },
     };
-
-    model.split.lhs = model.lhs.widget();
-    model.split.rhs = model.rhs.widget();
 
     try app.run(model.widget(), .{});
 }
