@@ -3,6 +3,7 @@ pub const Mouse = @import("Mouse.zig");
 pub const Color = @import("Cell.zig").Color;
 pub const Winsize = @import("main.zig").Winsize;
 pub const clipboard = @import("clipboard.zig");
+const Screen = @import("Screen.zig");
 const kitty = @import("graphics/kitty.zig");
 
 /// The events that Vaxis emits internally
@@ -18,7 +19,7 @@ pub const Event = union(enum) {
     color_scheme: Color.Scheme,
     winsize: Winsize,
     /// Cursor position report, with zero-based row and column.
-    cursor_position: @import("Screen.zig").Cursor,
+    cursor_position: Screen.Cursor,
     /// The terminal's identification from the XTVERSION reply. Borrows the
     /// parser's input and is valid only until the next parse, so consumers must
     /// copy it. vaxis handles this event internally and never posts it.

@@ -14,7 +14,7 @@ pub const Method = enum {
 /// width in cells. The slice borrows from text. See ClipIterator for the
 /// handling of zero-width graphemes, line breaks and invalid UTF-8.
 pub fn truncate(text: []const u8, limit: usize, method: Method) ClipIterator.Item {
-    var iter = ClipIterator.init(text, limit, method);
+    var iter: ClipIterator = .init(text, limit, method);
     var end: usize = 0;
     while (iter.next()) |part| end += part.text.len;
     return .{ .text = text[0..end], .width = limit - iter.remaining };
@@ -301,7 +301,7 @@ test "truncate and ClipIterator preserve whole graphemes and stop at a line end"
             .{ .text = "\xff\xcc\x81x", .limit = 1, .want = "\xff\xcc\x81" },
         };
         for (cases) |case| {
-            var iter = ClipIterator.init(case.text, case.limit, method);
+            var iter: ClipIterator = .init(case.text, case.limit, method);
             var len: usize = 0;
             var cells: usize = 0;
             while (iter.next()) |part| {
@@ -322,9 +322,9 @@ test "truncate and ClipIterator preserve whole graphemes and stop at a line end"
         const clipped = truncate(emoji ++ "x", width, method);
         try testing.expectEqualStrings(emoji, clipped.text);
         try testing.expectEqual(@as(usize, width), clipped.width);
-        var too_small = ClipIterator.init(emoji ++ "x", width - 1, method);
+        var too_small: ClipIterator = .init(emoji ++ "x", width - 1, method);
         try testing.expectEqual(@as(?ClipIterator.Item, null), too_small.next());
-        var exact = ClipIterator.init(emoji ++ "x", width, method);
+        var exact: ClipIterator = .init(emoji ++ "x", width, method);
         const item = exact.next().?;
         try testing.expectEqualStrings(emoji, item.text);
         try testing.expectEqual(@as(usize, width), item.width);
@@ -342,9 +342,9 @@ test "truncate and ClipIterator count a single cluster beyond the public width s
     for ([_]Method{ .wcwidth, .no_zwj }) |method| {
         try testing.expectEqualStrings("", truncate(text, 65_535, method).text);
         try testing.expectEqual(@as(usize, 65_538), truncate(text, 65_538, method).width);
-        var short = ClipIterator.init(text, 65_535, method);
+        var short: ClipIterator = .init(text, 65_535, method);
         try testing.expectEqual(@as(?ClipIterator.Item, null), short.next());
-        var exact = ClipIterator.init(text, 65_538, method);
+        var exact: ClipIterator = .init(text, 65_538, method);
         try testing.expectEqual(@as(usize, 65_538), exact.next().?.width);
         try testing.expectEqual(@as(?ClipIterator.Item, null), exact.next());
         try testing.expectEqual(@as(u16, 65_535), gwidth(text, method));

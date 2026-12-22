@@ -1,5 +1,3 @@
-const std = @import("std");
-
 /// Control bytes. See man 7 ascii
 pub const C0 = enum(u8) {
     NUL = 0x00,
@@ -36,26 +34,26 @@ pub const C0 = enum(u8) {
     US = 0x1f,
 };
 
-pub const CSI = struct {
+pub const Csi = struct {
     intermediate: ?u8 = null,
     private_marker: ?u8 = null,
 
     final: u8,
     params: []const u8,
 
-    pub fn hasIntermediate(self: CSI, b: u8) bool {
+    pub fn hasIntermediate(self: Csi, b: u8) bool {
         return b == self.intermediate orelse return false;
     }
 
-    pub fn hasPrivateMarker(self: CSI, b: u8) bool {
+    pub fn hasPrivateMarker(self: Csi, b: u8) bool {
         return b == self.private_marker orelse return false;
     }
 
-    pub fn iterator(self: CSI, comptime T: type) ParamIterator(T) {
+    pub fn iterator(self: Csi, comptime T: type) ParamIterator(T) {
         return .{ .bytes = self.params };
     }
 
-    pub fn format(self: CSI, writer: anytype) !void {
+    pub fn format(self: Csi, writer: anytype) !void {
         if (self.private_marker == null and self.intermediate == null)
             try writer.print("CSI {s} {c}", .{
                 self.params,

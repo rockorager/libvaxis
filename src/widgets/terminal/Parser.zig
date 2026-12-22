@@ -6,13 +6,13 @@ const Reader = std.Io.Reader;
 const ansi = @import("ansi.zig");
 
 /// A terminal event
-const Event = union(enum) {
+pub const Event = union(enum) {
     print: []const u8,
     c0: ansi.C0,
     escape: []const u8,
     ss2: u8,
     ss3: u8,
-    csi: ansi.CSI,
+    csi: ansi.Csi,
     osc: []const u8,
     apc: []const u8,
 };
@@ -34,11 +34,11 @@ pub fn parseReader(self: *Parser, reader: *Reader) !Event {
                 switch (next) {
                     0x4E => return .{ .ss2 = try reader.takeByte() },
                     0x4F => return .{ .ss3 = try reader.takeByte() },
-                    0x50 => try skipUntilST(reader), // DCS
-                    0x58 => try skipUntilST(reader), // SOS
+                    0x50 => try skipUntilSt(reader), // DCS
+                    0x58 => try skipUntilSt(reader), // SOS
                     0x5B => return self.parseCsi(reader), // CSI
                     0x5D => return self.parseOsc(reader), // OSC
-                    0x5E => try skipUntilST(reader), // PM
+                    0x5E => try skipUntilSt(reader), // PM
                     0x5F => return self.parseApc(reader), // APC
 
                     0x20...0x2F => {
@@ -133,7 +133,7 @@ inline fn parseApc(self: *Parser, reader: *Reader) !Event {
 }
 
 /// Skips sequences until we see an ST (String Terminator, ESC \)
-inline fn skipUntilST(reader: *Reader) !void {
+inline fn skipUntilSt(reader: *Reader) !void {
     _ = try reader.discardDelimiterExclusive('\x1b');
     _ = try reader.discard(std.Io.Limit.limited(1));
 }

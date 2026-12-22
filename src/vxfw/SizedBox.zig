@@ -1,5 +1,4 @@
 const std = @import("std");
-const vaxis = @import("../main.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -43,18 +42,20 @@ fn childContext(self: *const SizedBox, ctx: vxfw.DrawContext) vxfw.DrawContext {
 test SizedBox {
     // Create a test widget that saves the constraints it was given
     const TestWidget = struct {
+        const Self = @This();
+
         min: vxfw.Size,
         max: vxfw.MaxSize,
 
-        pub fn widget(self: *@This()) vxfw.Widget {
+        pub fn widget(self: *Self) vxfw.Widget {
             return .{
                 .userdata = self,
-                .drawFn = @This().typeErasedDrawFn,
+                .drawFn = Self.typeErasedDrawFn,
             };
         }
 
         fn typeErasedDrawFn(ptr: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator.Error!vxfw.Surface {
-            const self: *@This() = @ptrCast(@alignCast(ptr));
+            const self: *Self = @ptrCast(@alignCast(ptr));
             self.min = ctx.min;
             self.max = ctx.max;
             return .{

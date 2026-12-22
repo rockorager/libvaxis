@@ -3,7 +3,6 @@ const assert = std.debug.assert;
 
 const Cell = @import("Cell.zig");
 const MouseShape = @import("Mouse.zig").Shape;
-const Image = @import("Image.zig");
 const Winsize = @import("main.zig").Winsize;
 const Method = @import("gwidth.zig").Method;
 
@@ -47,7 +46,7 @@ cursor_shape: Cell.CursorShape = .default,
 pub fn init(alloc: std.mem.Allocator, winsize: Winsize) std.mem.Allocator.Error!Screen {
     const w = winsize.cols;
     const h = winsize.rows;
-    const self = Screen{
+    const self: Screen = .{
         .buf = try alloc.alloc(Cell, @as(usize, @intCast(w)) * h),
         .width = w,
         .height = h,
@@ -62,6 +61,7 @@ pub fn init(alloc: std.mem.Allocator, winsize: Winsize) std.mem.Allocator.Error!
 pub fn deinit(self: *Screen, alloc: std.mem.Allocator) void {
     alloc.free(self.buf);
     self.cursor_secondary.deinit(alloc);
+    self.* = undefined;
 }
 
 /// writes a cell to a location. 0 indexed

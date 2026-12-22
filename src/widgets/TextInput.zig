@@ -9,7 +9,7 @@ const unicode = @import("../unicode.zig");
 const TextInput = @This();
 
 /// The events that this widget handles
-const Event = union(enum) {
+pub const Event = union(enum) {
     key_press: Key,
 };
 
@@ -32,13 +32,14 @@ scroll_offset: u16 = 4,
 cell_mask: ?[]const u8 = null,
 
 pub fn init(alloc: std.mem.Allocator) TextInput {
-    return TextInput{
+    return .{
         .buf = Buffer.init(alloc),
     };
 }
 
 pub fn deinit(self: *TextInput) void {
     self.buf.deinit();
+    self.* = undefined;
 }
 
 pub fn update(self: *TextInput, event: Event) !void {
@@ -483,6 +484,7 @@ pub const Buffer = struct {
 
     pub fn deinit(self: *Buffer) void {
         self.allocator.free(self.buffer);
+        self.* = undefined;
     }
 
     pub fn firstHalf(self: Buffer) []const u8 {
@@ -748,7 +750,7 @@ test "word motion with spaces" {
 }
 
 test "TextInput.zig: Buffer" {
-    var gap_buf = Buffer.init(std.testing.allocator);
+    var gap_buf: Buffer = .init(std.testing.allocator);
     defer gap_buf.deinit();
 
     try gap_buf.insertSliceAtCursor("abc");

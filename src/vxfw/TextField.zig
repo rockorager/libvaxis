@@ -40,7 +40,7 @@ onChange: ?*const fn (?*anyopaque, *vxfw.EventContext, []const u8) anyerror!void
 onSubmit: ?*const fn (?*anyopaque, *vxfw.EventContext, []const u8) anyerror!void = null,
 
 pub fn init(alloc: std.mem.Allocator) TextField {
-    return TextField{
+    return .{
         .buf = Buffer.init(alloc),
     };
 }
@@ -48,6 +48,7 @@ pub fn init(alloc: std.mem.Allocator) TextField {
 pub fn deinit(self: *TextField) void {
     self.buf.allocator.free(self.previous_val);
     self.buf.deinit();
+    self.* = undefined;
 }
 
 pub fn widget(self: *TextField) vxfw.Widget {
@@ -142,14 +143,14 @@ pub fn handleEvent(self: *TextField, ctx: *vxfw.EventContext, event: vxfw.Event)
 
 fn checkChanged(self: *TextField, ctx: *vxfw.EventContext) anyerror!void {
     ctx.consumeAndRedraw();
-    const onChange = self.onChange orelse return;
+    const on_change = self.onChange orelse return;
     const new = try self.buf.dupe();
     defer {
         self.buf.allocator.free(self.previous_val);
         self.previous_val = new;
     }
     if (std.mem.eql(u8, new, self.previous_val)) return;
-    try onChange(self.userdata, ctx, new);
+    try on_change(self.userdata, ctx, new);
 }
 
 /// insert text at the cursor position
@@ -572,6 +573,7 @@ pub const Buffer = struct {
 
     pub fn deinit(self: *Buffer) void {
         self.allocator.free(self.buffer);
+        self.* = undefined;
     }
 
     pub fn firstHalf(self: Buffer) []const u8 {
@@ -667,7 +669,7 @@ pub const Buffer = struct {
 };
 
 test "TextField.zig: Buffer" {
-    var gap_buf = Buffer.init(std.testing.allocator);
+    var gap_buf: Buffer = .init(std.testing.allocator);
     defer gap_buf.deinit();
 
     try gap_buf.insertSliceAtCursor("abc");
@@ -712,11 +714,13 @@ test TextField {
 
     // Create some object which reacts to text field changes
     const Foo = struct {
+        const Self = @This();
+
         allocator: std.mem.Allocator,
         text: []const u8,
 
         fn onChange(ptr: ?*anyopaque, ctx: *vxfw.EventContext, str: []const u8) anyerror!void {
-            const foo: *@This() = @ptrCast(@alignCast(ptr));
+            const foo: *Self = @ptrCast(@alignCast(ptr));
             foo.text = try foo.allocator.dupe(u8, str);
             ctx.consumeAndRedraw();
         }

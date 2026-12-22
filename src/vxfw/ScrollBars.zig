@@ -1,5 +1,6 @@
 const std = @import("std");
 const vaxis = @import("../main.zig");
+const ScrollView = @import("ScrollView.zig");
 const vxfw = @import("vxfw.zig");
 
 const Allocator = std.mem.Allocator;
@@ -705,7 +706,6 @@ test ScrollBars {
     // 6    mno
 
     // Create the scroll view
-    const ScrollView = @import("ScrollView.zig");
     const scroll_view: ScrollView = .{
         .wheel_scroll = 1, // Set wheel scroll to one
         .children = .{ .slice = &.{
@@ -881,18 +881,18 @@ test ScrollBars {
 }
 
 test "ScrollBars with pending rows" {
-    const ScrollView = @import("ScrollView.zig");
-
     const Block = struct {
+        const Self = @This();
+
         rows: u16,
         mark: []const u8,
 
-        fn widget(self: *const @This()) vxfw.Widget {
+        fn widget(self: *const Self) vxfw.Widget {
             return .{ .userdata = @constCast(self), .drawFn = drawFn };
         }
 
         fn drawFn(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
-            const self: *const @This() = @ptrCast(@alignCast(ptr));
+            const self: *const Self = @ptrCast(@alignCast(ptr));
             const surface = try vxfw.Surface.init(
                 ctx.arena,
                 self.widget(),
@@ -904,22 +904,24 @@ test "ScrollBars with pending rows" {
     };
 
     const Blocks = struct {
+        const Self = @This();
+
         items: []const Block,
 
         fn build(ptr: *const anyopaque, idx: usize, _: usize) ?vxfw.Widget {
-            const self: *const @This() = @ptrCast(@alignCast(ptr));
+            const self: *const Self = @ptrCast(@alignCast(ptr));
             if (idx >= self.items.len) return null;
             return self.items[idx].widget();
         }
 
         fn rowsBefore(ptr: *const anyopaque, idx: u32, _: u16) u32 {
-            const self: *const @This() = @ptrCast(@alignCast(ptr));
+            const self: *const Self = @ptrCast(@alignCast(ptr));
             var rows: u32 = 0;
             for (self.items[0..idx]) |item| rows += item.rows;
             return rows;
         }
 
-        fn view(self: *const @This()) ScrollView {
+        fn view(self: *const Self) ScrollView {
             return .{
                 .children = .{ .builder = .{ .userdata = self, .buildFn = build } },
                 .heights = .{ .userdata = self, .rowsBeforeFn = rowsBefore },

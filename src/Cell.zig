@@ -91,6 +91,7 @@ pub const Style = struct {
     strikethrough: bool = false,
 
     pub fn eql(a: Style, b: Style) bool {
+        // ziglint-ignore: Z032 -- public name
         const SGRBits = packed struct {
             bold: bool,
             dim: bool,

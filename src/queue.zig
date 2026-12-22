@@ -179,7 +179,6 @@ pub fn Queue(
 }
 
 const testing = std.testing;
-const cfg = Thread.SpawnConfig{ .allocator = testing.allocator };
 test "Queue: simple push / pop" {
     const io = std.testing.io;
     var queue: Queue(u8, 16) = .init(io);
@@ -429,19 +428,21 @@ test "close preserves buffered items and the first failure" {
 
 test "close wakes all blocked writers and readers" {
     const Waiter = struct {
+        const Self = @This();
+
         ready: std.Io.Event = .unset,
 
-        fn write(self: *@This(), q: *Queue(u8, 1)) !void {
+        fn write(self: *Self, q: *Queue(u8, 1)) !void {
             self.ready.set(q.io);
             try testing.expectError(error.Closed, q.push(99));
         }
 
-        fn read(self: *@This(), q: *Queue(u8, 1)) !void {
+        fn read(self: *Self, q: *Queue(u8, 1)) !void {
             self.ready.set(q.io);
             try testing.expectError(error.Closed, q.pop());
         }
 
-        fn poll(self: *@This(), q: *Queue(u8, 1)) !void {
+        fn poll(self: *Self, q: *Queue(u8, 1)) !void {
             self.ready.set(q.io);
             try testing.expectError(error.Closed, q.poll());
         }

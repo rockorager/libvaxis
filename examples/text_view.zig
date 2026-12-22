@@ -27,8 +27,8 @@ pub fn main(init: std.process.Init) !void {
     try vx.enterAltScreen(tty.writer());
     try vx.queryTerminal(tty.writer(), .fromSeconds(20));
 
-    var text_view = TextView{};
-    var text_view_buffer = TextView.Buffer{};
+    var text_view: TextView = .{};
+    var text_view_buffer: TextView.Buffer = .{};
     defer text_view_buffer.deinit(alloc);
     try text_view_buffer.append(alloc, .{ .bytes = "Press Enter to add a line, Up/Down to scroll, 'c' to close." });
 

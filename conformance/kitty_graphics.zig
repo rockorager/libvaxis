@@ -169,6 +169,7 @@ fn transmitTempFile(h: *Harness) !Result {
     const result = try expectReplies(h, &.{});
     if (result != .pass) return result;
     std.Io.Dir.cwd().access(h.io, path, .{}) catch return .pass;
+    // ziglint-ignore: Z026 -- the terminal may have deleted the file
     std.Io.Dir.deleteFileAbsolute(h.io, path) catch {};
     return .{ .fail = "the terminal did not delete the file" };
 }

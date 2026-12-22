@@ -5,6 +5,7 @@ const assert = std.debug.assert;
 
 const Allocator = std.mem.Allocator;
 
+const Text = @import("Text.zig");
 const vxfw = @import("vxfw.zig");
 
 const ListView = @This();
@@ -544,7 +545,6 @@ const SliceBuilder = struct {
 
 test ListView {
     // Create child widgets
-    const Text = @import("Text.zig");
     const abc: Text = .{ .text = "abc\n  def\n  ghi" };
     const def: Text = .{ .text = "def" };
     const ghi: Text = .{ .text = "ghi" };
@@ -708,16 +708,17 @@ test ListView {
 }
 
 test "ListView: jumpToItem avoids walking intermediate children" {
-    const Text = @import("Text.zig");
     const text: Text = .{ .text = "item" };
 
     const CountingBuilder = struct {
+        const Self = @This();
+
         len: usize,
         widget: vxfw.Widget,
         calls: *usize,
 
         fn build(ptr: *const anyopaque, idx: usize, _: usize) ?vxfw.Widget {
-            const self: *const @This() = @ptrCast(@alignCast(ptr));
+            const self: *const Self = @ptrCast(@alignCast(ptr));
             self.calls.* += 1;
             if (idx >= self.len) return null;
             return self.widget;
@@ -773,16 +774,17 @@ test "ListView: jumpToItem clamps to item count" {
 }
 
 test "ListView: scrollToBottom avoids walking intermediate children" {
-    const Text = @import("Text.zig");
     const text: Text = .{ .text = "item" };
 
     const CountingBuilder = struct {
+        const Self = @This();
+
         len: usize,
         widget: vxfw.Widget,
         calls: *usize,
 
         fn build(ptr: *const anyopaque, idx: usize, _: usize) ?vxfw.Widget {
-            const self: *const @This() = @ptrCast(@alignCast(ptr));
+            const self: *const Self = @ptrCast(@alignCast(ptr));
             self.calls.* += 1;
             if (idx >= self.len) return null;
             return self.widget;
@@ -825,7 +827,6 @@ test "ListView: scrollToBottom avoids walking intermediate children" {
 }
 
 test "ListView: scrollToBottom gets count from slice" {
-    const Text = @import("Text.zig");
     const zero: Text = .{ .text = "0" };
     const one: Text = .{ .text = "1" };
     const two: Text = .{ .text = "2" };
@@ -846,7 +847,6 @@ test "ListView: scrollToBottom gets count from slice" {
 // Ghostty has high precision scrolling and sends a lot of wheel events for each tick
 test "ListView: uneven scroll" {
     // Create child widgets
-    const Text = @import("Text.zig");
     const zero: Text = .{ .text = "0" };
     const one: Text = .{ .text = "1" };
     const two: Text = .{ .text = "2" };

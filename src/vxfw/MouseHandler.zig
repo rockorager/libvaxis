@@ -326,14 +326,16 @@ test "the declared mouse shape becomes a command" {
 test "a consumed mouse_enter or mouse_leave does not stop the next mouse event" {
     const gpa = std.testing.allocator;
     const Probe = struct {
+        const Self = @This();
+
         presses: usize = 0,
 
-        fn widget(self: *@This()) vxfw.Widget {
+        fn widget(self: *Self) vxfw.Widget {
             return .{ .userdata = self, .eventHandler = handle, .drawFn = TestWidget.draw };
         }
 
         fn handle(ptr: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.Event) anyerror!void {
-            const self: *@This() = @ptrCast(@alignCast(ptr));
+            const self: *Self = @ptrCast(@alignCast(ptr));
             switch (event) {
                 .mouse_enter, .mouse_leave => ctx.consumeEvent(),
                 .mouse => self.presses += 1,

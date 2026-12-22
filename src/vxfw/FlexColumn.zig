@@ -1,8 +1,8 @@
 const std = @import("std");
-const vaxis = @import("../main.zig");
 
 const Allocator = std.mem.Allocator;
 
+const Text = @import("Text.zig");
 const vxfw = @import("vxfw.zig");
 
 const FlexColumn = @This();
@@ -103,7 +103,6 @@ pub fn draw(self: *const FlexColumn, ctx: vxfw.DrawContext) Allocator.Error!vxfw
 
 test FlexColumn {
     // Create child widgets
-    const Text = @import("Text.zig");
     // Will be height=1, width=3
     const abc: Text = .{ .text = "abc" };
     const def: Text = .{ .text = "def" };
@@ -166,7 +165,6 @@ test FlexColumn {
 }
 
 test "FlexColumn fits natural children into a short viewport" {
-    const Text = @import("Text.zig");
     const first: Text = .{ .text = "first\nsecond" };
     const last: Text = .{ .text = "last" };
     const column: FlexColumn = .{ .children = &.{
@@ -191,7 +189,6 @@ test "FlexColumn fits natural children into a short viewport" {
 }
 
 test "FlexColumn crops tall surfaces and respects its minimum size" {
-    const Text = @import("Text.zig");
     const Border = @import("Border.zig");
     const text: Text = .{ .text = "inside" };
     const border: Border = .{ .child = text.widget() };
@@ -220,7 +217,6 @@ test "FlexColumn crops tall surfaces and respects its minimum size" {
 }
 
 test "FlexColumn handles large natural heights and flex weights" {
-    const Text = @import("Text.zig");
     const SizedBox = @import("SizedBox.zig");
     const text: Text = .{ .text = "" };
     const tall: SizedBox = .{ .child = text.widget(), .size = .{ .height = 256 } };

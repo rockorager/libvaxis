@@ -120,10 +120,12 @@ fn doClick(self: *Button, ctx: *vxfw.EventContext) anyerror!void {
 test Button {
     // Create some object which reacts to a button press
     const Foo = struct {
+        const Self = @This();
+
         count: u8,
 
         fn onClick(ptr: ?*anyopaque, ctx: *vxfw.EventContext) anyerror!void {
-            const foo: *@This() = @ptrCast(@alignCast(ptr));
+            const foo: *Self = @ptrCast(@alignCast(ptr));
             foo.count +|= 1;
             ctx.consumeAndRedraw();
         }

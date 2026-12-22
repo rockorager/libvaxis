@@ -1,6 +1,8 @@
 const std = @import("std");
 const vaxis = @import("../main.zig");
 
+const LineNumbers = @This();
+
 const digits = "0123456789";
 
 num_lines: usize = std.math.maxInt(usize),
@@ -26,7 +28,7 @@ pub fn numDigits(v: usize) u8 {
     };
 }
 
-pub fn draw(self: @This(), win: vaxis.Window, y_scroll: usize) void {
+pub fn draw(self: LineNumbers, win: vaxis.Window, y_scroll: usize) void {
     for (1 + y_scroll..self.num_lines) |line| {
         if (line - 1 >= y_scroll +| win.height) {
             break;

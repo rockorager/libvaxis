@@ -410,9 +410,9 @@ fn formatCellValue(
 ) ![]const u8 {
     if (alloc) |_alloc| {
         if (comptime std.meta.hasFn(@TypeOf(item), "format")) {
-            return try _alloc.print("{f}", .{item});
+            return _alloc.print("{f}", .{item});
         }
-        return try _alloc.print("{any}", .{item});
+        return _alloc.print("{any}", .{item});
     }
     return fmt.comptimePrint("[unsupported ({s})]", .{@typeName(DataT)});
 }

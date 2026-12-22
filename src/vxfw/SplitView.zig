@@ -313,6 +313,7 @@ const TestScreen = struct {
         self.mouse.deinit(std.testing.allocator);
         self.ctx.cmds.deinit(std.testing.allocator);
         self.arena.deinit();
+        self.* = undefined;
     }
 
     fn draw(self: *TestScreen) !vxfw.Surface {

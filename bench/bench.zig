@@ -68,7 +68,7 @@ pub fn main(init: std.process.Init) !void {
     defer init_writer.deinit();
     defer vx.deinit(allocator, &init_writer.writer);
 
-    const winsize = vaxis.Winsize{ .rows = 24, .cols = 80, .x_pixel = 0, .y_pixel = 0 };
+    const winsize: vaxis.Winsize = .{ .rows = 24, .cols = 80, .x_pixel = 0, .y_pixel = 0 };
     try vx.resize(allocator, &init_writer.writer, winsize);
 
     const stdout_file: std.Io.File = .stdout();
