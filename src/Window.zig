@@ -235,6 +235,25 @@ pub fn fill(self: Window, cell: Cell) void {
     }
 }
 
+/// Replaces the default foreground and background colors of the window's cells
+pub fn replaceDefaultColors(self: Window, fg: Cell.Color, bg: Cell.Color) void {
+    if (fg == .default and bg == .default) return;
+    const top: usize = @intCast(@max(0, self.y_off, @as(i32, self.y_off) - self.parent_y_off));
+    const left: usize = @intCast(@max(0, self.x_off, @as(i32, self.x_off) - self.parent_x_off));
+    const bottom = @min(@as(i32, self.y_off) + self.height, self.screen.height);
+    const right = @min(@as(i32, self.x_off) + self.width, self.screen.width);
+    if (left >= right) return;
+    var row = top;
+    while (row < bottom) : (row += 1) {
+        for (self.screen.buf[row * self.screen.width ..][left..@intCast(right)]) |*cell| {
+            if (cell.style.fg == .default) cell.style.fg = fg;
+            if (cell.style.bg == .default) cell.style.bg = bg;
+            // render treats all default cells as equal
+            cell.default = false;
+        }
+    }
+}
+
 /// hide the cursor
 pub fn hideCursor(self: Window) void {
     self.screen.cursor_vis = false;
@@ -544,6 +563,42 @@ pub fn hasMouse(win: Window, mouse: ?Mouse) ?Mouse {
         event.col < (win.x_off + win.width) and
         event.row >= win.y_off and
         event.row < (win.y_off + win.height)) return event else return null;
+}
+
+test "Window replaceDefaultColors" {
+    var screen = try Screen.init(std.testing.allocator, .{ .rows = 4, .cols = 5, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(std.testing.allocator);
+    const root: Window = .{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = 5, .height = 4, .screen = &screen };
+    const fg: Cell.Color = .{ .index = 1 };
+    const bg: Cell.Color = .{ .rgb = .{ 1, 2, 3 } };
+    const set: Cell.Color = .{ .index = 9 };
+    const wins = [_]Window{
+        root,
+        root.child(.{ .x_off = 1, .y_off = 1, .width = 2, .height = 2 }),
+        root.child(.{ .x_off = 3, .y_off = 3, .width = 9, .height = 9 }),
+        root.child(.{ .x_off = -2, .y_off = -1, .width = 4, .height = 3 }),
+        root.child(.{ .x_off = 1, .y_off = 1 }).child(.{ .x_off = -2, .y_off = -2, .width = 4, .height = 3 }),
+        root.child(.{ .x_off = 7, .y_off = 0 }),
+    };
+    for (wins) |win| {
+        screen.clear();
+        root.writeCell(1, 1, .{ .style = .{ .fg = set }, .default = true });
+        var want: [20]bool = @splat(false);
+        for (0..win.height) |row| for (0..win.width) |col| {
+            const x = @as(i32, win.x_off) + @as(i32, @intCast(col));
+            const y = @as(i32, win.y_off) + @as(i32, @intCast(row));
+            if (win.readCell(@intCast(col), @intCast(row)) == null) continue;
+            if (@as(i32, @intCast(col)) + win.parent_x_off < 0 or @as(i32, @intCast(row)) + win.parent_y_off < 0) continue;
+            want[@intCast(y * 5 + x)] = true;
+        };
+        win.replaceDefaultColors(fg, bg);
+        for (screen.buf, want, 0..) |cell, inside, i| {
+            const own_fg: Cell.Color = if (i == 6) set else .default;
+            try std.testing.expectEqual(if (inside and i != 6) fg else own_fg, cell.style.fg);
+            try std.testing.expectEqual(if (inside) bg else .default, cell.style.bg);
+            if (inside) try std.testing.expect(!cell.default);
+        }
+    }
 }
 
 test "Window size set" {
