@@ -693,9 +693,11 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         }
     };
 
-    // Reset skip flag on all last_screen cells
-    for (self.screen_last.buf) |*last_cell| {
-        last_cell.skip = false;
+    if (self.screen_last.has_skips) {
+        for (self.screen_last.buf) |*last_cell| {
+            last_cell.skip = false;
+        }
+        self.screen_last.has_skips = false;
     }
 
     if (self.refresh or !self.state.alt_screen) {
@@ -761,6 +763,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
                     if (covered_row == 0 and covered_col == 0) continue;
                     const covered = &self.screen_last.buf[(row + covered_row) * self.screen_last.width + col + covered_col];
                     covered.skip = true;
+                    self.screen_last.has_skips = true;
                     // Draw the cell again once nothing covers it
                     covered.skipped = true;
                 }
