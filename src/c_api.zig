@@ -280,6 +280,7 @@ pub const CTransmit = extern struct {
     quiet: u8,
     number: u32,
     id: u32,
+    batch: bool,
 };
 pub const CFrame = extern struct {
     source: i32,
@@ -327,6 +328,7 @@ pub const CImageDelete = extern struct {
     row: u16,
     z: i32,
     free_data: bool,
+    batch: bool,
 };
 pub const CPlaceRelative = extern struct {
     parent_id: u32,
@@ -1262,6 +1264,7 @@ pub fn runtime_add_frame(runtime: ?*CRuntime, image: ?*const CImage, frame: ?*co
         .quiet = 1,
         .number = 0,
         .id = 0,
+        .batch = false,
     }) orelse return .err_invalid;
     r.vx.?.addFrame(r.allocator.get(), r.tty.tty.?.writer(), i.image, args.source, .{
         .format = args.opts.format,
@@ -1353,16 +1356,17 @@ fn transmitArgs(t: CTransmit) ?struct { source: Vaxis.TransmitSource, opts: Vaxi
             .quiet = @fromBackingInt(@intCast(t.quiet)),
             .number = if (t.number == 0) null else t.number,
             .id = if (t.id == 0) null else t.id,
+            .batch = t.batch,
         },
     };
 }
 
 test "transmitArgs" {
     const path = "/tmp/x";
-    const base: CTransmit = .{ .source = 2, .data = path, .length = path.len, .size = 10, .offset = 0, .format = 1, .width = 3, .height = 2, .compress = false, .transient = true, .quiet = 1, .number = 0, .id = 0 };
+    const base: CTransmit = .{ .source = 2, .data = path, .length = path.len, .size = 10, .offset = 0, .format = 1, .width = 3, .height = 2, .compress = false, .transient = true, .quiet = 1, .number = 0, .id = 0, .batch = true };
     const args = transmitArgs(base).?;
     try testing.expectEqualDeep(Vaxis.TransmitSource{ .file = .{ .path = path, .size = 10 } }, args.source);
-    try testing.expectEqualDeep(Vaxis.TransmitOptions{ .format = .rgba, .width = 3, .height = 2, .transient = true }, args.opts);
+    try testing.expectEqualDeep(Vaxis.TransmitOptions{ .format = .rgba, .width = 3, .height = 2, .transient = true, .batch = true }, args.opts);
     var t = base;
     t.source = 0;
     try testing.expectEqualDeep(Vaxis.TransmitSource{ .bytes = path }, transmitArgs(t).?.source);
@@ -1402,7 +1406,7 @@ pub fn runtime_delete_images(runtime: ?*CRuntime, del: ?*const CImageDelete) cal
     const r = runtime orelse return .err_invalid;
     const d = del orelse return .err_invalid;
     const target = deleteTarget(d.*) orelse return .err_invalid;
-    r.vx.?.deleteImages(r.tty.tty.?.writer(), target, .{ .free = d.free_data }) catch return .err_io;
+    r.vx.?.deleteImages(r.tty.tty.?.writer(), target, .{ .free = d.free_data, .batch = d.batch }) catch return .err_io;
     return .ok;
 }
 
@@ -1441,7 +1445,7 @@ fn deleteTarget(d: CImageDelete) ?Vaxis.DeleteTarget {
 }
 
 test "deleteTarget" {
-    const base: CImageDelete = .{ .target = 0, .id = 5, .last_id = 9, .placement_id = 0, .col = 1, .row = 2, .z = -3, .free_data = false };
+    const base: CImageDelete = .{ .target = 0, .id = 5, .last_id = 9, .placement_id = 0, .col = 1, .row = 2, .z = -3, .free_data = false, .batch = false };
     var d = base;
     d.target = 1;
     try testing.expectEqualDeep(Vaxis.DeleteTarget{ .image = .{ .id = 5 } }, deleteTarget(d).?);
