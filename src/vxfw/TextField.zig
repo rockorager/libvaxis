@@ -1,16 +1,15 @@
 const std = @import("std");
-const uucode = @import("uucode");
-const vaxis = @import("../main.zig");
-
-const vxfw = @import("vxfw.zig");
-
 const assert = std.debug.assert;
-
 const Allocator = std.mem.Allocator;
-const Key = vaxis.Key;
+
+const uucode = @import("uucode");
+
+const vaxis = @import("../main.zig");
 const Cell = vaxis.Cell;
-const Window = vaxis.Window;
+const Key = vaxis.Key;
 const unicode = vaxis.unicode;
+const Window = vaxis.Window;
+const vxfw = @import("vxfw.zig");
 
 const TextField = @This();
 

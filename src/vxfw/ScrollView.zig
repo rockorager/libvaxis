@@ -1,10 +1,8 @@
 const std = @import("std");
-const vaxis = @import("../main.zig");
-
 const assert = std.debug.assert;
-
 const Allocator = std.mem.Allocator;
 
+const vaxis = @import("../main.zig");
 const Text = @import("Text.zig");
 const vxfw = @import("vxfw.zig");
 

@@ -1,9 +1,11 @@
 //! An ANSI VT Parser
-const Parser = @This();
 
 const std = @import("std");
 const Reader = std.Io.Reader;
+
 const ansi = @import("ansi.zig");
+
+const Parser = @This();
 
 /// A terminal event
 pub const Event = union(enum) {

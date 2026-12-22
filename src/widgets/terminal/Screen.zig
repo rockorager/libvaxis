@@ -1,7 +1,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
-const vaxis = @import("../../main.zig");
 
+const vaxis = @import("../../main.zig");
 const ansi = @import("ansi.zig");
 
 const log = std.log.scoped(.vaxis_terminal);

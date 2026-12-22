@@ -2,11 +2,11 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 const GraphemeCache = @import("GraphemeCache.zig");
+const vaxis = @import("main.zig");
+const Tty = vaxis.Tty;
 const Parser = @import("Parser.zig");
 const Queue = @import("queue.zig").Queue;
 const tty_mod = @import("tty.zig");
-const vaxis = @import("main.zig");
-const Tty = vaxis.Tty;
 const Vaxis = @import("Vaxis.zig");
 
 const log = std.log.scoped(.vaxis);

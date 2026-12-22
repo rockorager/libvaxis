@@ -1,10 +1,12 @@
 const std = @import("std");
-const uucode = @import("uucode");
 const assert = std.debug.assert;
-const Key = @import("../Key.zig");
+
+const uucode = @import("uucode");
+
 const Cell = @import("../Cell.zig");
-const Window = @import("../Window.zig");
+const Key = @import("../Key.zig");
 const unicode = @import("../unicode.zig");
+const Window = @import("../Window.zig");
 
 const TextInput = @This();
 

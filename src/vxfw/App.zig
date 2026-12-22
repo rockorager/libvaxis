@@ -1,10 +1,9 @@
 const std = @import("std");
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+
 const vaxis = @import("../main.zig");
 const vxfw = @import("vxfw.zig");
-
-const assert = std.debug.assert;
-
-const Allocator = std.mem.Allocator;
 
 const EventLoop = vaxis.Loop(vxfw.Event);
 const Widget = vxfw.Widget;

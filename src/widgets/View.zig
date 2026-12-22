@@ -3,13 +3,12 @@
 const std = @import("std");
 const mem = std.mem;
 
-const View = @This();
-
+const Cell = @import("../Cell.zig");
 const gw = @import("../gwidth.zig");
-
 const Screen = @import("../Screen.zig");
 const Window = @import("../Window.zig");
-const Cell = @import("../Cell.zig");
+
+const View = @This();
 
 /// View Allocator
 alloc: mem.Allocator,

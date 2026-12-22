@@ -1,32 +1,29 @@
 const std = @import("std");
-const builtin = @import("builtin");
 const atomic = std.atomic;
 const base64Encoder = std.base64.standard.Encoder;
+const assert = std.debug.assert;
+const builtin = @import("builtin");
 
 const Cell = @import("Cell.zig");
+const Hyperlink = Cell.Hyperlink;
+const Style = Cell.Style;
+const clipboard = @import("clipboard.zig");
+const ctlseqs = @import("ctlseqs.zig");
+const kitty = @import("graphics/kitty.zig");
+const gwidth = @import("gwidth.zig");
 const Image = @import("Image.zig");
+const ImageTracker = @import("ImageTracker.zig");
 const InternalScreen = @import("InternalScreen.zig");
 const Key = @import("Key.zig");
+const KittyFlags = Key.KittyFlags;
+const Winsize = @import("main.zig").Winsize;
 const Mouse = @import("Mouse.zig");
+const Shape = Mouse.Shape;
 const CursorPositionRequests = @import("Parser.zig").CursorPositionRequests;
-const ImageTracker = @import("ImageTracker.zig");
 const Screen = @import("Screen.zig");
 const Cursor = Screen.Cursor;
 const unicode = @import("unicode.zig");
 const Window = @import("Window.zig");
-
-const Hyperlink = Cell.Hyperlink;
-const KittyFlags = Key.KittyFlags;
-const Shape = Mouse.Shape;
-const Style = Cell.Style;
-const Winsize = @import("main.zig").Winsize;
-const clipboard = @import("clipboard.zig");
-
-const ctlseqs = @import("ctlseqs.zig");
-const gwidth = @import("gwidth.zig");
-const kitty = @import("graphics/kitty.zig");
-
-const assert = std.debug.assert;
 
 const Vaxis = @This();
 

@@ -2,12 +2,13 @@
 //! (https://sw.kovidgoyal.net/kitty/text-sizing-protocol/)
 
 const std = @import("std");
-const vaxis = @import("vaxis");
-const harness = @import("harness.zig");
 
+const vaxis = @import("vaxis");
+const Cell = vaxis.Cell;
+
+const harness = @import("harness.zig");
 const Harness = harness.Harness;
 const Result = harness.Result;
-const Cell = vaxis.Cell;
 
 pub fn main(init: std.process.Init) !u8 {
     return harness.run(init, &checks);

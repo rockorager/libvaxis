@@ -1,9 +1,9 @@
 const std = @import("std");
+
 const vaxis = @import("vaxis");
 const vxfw = vaxis.vxfw;
-
-const Text = vxfw.Text;
 const ListView = vxfw.ListView;
+const Text = vxfw.Text;
 const Widget = vxfw.Widget;
 
 const Model = struct {

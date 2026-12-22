@@ -1,4 +1,5 @@
 const std = @import("std");
+
 const uucode = @import("uucode");
 
 // Old API-compatible Grapheme value

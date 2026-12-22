@@ -1,11 +1,10 @@
 //! Tracks images owned by the terminal, by their reserved ids
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
 
 const Cell = @import("Cell.zig");
 const kitty = @import("graphics/kitty.zig");
-
-const Allocator = std.mem.Allocator;
 
 const ImageTracker = @This();
 

@@ -1,6 +1,7 @@
 const std = @import("std");
-const unicode = std.unicode;
 const testing = std.testing;
+const unicode = std.unicode;
+
 const uucode = @import("uucode");
 
 /// the method to use when calculating the width of a grapheme

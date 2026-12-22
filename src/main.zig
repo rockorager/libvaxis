@@ -1,38 +1,33 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-pub const tty = @import("tty.zig");
-
-pub const Vaxis = @import("Vaxis.zig");
-
+pub const Cell = @import("Cell.zig");
+pub const Color = Cell.Color;
+pub const Segment = Cell.Segment;
+pub const Style = Cell.Style;
+pub const clipboard = @import("clipboard.zig");
+pub const ctlseqs = @import("ctlseqs.zig");
+pub const Event = @import("event.zig").Event;
+pub const GraphemeCache = @import("GraphemeCache.zig");
+pub const graphics = @import("graphics.zig");
+pub const gwidth = @import("gwidth.zig");
+pub const Image = @import("Image.zig");
+pub const AllocatingScreen = @import("InternalScreen.zig");
+pub const Key = @import("Key.zig");
 pub const loop = @import("Loop.zig");
 pub const Loop = loop.Loop;
-
-pub const Queue = @import("queue.zig").Queue;
-pub const Key = @import("Key.zig");
-pub const Cell = @import("Cell.zig");
-pub const Segment = Cell.Segment;
-pub const PrintOptions = Window.PrintOptions;
-pub const Style = Cell.Style;
-pub const Color = Cell.Color;
-pub const Image = @import("Image.zig");
 pub const Mouse = @import("Mouse.zig");
-pub const Screen = @import("Screen.zig");
-pub const AllocatingScreen = @import("InternalScreen.zig");
 pub const Parser = @import("Parser.zig");
-pub const Window = @import("Window.zig");
-pub const widgets = @import("widgets.zig");
-pub const gwidth = @import("gwidth.zig");
-pub const ctlseqs = @import("ctlseqs.zig");
-pub const GraphemeCache = @import("GraphemeCache.zig");
-pub const Event = @import("event.zig").Event;
-pub const clipboard = @import("clipboard.zig");
-pub const graphics = @import("graphics.zig");
-pub const unicode = @import("unicode.zig");
-
-pub const vxfw = @import("vxfw/vxfw.zig");
-
+pub const Queue = @import("queue.zig").Queue;
+pub const Screen = @import("Screen.zig");
+pub const tty = @import("tty.zig");
 pub const Tty = tty.Tty;
+pub const unicode = @import("unicode.zig");
+pub const Vaxis = @import("Vaxis.zig");
+pub const vxfw = @import("vxfw/vxfw.zig");
+pub const widgets = @import("widgets.zig");
+pub const Window = @import("Window.zig");
+pub const PrintOptions = Window.PrintOptions;
 
 /// The size of the terminal screen
 pub const Winsize = struct {

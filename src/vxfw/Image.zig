@@ -7,10 +7,9 @@
 //! slices to the window and to the surfaces above them.
 
 const std = @import("std");
-const vaxis = @import("../main.zig");
-
 const Allocator = std.mem.Allocator;
 
+const vaxis = @import("../main.zig");
 const vxfw = @import("vxfw.zig");
 
 const Image = @This();

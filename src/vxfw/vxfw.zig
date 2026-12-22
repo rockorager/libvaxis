@@ -1,11 +1,9 @@
 const std = @import("std");
-const vaxis = @import("../main.zig");
-
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
 const testing = std.testing;
 
-const assert = std.debug.assert;
-
-const Allocator = std.mem.Allocator;
+const vaxis = @import("../main.zig");
 
 pub const App = @import("App.zig");
 pub const MouseHandler = @import("MouseHandler.zig");

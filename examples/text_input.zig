@@ -1,8 +1,9 @@
 const std = @import("std");
+
 const vaxis = @import("vaxis");
 const Cell = vaxis.Cell;
-const TextInput = vaxis.widgets.TextInput;
 const border = vaxis.widgets.border;
+const TextInput = vaxis.widgets.TextInput;
 
 const log = std.log.scoped(.main);
 

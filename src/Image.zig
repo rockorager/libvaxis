@@ -3,8 +3,8 @@ const fmt = std.fmt;
 const math = std.math;
 
 const Cell = @import("Cell.zig");
-const Window = @import("Window.zig");
 const kitty = @import("graphics/kitty.zig");
+const Window = @import("Window.zig");
 
 const Image = @This();
 

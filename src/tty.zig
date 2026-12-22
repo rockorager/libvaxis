@@ -1,12 +1,10 @@
 const std = @import("std");
+const windows = std.os.windows;
+const posix = std.posix;
 const builtin = @import("builtin");
 
 const vaxis = @import("main.zig");
-
 const ctlseqs = vaxis.ctlseqs;
-const posix = std.posix;
-const windows = std.os.windows;
-
 const Event = vaxis.Event;
 const Key = vaxis.Key;
 const Mouse = vaxis.Mouse;

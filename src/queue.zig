@@ -1,6 +1,6 @@
 const std = @import("std");
-const assert = std.debug.assert;
 const atomic = std.atomic;
+const assert = std.debug.assert;
 
 /// Thread safe. Fixed size. Blocking push and pop.
 pub fn Queue(
