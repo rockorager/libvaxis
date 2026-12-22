@@ -289,7 +289,14 @@ fn malformedInput(err: anyerror) bool {
 }
 
 // Use return on the self.postEvent's so it can either return error union or void
-pub fn handleEventGeneric(self: anytype, vx: *Vaxis, cache: *GraphemeCache, Event: type, event: anytype, paste_allocator: ?std.mem.Allocator) !void {
+pub fn handleEventGeneric(
+    self: anytype,
+    vx: *Vaxis,
+    cache: *GraphemeCache,
+    Event: type,
+    event: anytype,
+    paste_allocator: ?std.mem.Allocator,
+) !void {
     switch (event) {
         .cursor_position => {
             // Capability probe answers never get here: the parser claims them
@@ -630,7 +637,8 @@ test "cursor queries deliver reports without interfering with capability probes"
 
     // Expired cursor queries must not block capability discovery indefinitely.
     try vx.queryCursorPosition(&writer.writer);
-    vx.cursor_position_requests.last_request_at = vx.cursor_position_requests.last_request_at.subDuration(.fromSeconds(2));
+    const requests = &vx.cursor_position_requests;
+    requests.last_request_at = requests.last_request_at.subDuration(.fromSeconds(2));
     // A fresh query registers the two probe reports, so they are accounted for
     // instead of being inferred from a misparsed F3.
     try vx.queryTerminalSend(tty.writer());
@@ -697,7 +705,8 @@ test "a late probe report is still claimed" {
     // The terminal takes longer than the one-second request expiry to answer.
     // While the query window is open the probe requests do not expire, so the
     // parser still claims both answers instead of returning Shift+F3 and Alt+F3.
-    vx.cursor_position_requests.last_request_at = vx.cursor_position_requests.last_request_at.subDuration(.fromMilliseconds(1500));
+    const requests = &vx.cursor_position_requests;
+    requests.last_request_at = requests.last_request_at.subDuration(.fromMilliseconds(1500));
     for ([_][]const u8{ "\x1b[1;2R", "\x1b[1;3R" }) |input| {
         const report = try parser.parse(input, null);
         try testing.expectEqual(@as(?vaxis.Event, null), report.event);
@@ -763,7 +772,10 @@ test "graphics replies reach apps that ask for them" {
 
     var loop: Loop(vaxis.Event) = .init(testing.io, &tty, &vx);
     try handleEventGeneric(&loop, &vx, &cache, vaxis.Event, reply, null);
-    try testing.expectEqual(vaxis.Event{ .graphics_reply = .{ .image_id = 9, .err = .not_found } }, (try loop.tryEvent()).?);
+    try testing.expectEqual(
+        vaxis.Event{ .graphics_reply = .{ .image_id = 9, .err = .not_found } },
+        (try loop.tryEvent()).?,
+    );
 
     const KeysOnly = union(enum) { key_press: vaxis.Key };
     var keys_only: Loop(KeysOnly) = .init(testing.io, &tty, &vx);
@@ -825,7 +837,14 @@ test "paste dispatch transfers or frees clipboard text" {
 
     const KeyEvent = union(enum) { key_press: vaxis.Key };
     var keys: Loop(KeyEvent) = .init(testing.io, &tty, &vx);
-    try handleEventGeneric(&keys, &vx, &cache, KeyEvent, @as(vaxis.Event, .{ .paste = try testing.allocator.dupe(u8, "ignored") }), testing.allocator);
+    try handleEventGeneric(
+        &keys,
+        &vx,
+        &cache,
+        KeyEvent,
+        @as(vaxis.Event, .{ .paste = try testing.allocator.dupe(u8, "ignored") }),
+        testing.allocator,
+    );
     try testing.expectEqual(@as(?KeyEvent, null), try keys.tryEvent());
 }
 
@@ -838,7 +857,13 @@ test "read retries back off, cap attempts, and reject permanent errors" {
     }
     try testing.expectError(error.InputInterrupted, retry.delay(error.InputInterrupted));
     retry = .{};
-    for ([_]anyerror{ error.Canceled, error.AccessDenied, error.InvalidHandle, error.OutOfMemory, error.EndOfStream }) |err| {
+    for ([_]anyerror{
+        error.Canceled,
+        error.AccessDenied,
+        error.InvalidHandle,
+        error.OutOfMemory,
+        error.EndOfStream,
+    }) |err| {
         try testing.expectError(err, retry.delay(err));
     }
     try testing.expectEqual(0, retry.attempts);

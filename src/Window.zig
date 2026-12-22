@@ -441,7 +441,9 @@ pub fn print(self: Window, segments: []const Segment, opts: PrintOptions) PrintR
                                     // Style boundaries do not start a new word.
                                     var width = self.gwidth(word);
                                     // A line that ends in a break does not continue into the next segment.
-                                    if (!line_iter.has_break and word.ptr + word.len == segment.text.ptr + segment.text.len) {
+                                    if (!line_iter.has_break and
+                                        word.ptr + word.len == segment.text.ptr + segment.text.len)
+                                    {
                                         for (segments[segment_index + 1 ..]) |next| {
                                             const end = wordLen(next.text);
                                             width +|= self.gwidth(next.text[0..end]);
@@ -568,7 +570,15 @@ pub fn hasMouse(win: Window, mouse: ?Mouse) ?Mouse {
 test "Window replaceDefaultColors" {
     var screen = try Screen.init(std.testing.allocator, .{ .rows = 4, .cols = 5, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(std.testing.allocator);
-    const root: Window = .{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = 5, .height = 4, .screen = &screen };
+    const root: Window = .{
+        .x_off = 0,
+        .y_off = 0,
+        .parent_x_off = 0,
+        .parent_y_off = 0,
+        .width = 5,
+        .height = 4,
+        .screen = &screen,
+    };
     const fg: Cell.Color = .{ .index = 1 };
     const bg: Cell.Color = .{ .rgb = .{ 1, 2, 3 } };
     const set: Cell.Color = .{ .index = 9 };
@@ -588,7 +598,10 @@ test "Window replaceDefaultColors" {
             const x = @as(i32, win.x_off) + @as(i32, @intCast(col));
             const y = @as(i32, win.y_off) + @as(i32, @intCast(row));
             if (win.readCell(@intCast(col), @intCast(row)) == null) continue;
-            if (@as(i32, @intCast(col)) + win.parent_x_off < 0 or @as(i32, @intCast(row)) + win.parent_y_off < 0) continue;
+            if (@as(
+                i32,
+                @intCast(col),
+            ) + win.parent_x_off < 0 or @as(i32, @intCast(row)) + win.parent_y_off < 0) continue;
             want[@intCast(y * 5 + x)] = true;
         };
         win.replaceDefaultColors(fg, bg);
@@ -1012,7 +1025,15 @@ test "print: wide graphemes move intact to the next row" {
     var screen = try Screen.init(std.testing.allocator, .{ .cols = 4, .rows = 3, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(std.testing.allocator);
     screen.width_method = .unicode;
-    const win: Window = .{ .width = 4, .height = 3, .screen = &screen, .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0 };
+    const win: Window = .{
+        .width = 4,
+        .height = 3,
+        .screen = &screen,
+        .x_off = 0,
+        .y_off = 0,
+        .parent_x_off = 0,
+        .parent_y_off = 0,
+    };
     for ([_]PrintOptions{ .{ .wrap = .grapheme }, .{ .wrap = .word } }) |opts| {
         screen.clear();
         const result = win.print(&.{.{ .text = "abc界x" }}, opts);
@@ -1028,7 +1049,15 @@ test "print: a full-width word wraps as one word across style boundaries" {
     var screen = try Screen.init(std.testing.allocator, .{ .cols = 4, .rows = 3, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(std.testing.allocator);
     screen.width_method = .unicode;
-    const win: Window = .{ .width = 4, .height = 3, .screen = &screen, .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0 };
+    const win: Window = .{
+        .width = 4,
+        .height = 3,
+        .screen = &screen,
+        .x_off = 0,
+        .y_off = 0,
+        .parent_x_off = 0,
+        .parent_y_off = 0,
+    };
     const cases = [_][]const Segment{
         &.{.{ .text = "a bcde" }},
         &.{ .{ .text = "a b" }, .{ .text = "cd", .style = .{ .bold = true } }, .{ .text = "e" } },
@@ -1052,7 +1081,15 @@ test "print: word wrap skips soft-wrap whitespace and looks ahead only within a 
     defer screen.deinit(std.testing.allocator);
     screen.width_method = .unicode;
     // Whitespace after a full last row is dropped, not overflow; a word still overflows.
-    const one_row: Window = .{ .width = 4, .height = 1, .screen = &screen, .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0 };
+    const one_row: Window = .{
+        .width = 4,
+        .height = 1,
+        .screen = &screen,
+        .x_off = 0,
+        .y_off = 0,
+        .parent_x_off = 0,
+        .parent_y_off = 0,
+    };
     const cases = [_]struct { []const Segment, bool }{
         .{ &.{.{ .text = "abcd " }}, false },
         .{ &.{ .{ .text = "abcd" }, .{ .text = " " } }, false },
@@ -1067,11 +1104,25 @@ test "print: word wrap skips soft-wrap whitespace and looks ahead only within a 
         }
     }
     // Whitespace that reaches the edge itself wraps softly too.
-    try std.testing.expectEqual(PrintResult{ .row = 1, .col = 0, .overflow = false }, one_row.print(&.{ .{ .text = "abc  " }, .{ .text = " " } }, .{ .wrap = .word }));
-    try std.testing.expectEqual(PrintResult{ .row = 1, .col = 0, .overflow = true }, one_row.print(&.{ .{ .text = "abc  " }, .{ .text = "e" } }, .{ .wrap = .word }));
+    try std.testing.expectEqual(
+        PrintResult{ .row = 1, .col = 0, .overflow = false },
+        one_row.print(&.{ .{ .text = "abc  " }, .{ .text = " " } }, .{ .wrap = .word }),
+    );
+    try std.testing.expectEqual(
+        PrintResult{ .row = 1, .col = 0, .overflow = true },
+        one_row.print(&.{ .{ .text = "abc  " }, .{ .text = "e" } }, .{ .wrap = .word }),
+    );
     // "cd" ends its segment on a line after a break, so "ef" starts a new row and is not part of it.
     screen.clear();
-    const win: Window = .{ .width = 5, .height = 3, .screen = &screen, .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0 };
+    const win: Window = .{
+        .width = 5,
+        .height = 3,
+        .screen = &screen,
+        .x_off = 0,
+        .y_off = 0,
+        .parent_x_off = 0,
+        .parent_y_off = 0,
+    };
     const result = win.print(&.{ .{ .text = "ab\nx cd" }, .{ .text = "ef" } }, .{ .wrap = .word });
     try std.testing.expectEqual(PrintResult{ .row = 2, .col = 2, .overflow = false }, result);
     try std.testing.expectEqualStrings("b", screen.readCell(1, 0).?.char.grapheme);
@@ -1084,7 +1135,15 @@ test "print: word wrap skips soft-wrap whitespace and looks ahead only within a 
 
 test "print: coordinate boundaries wrap wide clusters and clip beyond the window" {
     var screen: Screen = .{ .width_method = .unicode };
-    var win: Window = .{ .width = 65_535, .height = 2, .screen = &screen, .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0 };
+    var win: Window = .{
+        .width = 65_535,
+        .height = 2,
+        .screen = &screen,
+        .x_off = 0,
+        .y_off = 0,
+        .parent_x_off = 0,
+        .parent_y_off = 0,
+    };
     for ([_]PrintOptions{ .{ .wrap = .grapheme }, .{ .wrap = .word } }) |mode| {
         var opts = mode;
         opts.commit = false;
@@ -1105,8 +1164,14 @@ test "print: coordinate boundaries wrap wide clusters and clip beyond the window
         opts.commit = false;
         opts.col_offset = 65_534;
         opts.row_offset = 65_534;
-        try std.testing.expectEqual(PrintResult{ .row = 65_535, .col = 0, .overflow = false }, win.print(&.{.{ .text = "x" }}, opts));
-        try std.testing.expectEqual(PrintResult{ .row = 65_535, .col = 0, .overflow = true }, win.print(&.{.{ .text = "x\n\nx" }}, opts));
+        try std.testing.expectEqual(
+            PrintResult{ .row = 65_535, .col = 0, .overflow = false },
+            win.print(&.{.{ .text = "x" }}, opts),
+        );
+        try std.testing.expectEqual(
+            PrintResult{ .row = 65_535, .col = 0, .overflow = true },
+            win.print(&.{.{ .text = "x\n\nx" }}, opts),
+        );
     }
 }
 
@@ -1116,23 +1181,48 @@ test "print: coordinate boundaries split a long word at a wide cluster" {
     @memset(text[0..65_534], 'a');
     @memcpy(text[65_534..], "界z");
     var screen: Screen = .{ .width_method = .unicode };
-    const win: Window = .{ .width = 65_535, .height = 2, .screen = &screen, .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0 };
+    const win: Window = .{
+        .width = 65_535,
+        .height = 2,
+        .screen = &screen,
+        .x_off = 0,
+        .y_off = 0,
+        .parent_x_off = 0,
+        .parent_y_off = 0,
+    };
     for ([_]PrintOptions{ .{ .wrap = .grapheme }, .{ .wrap = .word } }) |mode| {
         var opts = mode;
         opts.commit = false;
-        try std.testing.expectEqual(PrintResult{ .row = 1, .col = 3, .overflow = false }, win.print(&.{.{ .text = text }}, opts));
+        try std.testing.expectEqual(
+            PrintResult{ .row = 1, .col = 3, .overflow = false },
+            win.print(&.{.{ .text = text }}, opts),
+        );
     }
 }
 
 test "print: coordinate boundaries on empty windows" {
     var screen: Screen = .{ .width_method = .unicode };
     for ([_][2]u16{ .{ 0, 1 }, .{ 1, 0 }, .{ 0, 0 } }) |size| {
-        const win: Window = .{ .width = size[0], .height = size[1], .screen = &screen, .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0 };
+        const win: Window = .{
+            .width = size[0],
+            .height = size[1],
+            .screen = &screen,
+            .x_off = 0,
+            .y_off = 0,
+            .parent_x_off = 0,
+            .parent_y_off = 0,
+        };
         for ([_]PrintOptions{ .{ .wrap = .grapheme }, .{ .wrap = .word }, .{ .wrap = .none } }) |mode| {
             var opts = mode;
             opts.commit = false;
-            try std.testing.expectEqual(PrintResult{ .row = 0, .col = 0, .overflow = false }, win.print(&.{.{ .text = "" }}, opts));
-            try std.testing.expectEqual(PrintResult{ .row = 0, .col = 0, .overflow = true }, win.print(&.{.{ .text = "界" }}, opts));
+            try std.testing.expectEqual(
+                PrintResult{ .row = 0, .col = 0, .overflow = false },
+                win.print(&.{.{ .text = "" }}, opts),
+            );
+            try std.testing.expectEqual(
+                PrintResult{ .row = 0, .col = 0, .overflow = true },
+                win.print(&.{.{ .text = "界" }}, opts),
+            );
         }
     }
 }

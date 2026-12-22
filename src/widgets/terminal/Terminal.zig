@@ -519,7 +519,8 @@ fn _run(self: *Terminal) !void {
                         self.back_screen.cursor.pending_wrap = false;
                         var iter = seq.iterator(u16);
                         const n = iter.next() orelse 1;
-                        const start = self.back_screen.cursor.row * self.back_screen.width + self.back_screen.cursor.col;
+                        const cursor = self.back_screen.cursor;
+                        const start = cursor.row * self.back_screen.width + cursor.col;
                         const end = @max(
                             self.back_screen.cursor.row * self.back_screen.width + self.back_screen.width,
                             n,

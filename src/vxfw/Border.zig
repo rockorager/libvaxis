@@ -97,19 +97,43 @@ pub fn draw(self: *const Border, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Sur
     var col: u16 = 0;
     while (col < size.width) : (col += 1) {
         if (sides.top) surf.writeCell(col, 0, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = self.style });
-        if (sides.bottom) surf.writeCell(col, bottom_edge, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = self.style });
+        if (sides.bottom) surf.writeCell(
+            col,
+            bottom_edge,
+            .{ .char = .{ .grapheme = "─", .width = 1 }, .style = self.style },
+        );
     }
 
     var row: u16 = 0;
     while (row < size.height) : (row += 1) {
         if (sides.left) surf.writeCell(0, row, .{ .char = .{ .grapheme = "│", .width = 1 }, .style = self.style });
-        if (sides.right) surf.writeCell(right_edge, row, .{ .char = .{ .grapheme = "│", .width = 1 }, .style = self.style });
+        if (sides.right) surf.writeCell(
+            right_edge,
+            row,
+            .{ .char = .{ .grapheme = "│", .width = 1 }, .style = self.style },
+        );
     }
 
-    if (sides.top and sides.left) surf.writeCell(0, 0, .{ .char = .{ .grapheme = "╭", .width = 1 }, .style = self.style });
-    if (sides.top and sides.right) surf.writeCell(right_edge, 0, .{ .char = .{ .grapheme = "╮", .width = 1 }, .style = self.style });
-    if (sides.bottom and sides.right) surf.writeCell(right_edge, bottom_edge, .{ .char = .{ .grapheme = "╯", .width = 1 }, .style = self.style });
-    if (sides.bottom and sides.left) surf.writeCell(0, bottom_edge, .{ .char = .{ .grapheme = "╰", .width = 1 }, .style = self.style });
+    if (sides.top and sides.left) surf.writeCell(
+        0,
+        0,
+        .{ .char = .{ .grapheme = "╭", .width = 1 }, .style = self.style },
+    );
+    if (sides.top and sides.right) surf.writeCell(
+        right_edge,
+        0,
+        .{ .char = .{ .grapheme = "╮", .width = 1 }, .style = self.style },
+    );
+    if (sides.bottom and sides.right) surf.writeCell(
+        right_edge,
+        bottom_edge,
+        .{ .char = .{ .grapheme = "╯", .width = 1 }, .style = self.style },
+    );
+    if (sides.bottom and sides.left) surf.writeCell(
+        0,
+        bottom_edge,
+        .{ .char = .{ .grapheme = "╰", .width = 1 }, .style = self.style },
+    );
 
     // Add border labels
     for (self.labels) |label| {

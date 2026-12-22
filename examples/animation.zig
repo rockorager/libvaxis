@@ -38,7 +38,13 @@ pub fn main(init: std.process.Init) !void {
         if (step == 0)
             img = try vx.transmitImage(alloc, tty.writer(), &pixels, size, size, .rgba)
         else
-            try vx.addFrame(alloc, tty.writer(), img, .{ .bytes = &pixels }, .{ .format = .rgba, .width = size, .height = size, .gap = 80 });
+            try vx.addFrame(
+                alloc,
+                tty.writer(),
+                img,
+                .{ .bytes = &pixels },
+                .{ .format = .rgba, .width = size, .height = size, .gap = 80 },
+            );
     }
     defer vx.freeImage(tty.writer(), img.id);
     try vx.animate(tty.writer(), img, .{ .frame = 1, .gap = 80 }, .{});

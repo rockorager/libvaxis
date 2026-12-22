@@ -50,7 +50,11 @@ fn expectCursor(h: *Harness, row: u16, col: u16, seq: []const u8, want: vaxis.Sc
     try w.print("\x1b[2J\x1b[{d};{d}H{s}", .{ row + 1, col + 1, seq });
     const got = try h.cursorPosition() orelse return .{ .fail = "no cursor position report" };
     if (got.row == want.row and got.col == want.col) return .pass;
-    return .{ .fail = try std.fmt.allocPrint(h.arena, "want cursor at row {d}, column {d}, got row {d}, column {d}", .{ want.row, want.col, got.row, got.col }) };
+    return .{ .fail = try std.fmt.allocPrint(
+        h.arena,
+        "want cursor at row {d}, column {d}, got row {d}, column {d}",
+        .{ want.row, want.col, got.row, got.col },
+    ) };
 }
 
 fn widthAdvance(h: *Harness) !Result {
@@ -145,7 +149,10 @@ fn renderEdgePlain(h: *Harness) !Result {
     if (!h.vx.caps.scaled_text) return no_scale;
     const win = h.vx.window();
     win.writeCell(win.width - 1, 0, scaled("Z", .{ .scale = 2 }));
-    const seen = try h.confirm("Is there a normal-size Z at the right end of the top row, and nothing on the second row? [y/n]");
+    const seen = try h.confirm(
+        "Is there a normal-size Z at the right end of the top row, " ++
+            "and nothing on the second row? [y/n]",
+    );
     return if (seen) .pass else .{ .fail = "not seen" };
 }
 
@@ -155,10 +162,16 @@ fn renderAlignment(h: *Harness) !Result {
     const block: vaxis.Style = .{ .bg = .{ .index = 4 } };
     const aligns = [_]@FieldType(Cell.Scale, "horizontal_alignment"){ .left, .center, .right };
     for (aligns, 0..) |a, i| {
-        var cell = scaled("x", .{ .scale = 2, .numerator = 1, .denominator = 2, .vertical_alignment = .center, .horizontal_alignment = a });
+        var cell = scaled(
+            "x",
+            .{ .scale = 2, .numerator = 1, .denominator = 2, .vertical_alignment = .center, .horizontal_alignment = a },
+        );
         cell.style = block;
         win.writeCell(@intCast(i * 3), 0, cell);
     }
-    const seen = try h.confirm("Three blue squares with a small x: centered vertically, and at the left, center and right? [y/n]");
+    const seen = try h.confirm(
+        "Three blue squares with a small x: centered vertically, " ++
+            "and at the left, center and right? [y/n]",
+    );
     return if (seen) .pass else .{ .fail = "not seen" };
 }

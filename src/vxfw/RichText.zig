@@ -441,15 +441,24 @@ pub const SoftwrapIterator = struct {
                         continue;
                     },
                     ' ' => {
-                        try list.append(alloc, .{ .start = unit.start, .span = unit.span, .len = 1, .width = 1, .kind = .blank });
+                        try list.append(
+                            alloc,
+                            .{ .start = unit.start, .span = unit.span, .len = 1, .width = 1, .kind = .blank },
+                        );
                         continue;
                     },
                     '\r' => {
-                        try list.append(alloc, .{ .start = unit.start, .span = unit.span, .len = 1, .width = 0, .kind = .cr });
+                        try list.append(
+                            alloc,
+                            .{ .start = unit.start, .span = unit.span, .len = 1, .width = 0, .kind = .cr },
+                        );
                         continue;
                     },
                     '\n' => {
-                        try list.append(alloc, .{ .start = unit.start, .span = unit.span, .len = 1, .width = 0, .kind = .lf });
+                        try list.append(
+                            alloc,
+                            .{ .start = unit.start, .span = unit.span, .len = 1, .width = 0, .kind = .lf },
+                        );
                         continue;
                     },
                     else => if (char[0] >= 0x20 and char[0] < 0x7f) {
@@ -458,7 +467,10 @@ pub const SoftwrapIterator = struct {
                     },
                 };
                 if (std.mem.eql(u8, char, "\r\n")) {
-                    try list.append(alloc, .{ .start = unit.start, .span = unit.span, .len = 2, .width = 0, .kind = .lf });
+                    try list.append(
+                        alloc,
+                        .{ .start = unit.start, .span = unit.span, .len = 2, .width = 0, .kind = .lf },
+                    );
                     continue;
                 }
                 var wide = unit;
@@ -499,8 +511,15 @@ pub const SoftwrapIterator = struct {
             const start: u32 = @intCast(i);
             switch (text[i]) {
                 0x20 => try list.append(alloc, .{ .start = start, .span = span, .len = 1, .width = 1, .kind = .blank }),
-                0x21...0x7e => try list.append(alloc, .{ .start = start, .span = span, .len = 1, .width = 1, .kind = .other }),
-                '\t' => try list.appendNTimes(alloc, .{ .start = start, .span = span, .len = 0, .width = 1, .kind = .blank }, 8),
+                0x21...0x7e => try list.append(
+                    alloc,
+                    .{ .start = start, .span = span, .len = 1, .width = 1, .kind = .other },
+                ),
+                '\t' => try list.appendNTimes(
+                    alloc,
+                    .{ .start = start, .span = span, .len = 0, .width = 1, .kind = .blank },
+                    8,
+                ),
                 '\n' => try list.append(alloc, .{ .start = start, .span = span, .len = 1, .width = 0, .kind = .lf }),
                 '\r' => if (i + 1 < text.len and text[i + 1] == '\n') {
                     try list.append(alloc, .{ .start = start, .span = span, .len = 2, .width = 0, .kind = .lf });

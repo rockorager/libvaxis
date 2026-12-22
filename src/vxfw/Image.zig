@@ -132,7 +132,13 @@ test Image {
     defer arena.deinit();
     const cell: vxfw.Size = .{ .width = 10, .height = 20 };
     const retina: vxfw.Size = .{ .width = 18, .height = 40 };
-    const Case = struct { image: [2]u16, cell: vxfw.Size = cell, max: vxfw.MaxSize = .{}, scale: ?f32 = null, want: vxfw.Size };
+    const Case = struct {
+        image: [2]u16,
+        cell: vxfw.Size = cell,
+        max: vxfw.MaxSize = .{},
+        scale: ?f32 = null,
+        want: vxfw.Size,
+    };
     for ([_]Case{
         .{ .image = .{ 200, 100 }, .want = .{ .width = 20, .height = 5 } },
         .{ .image = .{ 201, 101 }, .want = .{ .width = 21, .height = 6 } },
@@ -156,7 +162,10 @@ test Image {
     }
 
     const limited: Image = .{ .image = .init(1, 200, 100), .max_size = .{ .height = 2 } };
-    try testing.expectEqual(vxfw.Size{ .width = 8, .height = 2 }, try limited.widget().measure(testContext(arena.allocator(), .{ .width = 40 })));
+    try testing.expectEqual(
+        vxfw.Size{ .width = 8, .height = 2 },
+        try limited.widget().measure(testContext(arena.allocator(), .{ .width = 40 })),
+    );
 
     // A minimum adds empty cells around the image
     var ctx = testContext(arena.allocator(), .{ .width = 40, .height = 40 });

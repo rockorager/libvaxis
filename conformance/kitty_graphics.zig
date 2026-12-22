@@ -71,7 +71,8 @@ fn detect(h: *Harness) !Result {
 
 fn featureQuery(h: *Harness) !Result {
     if (!h.vx.caps.kitty_graphics) return no_graphics;
-    if (h.vx.caps.kitty_graphics_features_guessed) return .{ .skip = "no feature query replies, so vaxis assumes kitty 0.28's features" };
+    if (h.vx.caps.kitty_graphics_features_guessed)
+        return .{ .skip = "no feature query replies, so vaxis assumes kitty 0.28's features" };
     var names: std.ArrayList(u8) = .empty;
     inline for (@typeInfo(kitty.Features).@"struct".field_names) |name| {
         if (@field(h.vx.caps.kitty_graphics_features, name)) {
@@ -98,10 +99,19 @@ fn quietLevels(h: *Harness) !Result {
     if (!h.vx.caps.kitty_graphics) return no_graphics;
     const missing: kitty.Status = .{ .image_id = raw_id + 1, .err = .not_found };
     for ([_]kitty.Quiet{ .none, .ok, .all }) |quiet| {
-        const cmd: kitty.Command = .{ .tmux = h.vx.tmux, .op = .{ .place = .{} }, .image_id = missing.image_id, .quiet = quiet };
+        const cmd: kitty.Command = .{
+            .tmux = h.vx.tmux,
+            .op = .{ .place = .{} },
+            .image_id = missing.image_id,
+            .quiet = quiet,
+        };
         try cmd.write(h.writer(), null);
         const result = try expectReplies(h, if (quiet == .all) &.{} else &.{missing});
-        if (result != .pass) return .{ .fail = try std.fmt.allocPrint(h.arena, "q={d}: {s}", .{ @backingInt(quiet), result.fail }) };
+        if (result != .pass) return .{ .fail = try std.fmt.allocPrint(
+            h.arena,
+            "q={d}: {s}",
+            .{ @backingInt(quiet), result.fail },
+        ) };
     }
     return .pass;
 }
@@ -170,20 +180,34 @@ fn transmitCorruptPng(h: *Harness) !Result {
     defer h.vx.freeImage(h.writer(), img.id);
     const replies = try graphicsReplies(h);
     if (replies.len == 1 and replies[0].image_id == img.id and replies[0].err != null) return .pass;
-    return .{ .fail = try std.fmt.allocPrint(h.arena, "want one error for i={d}, got {f}", .{ img.id, fmtReplies(replies) }) };
+    return .{ .fail = try std.fmt.allocPrint(
+        h.arena,
+        "want one error for i={d}, got {f}",
+        .{ img.id, fmtReplies(replies) },
+    ) };
 }
 
 fn transmitCompressed(h: *Harness) !Result {
     if (!h.vx.caps.kitty_graphics) return no_graphics;
     const pixels: [64 * 64 * 4]u8 = @splat(0x80);
-    const img = try h.vx.transmit(h.arena, h.writer(), .{ .bytes = &pixels }, .{ .format = .rgba, .width = 64, .height = 64, .compress = true });
+    const img = try h.vx.transmit(
+        h.arena,
+        h.writer(),
+        .{ .bytes = &pixels },
+        .{ .format = .rgba, .width = 64, .height = 64, .compress = true },
+    );
     defer h.vx.freeImage(h.writer(), img.id);
     return expectReplies(h, &.{});
 }
 
 fn transmitCompressedPng(h: *Harness) !Result {
     if (!h.vx.caps.kitty_graphics) return no_graphics;
-    const img = try h.vx.transmit(h.arena, h.writer(), .{ .bytes = png }, .{ .format = .png, .width = 0, .height = 0, .compress = true });
+    const img = try h.vx.transmit(
+        h.arena,
+        h.writer(),
+        .{ .bytes = png },
+        .{ .format = .png, .width = 0, .height = 0, .compress = true },
+    );
     defer h.vx.freeImage(h.writer(), img.id);
     return expectReplies(h, &.{});
 }
@@ -200,24 +224,43 @@ fn transmitRegion(h: *Harness) !Result {
     const opts: vaxis.Vaxis.TransmitOptions = .{ .format = .rgba, .width = 4, .height = 4 };
 
     try std.Io.Dir.cwd().writeFile(h.io, .{ .sub_path = path, .data = &data });
-    const whole = try h.vx.transmit(h.arena, h.writer(), .{ .temp_file = .{ .path = path, .size = pixels.len, .offset = padding.len } }, opts);
+    const whole = try h.vx.transmit(
+        h.arena,
+        h.writer(),
+        .{ .temp_file = .{ .path = path, .size = pixels.len, .offset = padding.len } },
+        opts,
+    );
     defer h.vx.freeImage(h.writer(), whole.id);
     const result = try expectReplies(h, &.{});
     if (result != .pass) return result;
 
     try std.Io.Dir.cwd().writeFile(h.io, .{ .sub_path = path, .data = &data });
-    const short = try h.vx.transmit(h.arena, h.writer(), .{ .temp_file = .{ .path = path, .size = pixels.len - 4, .offset = padding.len } }, opts);
+    const short = try h.vx.transmit(
+        h.arena,
+        h.writer(),
+        .{ .temp_file = .{ .path = path, .size = pixels.len - 4, .offset = padding.len } },
+        opts,
+    );
     defer h.vx.freeImage(h.writer(), short.id);
     const replies = try graphicsReplies(h);
     if (replies.len == 1 and replies[0].image_id == short.id and replies[0].err != null) return .pass;
-    return .{ .fail = try std.fmt.allocPrint(h.arena, "want one error for a short read of i={d}, got {f}", .{ short.id, fmtReplies(replies) }) };
+    return .{ .fail = try std.fmt.allocPrint(
+        h.arena,
+        "want one error for a short read of i={d}, got {f}",
+        .{ short.id, fmtReplies(replies) },
+    ) };
 }
 
 fn transmitTransient(h: *Harness) !Result {
     if (!h.vx.caps.kitty_graphics) return no_graphics;
     if (!h.vx.caps.kitty_graphics_features.transient_hint) return .{ .skip = "transient_hint is disabled" };
     const pixels: [4 * 4 * 4]u8 = @splat(0x80);
-    const img = try h.vx.transmit(h.arena, h.writer(), .{ .bytes = &pixels }, .{ .format = .rgba, .width = 4, .height = 4, .transient = true });
+    const img = try h.vx.transmit(
+        h.arena,
+        h.writer(),
+        .{ .bytes = &pixels },
+        .{ .format = .rgba, .width = 4, .height = 4, .transient = true },
+    );
     defer h.vx.freeImage(h.writer(), img.id);
     return expectReplies(h, &.{});
 }
@@ -225,12 +268,25 @@ fn transmitTransient(h: *Harness) !Result {
 fn transmitNumber(h: *Harness) !Result {
     if (!h.vx.caps.kitty_graphics) return no_graphics;
     const pixels: [4 * 4 * 4]u8 = @splat(0x80);
-    var img = try h.vx.transmit(h.arena, h.writer(), .{ .bytes = &pixels }, .{ .format = .rgba, .width = 4, .height = 4, .number = 13 });
+    var img = try h.vx.transmit(
+        h.arena,
+        h.writer(),
+        .{ .bytes = &pixels },
+        .{ .format = .rgba, .width = 4, .height = 4, .number = 13 },
+    );
     const replies = try graphicsReplies(h);
     for (replies) |reply| _ = img.resolve(reply);
-    if (img.id == 0) return .{ .fail = try std.fmt.allocPrint(h.arena, "want a reply with I=13, got {f}", .{fmtReplies(replies)}) };
+    if (img.id == 0) return .{ .fail = try std.fmt.allocPrint(
+        h.arena,
+        "want a reply with I=13, got {f}",
+        .{fmtReplies(replies)},
+    ) };
     h.vx.freeImage(h.writer(), img.id);
-    if (replies.len != 1) return .{ .fail = try std.fmt.allocPrint(h.arena, "want one reply, got {f}", .{fmtReplies(replies)}) };
+    if (replies.len != 1) return .{ .fail = try std.fmt.allocPrint(
+        h.arena,
+        "want one reply, got {f}",
+        .{fmtReplies(replies)},
+    ) };
     return .pass;
 }
 
@@ -370,7 +426,10 @@ fn renderMovesImage(h: *Harness) !Result {
     win.clear();
     try img.draw(win.child(square), .{});
     try img.draw(win.child(below), .{});
-    const seen = try h.confirm("Two red squares, one at the top left and one a few rows below it, and none to their right? [y/n]");
+    const seen = try h.confirm(
+        "Two red squares, one at the top left and one a few rows below it, " ++
+            "and none to their right? [y/n]",
+    );
     return if (seen) .pass else .{ .fail = "wrong squares after a move" };
 }
 
@@ -379,7 +438,12 @@ fn deleteKeepsData(h: *Harness) !Result {
     const img = try transmitSquare(h);
     defer h.vx.freeImage(h.writer(), img.id);
     try h.vx.deleteImages(h.writer(), .{ .image = .{ .id = img.id } }, .{});
-    const cmd: kitty.Command = .{ .tmux = h.vx.tmux, .op = .{ .place = .{ .cursor = .stay } }, .image_id = img.id, .placement_id = 1 };
+    const cmd: kitty.Command = .{
+        .tmux = h.vx.tmux,
+        .op = .{ .place = .{ .cursor = .stay } },
+        .image_id = img.id,
+        .placement_id = 1,
+    };
     try cmd.write(h.writer(), null);
     const result = try expectReplies(h, &.{.{ .image_id = img.id, .placement_id = 1 }});
     try h.vx.deleteImages(h.writer(), .{ .image = .{ .id = img.id, .placement_id = 1 } }, .{});
@@ -444,7 +508,13 @@ fn solid(h: *Harness, color: [4]u8, side: u16) ![]const u8 {
 /// A red image with a blue second frame
 fn twoFrames(h: *Harness, side: u16) !vaxis.Image {
     const img = try h.vx.transmitImage(h.arena, h.writer(), try solid(h, red, side), side, side, .rgba);
-    try h.vx.addFrame(h.arena, h.writer(), img, .{ .bytes = try solid(h, blue, side) }, .{ .format = .rgba, .width = side, .height = side });
+    try h.vx.addFrame(
+        h.arena,
+        h.writer(),
+        img,
+        .{ .bytes = try solid(h, blue, side) },
+        .{ .format = .rgba, .width = side, .height = side },
+    );
     return img;
 }
 
@@ -474,7 +544,13 @@ fn frameMissingBase(h: *Harness) !Result {
     const img = try twoFrames(h, 4);
     defer h.vx.freeImage(h.writer(), img.id);
     _ = try h.sync();
-    try h.vx.addFrame(h.arena, h.writer(), img, .{ .bytes = try solid(h, red, 4) }, .{ .format = .rgba, .width = 4, .height = 4, .base_frame = 9 });
+    try h.vx.addFrame(
+        h.arena,
+        h.writer(),
+        img,
+        .{ .bytes = try solid(h, red, 4) },
+        .{ .format = .rgba, .width = 4, .height = 4, .base_frame = 9 },
+    );
     return expectError(h, .invalid, false);
 }
 
@@ -483,7 +559,13 @@ fn frameTooLarge(h: *Harness) !Result {
     const img = try h.vx.transmitImage(h.arena, h.writer(), try solid(h, red, 4), 4, 4, .rgba);
     defer h.vx.freeImage(h.writer(), img.id);
     _ = try h.sync();
-    try h.vx.addFrame(h.arena, h.writer(), img, .{ .bytes = try solid(h, blue, 8) }, .{ .format = .rgba, .width = 8, .height = 8 });
+    try h.vx.addFrame(
+        h.arena,
+        h.writer(),
+        img,
+        .{ .bytes = try solid(h, blue, 8) },
+        .{ .format = .rgba, .width = 8, .height = 8 },
+    );
     return expectError(h, .invalid, false);
 }
 
@@ -510,7 +592,12 @@ fn composeOutOfBounds(h: *Harness) !Result {
     const img = try twoFrames(h, 4);
     defer h.vx.freeImage(h.writer(), img.id);
     _ = try h.sync();
-    try h.vx.composeFrames(h.writer(), img, .{ .source_frame = 2, .dest_frame = 1, .dest_x = 3, .width = 4, .height = 4 }, .{});
+    try h.vx.composeFrames(
+        h.writer(),
+        img,
+        .{ .source_frame = 2, .dest_frame = 1, .dest_x = 3, .width = 4, .height = 4 },
+        .{},
+    );
     return expectError(h, .invalid, true);
 }
 
@@ -542,7 +629,12 @@ fn composeShowsRect(h: *Harness) !Result {
     if (!h.vx.caps.kitty_graphics_features.compose) return .{ .skip = "no compose" };
     const img = try twoFrames(h, 32);
     defer h.vx.freeImage(h.writer(), img.id);
-    try h.vx.composeFrames(h.writer(), img, .{ .source_frame = 2, .dest_frame = 1, .width = 16, .height = 32, .overwrite = true }, .{});
+    try h.vx.composeFrames(
+        h.writer(),
+        img,
+        .{ .source_frame = 2, .dest_frame = 1, .width = 16, .height = 32, .overwrite = true },
+        .{},
+    );
     try img.draw(h.vx.window().child(.{ .width = 8, .height = 4 }), .{});
     const seen = try h.confirm("Is the square's left half blue and its right half red? [y/n]");
     return if (seen) .pass else .{ .fail = "the copied rectangle is not shown" };
@@ -555,7 +647,11 @@ fn relativeNoParent(h: *Harness) !Result {
     const img = try transmitSquare(h);
     defer h.vx.freeImage(h.writer(), img.id);
     _ = try h.sync();
-    try h.vx.placeRelative(h.writer(), img, .{ .parent = .{ .image_id = img.id, .placement_id = 99 }, .placement_id = 1 });
+    try h.vx.placeRelative(
+        h.writer(),
+        img,
+        .{ .parent = .{ .image_id = img.id, .placement_id = 99 }, .placement_id = 1 },
+    );
     return expectReplies(h, &.{.{ .image_id = img.id, .placement_id = 1, .err = .no_parent }});
 }
 
@@ -580,8 +676,16 @@ fn relativeCycle(h: *Harness) !Result {
     defer h.vx.freeImage(h.writer(), img.id);
     try placeRoot(h, img);
     _ = try h.sync();
-    try h.vx.placeRelative(h.writer(), img, .{ .parent = .{ .image_id = img.id, .placement_id = 1 }, .placement_id = 2 });
-    try h.vx.placeRelative(h.writer(), img, .{ .parent = .{ .image_id = img.id, .placement_id = 2 }, .placement_id = 1 });
+    try h.vx.placeRelative(
+        h.writer(),
+        img,
+        .{ .parent = .{ .image_id = img.id, .placement_id = 1 }, .placement_id = 2 },
+    );
+    try h.vx.placeRelative(
+        h.writer(),
+        img,
+        .{ .parent = .{ .image_id = img.id, .placement_id = 2 }, .placement_id = 1 },
+    );
     return expectReplies(h, &.{.{ .image_id = img.id, .placement_id = 1, .err = .cycle }});
 }
 
@@ -603,7 +707,11 @@ fn relativeDepth(h: *Harness) !Result {
     const replies = try graphicsReplies(h);
     if (replies.len == 0) return .{ .note = "no limit up to 64" };
     const first = replies[0];
-    if (first.err != .too_deep) return .{ .fail = try std.fmt.allocPrint(h.arena, "want ETOODEEP, got {f}", .{fmtReplies(replies)}) };
+    if (first.err != .too_deep) return .{ .fail = try std.fmt.allocPrint(
+        h.arena,
+        "want ETOODEEP, got {f}",
+        .{fmtReplies(replies)},
+    ) };
     const depth = first.placement_id -| 2;
     if (depth < 8) return .{ .fail = try std.fmt.allocPrint(h.arena, "ETOODEEP at depth {d}, below 8", .{depth}) };
     return .{ .note = try std.fmt.allocPrint(h.arena, "chains stop at depth {d}", .{depth}) };
@@ -617,7 +725,12 @@ fn relativeVirtualChild(h: *Harness) !Result {
     _ = try h.sync();
     const cmd: kitty.Command = .{
         .tmux = h.vx.tmux,
-        .op = .{ .place = .{ .virtual = true, .rows = 1, .columns = 1, .parent = .{ .image_id = img.id, .placement_id = 1 } } },
+        .op = .{ .place = .{
+            .virtual = true,
+            .rows = 1,
+            .columns = 1,
+            .parent = .{ .image_id = img.id, .placement_id = 1 },
+        } },
         .image_id = img.id,
         .placement_id = 2,
         .quiet = .ok,
@@ -645,8 +758,14 @@ fn relativeFollowsPlaceholder(h: *Harness) !Result {
         .size = .{ .rows = 1, .cols = 2 },
     });
     win.clear();
-    try img.draw(win.child(.{ .x_off = 20, .y_off = 6 }), .{ .placeholder = true, .size = .{ .rows = rows, .cols = cols } });
-    const seen = try h.confirm("Is there one red square, away from the top-left corner, with a blue mark on its top-right corner? [y/n]");
+    try img.draw(
+        win.child(.{ .x_off = 20, .y_off = 6 }),
+        .{ .placeholder = true, .size = .{ .rows = rows, .cols = cols } },
+    );
+    const seen = try h.confirm(
+        "Is there one red square, away from the top-left corner, " ++
+            "with a blue mark on its top-right corner? [y/n]",
+    );
     return if (seen) .pass else .{ .fail = "the mark did not follow the square" };
 }
 
@@ -672,7 +791,11 @@ fn expectReplies(h: *Harness, expected: []const kitty.Status) !Result {
             if (!std.meta.eql(got, want)) break;
         } else return .pass;
     }
-    return .{ .fail = try std.fmt.allocPrint(h.arena, "want {f}, got {f}", .{ fmtReplies(expected), fmtReplies(replies) }) };
+    return .{ .fail = try std.fmt.allocPrint(
+        h.arena,
+        "want {f}, got {f}",
+        .{ fmtReplies(expected), fmtReplies(replies) },
+    ) };
 }
 
 fn fmtReplies(replies: []const kitty.Status) std.fmt.Alt([]const kitty.Status, formatReplies) {

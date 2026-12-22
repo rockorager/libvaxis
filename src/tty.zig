@@ -544,6 +544,7 @@ pub const WindowsTty = struct {
         utf16_half: bool = false,
     };
 
+    // ziglint-ignore: Z024 -- URL
     // https://github.com/microsoft/terminal/blob/main/doc/specs/%234999%20-%20Improved%20keyboard%20handling%20in%20Conpty.md
     fn parseWin32Input(sequence: []const u8) ?KEY_EVENT_RECORD {
         var params: [6]u32 = .{ 0, 0, 0, 0, 0, 1 };
@@ -628,7 +629,13 @@ pub const WindowsTty = struct {
         return (try parser.parse(buf[0..n], paste_allocator)).event;
     }
 
-    pub fn eventFromRecord(self: *WindowsTty, record: *const INPUT_RECORD, state: *EventState, parser: *Parser, paste_allocator: ?std.mem.Allocator) !?Event {
+    pub fn eventFromRecord(
+        self: *WindowsTty,
+        record: *const INPUT_RECORD,
+        state: *EventState,
+        parser: *Parser,
+        paste_allocator: ?std.mem.Allocator,
+    ) !?Event {
         switch (record.EventType) {
             0x0001 => { // Key event
                 var event = record.Event.KeyEvent;
@@ -1055,16 +1062,40 @@ pub const WindowsTty = struct {
 
     pub const PINPUT_RECORD = *INPUT_RECORD;
 
-    extern "kernel32" fn CreateEventW(?*windows.SECURITY_ATTRIBUTES, windows.BOOL, windows.BOOL, ?windows.LPCWSTR) callconv(.winapi) ?windows.HANDLE;
+    extern "kernel32" fn CreateEventW(
+        ?*windows.SECURITY_ATTRIBUTES,
+        windows.BOOL,
+        windows.BOOL,
+        ?windows.LPCWSTR,
+    ) callconv(.winapi) ?windows.HANDLE;
     extern "kernel32" fn SetEvent(windows.HANDLE) callconv(.winapi) windows.BOOL;
     extern "kernel32" fn ResetEvent(windows.HANDLE) callconv(.winapi) windows.BOOL;
-    extern "kernel32" fn WaitForMultipleObjects(windows.DWORD, [*]const windows.HANDLE, windows.BOOL, windows.DWORD) callconv(.winapi) windows.DWORD;
-    pub extern "kernel32" fn ReadConsoleInputW(hConsoleInput: windows.HANDLE, lpBuffer: PINPUT_RECORD, nLength: windows.DWORD, lpNumberOfEventsRead: *windows.DWORD) callconv(.winapi) windows.BOOL;
+    extern "kernel32" fn WaitForMultipleObjects(
+        windows.DWORD,
+        [*]const windows.HANDLE,
+        windows.BOOL,
+        windows.DWORD,
+    ) callconv(.winapi) windows.DWORD;
+    pub extern "kernel32" fn ReadConsoleInputW(
+        hConsoleInput: windows.HANDLE,
+        lpBuffer: PINPUT_RECORD,
+        nLength: windows.DWORD,
+        lpNumberOfEventsRead: *windows.DWORD,
+    ) callconv(.winapi) windows.BOOL;
     pub extern "kernel32" fn GetConsoleOutputCP() callconv(.winapi) windows.UINT;
-    pub extern "kernel32" fn GetConsoleMode(kConsoleHandle: windows.HANDLE, lpMode: *windows.DWORD) callconv(.winapi) windows.BOOL;
-    pub extern "kernel32" fn SetConsoleMode(hConsoleHandle: windows.HANDLE, dwMode: windows.DWORD) callconv(.winapi) windows.BOOL;
+    pub extern "kernel32" fn GetConsoleMode(
+        kConsoleHandle: windows.HANDLE,
+        lpMode: *windows.DWORD,
+    ) callconv(.winapi) windows.BOOL;
+    pub extern "kernel32" fn SetConsoleMode(
+        hConsoleHandle: windows.HANDLE,
+        dwMode: windows.DWORD,
+    ) callconv(.winapi) windows.BOOL;
     pub extern "kernel32" fn SetConsoleOutputCP(wCodePageId: windows.UINT) callconv(.winapi) windows.BOOL;
-    pub extern "kernel32" fn GetConsoleScreenBufferInfo(hConsoleOutpur: windows.HANDLE, lpConsoleScreenBufferInfo: *CONSOLE_SCREEN_BUFFER_INFO) callconv(.winapi) windows.BOOL;
+    pub extern "kernel32" fn GetConsoleScreenBufferInfo(
+        hConsoleOutpur: windows.HANDLE,
+        lpConsoleScreenBufferInfo: *CONSOLE_SCREEN_BUFFER_INFO,
+    ) callconv(.winapi) windows.BOOL;
 };
 
 pub const TestTty = switch (builtin.os.tag) {
@@ -1243,26 +1274,79 @@ test "Windows keys and Unicode inside a paste without an allocator" {
     try std.testing.expectEqual(@as(u1, 1), WindowsTty.input_raw_mode.VIRTUAL_TERMINAL_INPUT);
     // Without an allocator the paste text arrives as keys, so its delimiters are dropped.
     try input.expectSequence(utf16("\x1b[200~"), null);
-    try input.expectSequence(utf16("a"), .{ .key_press = .{ .codepoint = 'a', .base_layout_codepoint = 'a', .text = "a" } });
-    try input.expectSequence(utf16("\r"), .{ .key_press = .{ .codepoint = Key.enter, .base_layout_codepoint = Key.enter } });
+    try input.expectSequence(
+        utf16("a"),
+        .{ .key_press = .{ .codepoint = 'a', .base_layout_codepoint = 'a', .text = "a" } },
+    );
+    try input.expectSequence(
+        utf16("\r"),
+        .{ .key_press = .{ .codepoint = Key.enter, .base_layout_codepoint = Key.enter } },
+    );
     // U+011B has ESC as its low byte; it must not start a control sequence.
-    try input.expectSequence(utf16("ě"), .{ .key_press = .{ .codepoint = 'ě', .base_layout_codepoint = 'ě', .text = "ě" } });
-    try input.expectSequence(utf16("😀"), .{ .key_press = .{ .codepoint = '😀', .base_layout_codepoint = '😀', .text = "😀" } });
-    try input.expectSequence(utf16("\r"), .{ .key_press = .{ .codepoint = Key.enter, .base_layout_codepoint = Key.enter } });
-    try input.expectSequence(utf16("z"), .{ .key_press = .{ .codepoint = 'z', .base_layout_codepoint = 'z', .text = "z" } });
+    try input.expectSequence(
+        utf16("ě"),
+        .{ .key_press = .{ .codepoint = 'ě', .base_layout_codepoint = 'ě', .text = "ě" } },
+    );
+    try input.expectSequence(
+        utf16("😀"),
+        .{ .key_press = .{ .codepoint = '😀', .base_layout_codepoint = '😀', .text = "😀" } },
+    );
+    try input.expectSequence(
+        utf16("\r"),
+        .{ .key_press = .{ .codepoint = Key.enter, .base_layout_codepoint = Key.enter } },
+    );
+    try input.expectSequence(
+        utf16("z"),
+        .{ .key_press = .{ .codepoint = 'z', .base_layout_codepoint = 'z', .text = "z" } },
+    );
     try input.expectSequence(utf16("\x1b[201~"), null);
 
     // Physical keys arrive as win32-input-mode, including releases and Escape.
-    try input.expectSequence(utf16("\x1b[13;28;13;1;0;1_"), .{ .key_press = .{ .codepoint = Key.enter, .base_layout_codepoint = Key.enter } });
-    try input.expectSequence(utf16("\x1b[13;28;13;0;0;1_"), .{ .key_release = .{ .codepoint = Key.enter, .base_layout_codepoint = Key.enter } });
-    try input.expectSequence(utf16("\x1b[27;1;27;1;0;1_"), .{ .key_press = .{ .codepoint = Key.escape, .base_layout_codepoint = Key.escape } });
-    try input.expectSequence(utf16("\x1b[65;30;65;1;16;1_"), .{ .key_press = .{ .codepoint = 'A', .base_layout_codepoint = 'a', .mods = .{ .shift = true }, .text = "A" } });
-    try input.expectSequence(utf16("\x1b[65;30;65;0;16;1_"), .{ .key_release = .{ .codepoint = 'A', .base_layout_codepoint = 'a', .mods = .{ .shift = true }, .text = "A" } });
-    try input.expectSequence(utf16("\x1b[67;46;3;1;8;1_"), .{ .key_press = .{ .codepoint = 'c', .base_layout_codepoint = 'c', .mods = .{ .ctrl = true } } });
-    try input.expectSequence(utf16("\x1b[81;16;64;1;9;1_"), .{ .key_press = .{ .codepoint = '@', .base_layout_codepoint = 'q', .text = "@" } });
-    try input.expectSequence(utf16("\x1b[16;42;0;0;0;1_"), .{ .key_release = .{ .codepoint = Key.left_shift, .base_layout_codepoint = Key.left_shift } });
-    try input.expectSequence(utf16("\x1b[0;0;283;1;0;1_"), .{ .key_press = .{ .codepoint = 'ě', .base_layout_codepoint = 'ě', .text = "ě" } });
-    try input.expectSequence(utf16("\x1b[0;0;283;0;0;1_"), .{ .key_release = .{ .codepoint = 'ě', .base_layout_codepoint = 'ě', .text = "ě" } });
+    try input.expectSequence(
+        utf16("\x1b[13;28;13;1;0;1_"),
+        .{ .key_press = .{ .codepoint = Key.enter, .base_layout_codepoint = Key.enter } },
+    );
+    try input.expectSequence(
+        utf16("\x1b[13;28;13;0;0;1_"),
+        .{ .key_release = .{ .codepoint = Key.enter, .base_layout_codepoint = Key.enter } },
+    );
+    try input.expectSequence(
+        utf16("\x1b[27;1;27;1;0;1_"),
+        .{ .key_press = .{ .codepoint = Key.escape, .base_layout_codepoint = Key.escape } },
+    );
+    try input.expectSequence(
+        utf16("\x1b[65;30;65;1;16;1_"),
+        .{ .key_press = .{ .codepoint = 'A', .base_layout_codepoint = 'a', .mods = .{ .shift = true }, .text = "A" } },
+    );
+    try input.expectSequence(
+        utf16("\x1b[65;30;65;0;16;1_"),
+        .{ .key_release = .{
+            .codepoint = 'A',
+            .base_layout_codepoint = 'a',
+            .mods = .{ .shift = true },
+            .text = "A",
+        } },
+    );
+    try input.expectSequence(
+        utf16("\x1b[67;46;3;1;8;1_"),
+        .{ .key_press = .{ .codepoint = 'c', .base_layout_codepoint = 'c', .mods = .{ .ctrl = true } } },
+    );
+    try input.expectSequence(
+        utf16("\x1b[81;16;64;1;9;1_"),
+        .{ .key_press = .{ .codepoint = '@', .base_layout_codepoint = 'q', .text = "@" } },
+    );
+    try input.expectSequence(
+        utf16("\x1b[16;42;0;0;0;1_"),
+        .{ .key_release = .{ .codepoint = Key.left_shift, .base_layout_codepoint = Key.left_shift } },
+    );
+    try input.expectSequence(
+        utf16("\x1b[0;0;283;1;0;1_"),
+        .{ .key_press = .{ .codepoint = 'ě', .base_layout_codepoint = 'ě', .text = "ě" } },
+    );
+    try input.expectSequence(
+        utf16("\x1b[0;0;283;0;0;1_"),
+        .{ .key_release = .{ .codepoint = 'ě', .base_layout_codepoint = 'ě', .text = "ě" } },
+    );
 }
 
 test "Windows paste delimiters wrapped in win32-input-mode" {

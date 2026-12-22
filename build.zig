@@ -15,7 +15,11 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const use_llvm = b.option(bool, "llvm", "Use the LLVM backend for compile steps") orelse true;
-    const external_uucode = b.option(bool, "external_uucode", "Use an externally provided uucode module instead of the built-in dependency") orelse false;
+    const external_uucode = b.option(
+        bool,
+        "external_uucode",
+        "Use an externally provided uucode module instead of the built-in dependency",
+    ) orelse false;
     const root_source_file = b.path("src/main.zig");
 
     // Dependencies
@@ -197,7 +201,11 @@ pub fn build(b: *std.Build) void {
         mod.addAnonymousImport("vaxis.png", .{ .root_source_file = b.path("examples/vaxis.png") });
         suites.put(suite, mod);
     }
-    const suite_option = b.option(Suite, "suite", "Conformance suite to run (default: kitty_graphics)") orelse .kitty_graphics;
+    const suite_option = b.option(
+        Suite,
+        "suite",
+        "Conformance suite to run (default: kitty_graphics)",
+    ) orelse .kitty_graphics;
     const conformance_step = b.step("conformance", "Run a conformance suite in this terminal");
     const conformance = b.addExecutable(.{
         .name = b.fmt("conformance-{t}", .{suite_option}),

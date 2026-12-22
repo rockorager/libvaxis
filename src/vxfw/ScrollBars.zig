@@ -968,7 +968,10 @@ test "ScrollBars with pending rows" {
     bars.scroll_view.insertedBefore(50);
     surface = try bars.draw(draw_ctx);
     try std.testing.expectEqual(60, bars.scroll_view.scroll.top);
-    try std.testing.expectEqualStrings(mark, surface.children[0].surface.children[0].surface.readCell(0, 0).char.grapheme);
+    try std.testing.expectEqualStrings(
+        mark,
+        surface.children[0].surface.children[0].surface.readCell(0, 0).char.grapheme,
+    );
     try std.testing.expectEqual(thumb_top, bars.vertical_thumb_top_row);
 
     // A drag into the pending rows shows the first loaded row and asks for a seek. The thumb

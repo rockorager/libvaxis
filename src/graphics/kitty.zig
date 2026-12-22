@@ -776,7 +776,11 @@ test "write: transmit" {
         },
         "AA==",
     );
-    try expectWrite("\x1b_Gf=16,t=d\x1b\\", .{ .op = .{ .transmit = .{ .format = .indexed_alpha, .medium = .direct } } }, null);
+    try expectWrite(
+        "\x1b_Gf=16,t=d\x1b\\",
+        .{ .op = .{ .transmit = .{ .format = .indexed_alpha, .medium = .direct } } },
+        null,
+    );
     try expectWrite("\x1b_Gf=32\x1b\\", .{ .op = .{ .transmit = .{ .format = .rgba } } }, null);
 }
 
@@ -862,7 +866,10 @@ test "write: query" {
         .image_id = 31,
     }, null);
     try expectWrite("\x1b_Ga=q,d=r,e=d,i=32,x=1,y=2\x1b\\", .{
-        .op = .{ .query = .{ .feature = .delete, .delete = .{ .target = .{ .id_range = .{ .first = 1, .last = 2 } } } } },
+        .op = .{ .query = .{
+            .feature = .delete,
+            .delete = .{ .target = .{ .id_range = .{ .first = 1, .last = 2 } } },
+        } },
         .image_id = 32,
     }, null);
 }
@@ -876,7 +883,10 @@ test "write: delete" {
         .{ .target = .frames, .keys = "f" },
         .{ .target = .{ .cell = .{ .x = 1, .y = 2 } }, .keys = "p,x=1,y=2" },
         .{ .target = .{ .cell_z = .{ .x = 1, .y = 2, .z = -3 } }, .keys = "q,x=1,y=2,z=-3" },
-        .{ .target = .{ .id_range = .{ .first = 1073741825, .last = 4294967295 } }, .keys = "r,x=1073741825,y=4294967295" },
+        .{
+            .target = .{ .id_range = .{ .first = 1073741825, .last = 4294967295 } },
+            .keys = "r,x=1073741825,y=4294967295",
+        },
         .{ .target = .{ .column = 4 }, .keys = "x,x=4" },
         .{ .target = .{ .row = 5 }, .keys = "y,y=5" },
         .{ .target = .{ .z_index = -6 }, .keys = "z,z=-6" },
@@ -903,7 +913,11 @@ test "write: delete" {
     }
     try expectWrite("\x1b_Ga=d\x1b\\", .{ .op = .{ .delete = .{} } }, null);
     try expectWrite("\x1b_Ga=d,d=A,q=2\x1b\\", .{ .op = .{ .delete = .{ .free = true } }, .quiet = .all }, null);
-    try expectWrite("\x1b_Ga=d,d=I,i=9;\x1b\\", .{ .op = .{ .delete = .{ .target = .image, .free = true } }, .image_id = 9 }, "");
+    try expectWrite(
+        "\x1b_Ga=d,d=I,i=9;\x1b\\",
+        .{ .op = .{ .delete = .{ .target = .image, .free = true } }, .image_id = 9 },
+        "",
+    );
 }
 
 test "write: animation" {
@@ -941,7 +955,12 @@ test "write: animation" {
 }
 
 /// Splits chunked output into its escape sequences
-fn expectChunks(cmd: Command, payload: []const u8, expected_keys: []const []const u8, expected_lens: []const usize) !void {
+fn expectChunks(
+    cmd: Command,
+    payload: []const u8,
+    expected_keys: []const []const u8,
+    expected_lens: []const usize,
+) !void {
     var w: Writer.Allocating = .init(testing.allocator);
     defer w.deinit();
     try cmd.writeChunked(&w.writer, payload);
@@ -1009,8 +1028,17 @@ test "writeChunked" {
     quiet.quiet = .all;
     try expectChunks(quiet, payload[0..4097], &.{ "f=32,s=1,v=2,i=3,q=2,m=1", "q=2,m=0" }, &.{ 4096, 1 });
 
-    const frame: Command = .{ .op = .{ .frame = .{ .transmission = .{ .format = .rgba }, .gap = 40 } }, .image_id = 3, .quiet = .ok };
-    try expectChunks(frame, payload[0..8193], &.{ "a=f,f=32,i=3,z=40,q=1,m=1", "a=f,q=1,m=1", "a=f,q=1,m=0" }, &.{ 4096, 4096, 1 });
+    const frame: Command = .{
+        .op = .{ .frame = .{ .transmission = .{ .format = .rgba }, .gap = 40 } },
+        .image_id = 3,
+        .quiet = .ok,
+    };
+    try expectChunks(
+        frame,
+        payload[0..8193],
+        &.{ "a=f,f=32,i=3,z=40,q=1,m=1", "a=f,q=1,m=1", "a=f,q=1,m=0" },
+        &.{ 4096, 4096, 1 },
+    );
 }
 
 test "Reply.parse" {

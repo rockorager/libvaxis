@@ -45,7 +45,14 @@ fn customResize(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new
 }
 fn customRemap(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
     const a: *const CAllocator = @ptrCast(@alignCast(ctx));
-    const p = a.vtable.remap(a.ctx, memory.ptr, memory.len, @intCast(alignment.toByteUnits()), new_len, ret_addr) orelse return null;
+    const p = a.vtable.remap(
+        a.ctx,
+        memory.ptr,
+        memory.len,
+        @intCast(alignment.toByteUnits()),
+        new_len,
+        ret_addr,
+    ) orelse return null;
     return @ptrCast(p);
 }
 fn customFree(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
@@ -390,14 +397,24 @@ const CTty = struct {
     tty: ?Tty,
     winsize_handlers: [8]?CWinsizeHandler,
 };
-const CRuntime = struct { allocator: AllocatorState, tty: *CTty, env: std.process.Environ.Map, strings: GraphemeStore, vx: ?Vaxis };
+const CRuntime = struct {
+    allocator: AllocatorState,
+    tty: *CTty,
+    env: std.process.Environ.Map,
+    strings: GraphemeStore,
+    vx: ?Vaxis,
+};
 
 fn sliceFrom(ptr: ?[*]const u8, len: usize) ?[]const u8 {
     if (len == 0) return "";
     return (ptr orelse return null)[0..len];
 }
 
-fn populateEnv(map: *std.process.Environ.Map, entries: ?[*]const CEnvVar, count: usize) error{ Invalid, OutOfMemory }!void {
+fn populateEnv(
+    map: *std.process.Environ.Map,
+    entries: ?[*]const CEnvVar,
+    count: usize,
+) error{ Invalid, OutOfMemory }!void {
     if (count == 0) return;
     const vars = entries orelse return error.Invalid;
     for (vars[0..count]) |entry| {
@@ -457,13 +474,22 @@ fn cStyle(style: Cell.Style) CStyle {
     if (style.reverse) attrs |= 16;
     if (style.invisible) attrs |= 32;
     if (style.strikethrough) attrs |= 64;
-    return .{ .fg = cColor(style.fg), .bg = cColor(style.bg), .ul = cColor(style.ul), .underline = @backingInt(style.ul_style), .attrs = attrs };
+    return .{
+        .fg = cColor(style.fg),
+        .bg = cColor(style.bg),
+        .ul = cColor(style.ul),
+        .underline = @backingInt(style.ul_style),
+        .attrs = attrs,
+    };
 }
 
 fn copyCell(strings: *GraphemeStore, cell: CCell) error{ Invalid, OutOfMemory }!Cell {
     const text = sliceFrom(cell.grapheme.ptr, cell.grapheme.len) orelse return error.Invalid;
     const grapheme = strings.dupe(text) catch return error.OutOfMemory;
-    return .{ .char = .{ .grapheme = grapheme, .width = cell.width }, .style = zigStyle(cell.style) orelse return error.Invalid };
+    return .{
+        .char = .{ .grapheme = grapheme, .width = cell.width },
+        .style = zigStyle(cell.style) orelse return error.Invalid,
+    };
 }
 
 fn exportCell(cell: Cell) CCell {
@@ -511,7 +537,19 @@ pub fn screen_window(screen: ?*CScreen) callconv(.c) ?*CWindow {
     const s = screen orelse return null;
     const allocator = s.allocator.get();
     const out = allocator.create(CWindow) catch return null;
-    out.* = .{ .allocator = &s.allocator, .window = .{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = s.screen.width, .height = s.screen.height, .screen = &s.screen }, .strings = &s.strings };
+    out.* = .{
+        .allocator = &s.allocator,
+        .window = .{
+            .x_off = 0,
+            .y_off = 0,
+            .parent_x_off = 0,
+            .parent_y_off = 0,
+            .width = s.screen.width,
+            .height = s.screen.height,
+            .screen = &s.screen,
+        },
+        .strings = &s.strings,
+    };
     return out;
 }
 pub fn window_free(window: ?*CWindow) callconv(.c) void {
@@ -530,7 +568,21 @@ pub fn window_child(parent: ?*const CWindow, opts: CWindowOptions) callconv(.c) 
     const p = parent orelse return null;
     if (opts.x < -65536 or opts.x > 65535 or opts.y < -65536 or opts.y > 65535) return null;
     const style = zigStyle(opts.border_style) orelse return null;
-    const child = p.window.child(.{ .x_off = @intCast(opts.x), .y_off = @intCast(opts.y), .width = if (opts.width == 0) null else opts.width, .height = if (opts.height == 0) null else opts.height, .border = .{ .style = style, .where = .{ .other = .{ .top = opts.border & 1 != 0, .right = opts.border & 2 != 0, .bottom = opts.border & 4 != 0, .left = opts.border & 8 != 0 } } } });
+    const child = p.window.child(.{
+        .x_off = @intCast(opts.x),
+        .y_off = @intCast(opts.y),
+        .width = if (opts.width == 0) null else opts.width,
+        .height = if (opts.height == 0) null else opts.height,
+        .border = .{
+            .style = style,
+            .where = .{ .other = .{
+                .top = opts.border & 1 != 0,
+                .right = opts.border & 2 != 0,
+                .bottom = opts.border & 4 != 0,
+                .left = opts.border & 8 != 0,
+            } },
+        },
+    });
     const out = p.allocator.get().create(CWindow) catch return null;
     out.* = .{ .allocator = p.allocator, .window = child, .strings = p.strings };
     return out;
@@ -545,7 +597,11 @@ pub fn window_fill(window: ?*CWindow, cell: ?*const CCell) callconv(.c) Result {
 pub fn window_write_cell(window: ?*CWindow, col: u16, row: u16, cell: ?*const CCell) callconv(.c) Result {
     const w = window orelse return .err_invalid;
     const c = cell orelse return .err_invalid;
-    w.window.writeCell(col, row, copyCell(w.strings, c.*) catch |e| return if (e == error.OutOfMemory) .err_oom else .err_invalid);
+    w.window.writeCell(
+        col,
+        row,
+        copyCell(w.strings, c.*) catch |e| return if (e == error.OutOfMemory) .err_oom else .err_invalid,
+    );
     w.strings.compactIfNeeded(w.window.screen) catch return .err_oom;
     return .ok;
 }
@@ -581,10 +637,30 @@ pub fn window_scroll(window: ?*CWindow, rows: u16) callconv(.c) void {
 }
 
 pub fn capabilities_default() callconv(.c) CCapabilities {
-    return .{ .kitty_keyboard = false, .kitty_graphics = false, .no_color = false, .rgb = false, .sgr_pixels = false, .color_scheme_updates = false, .explicit_width = false, .scaled_text = false, .multi_cursor = false, .unicode_width = 0, .program_status = false, .kitty_graphics_features = 0, .kitty_graphics_features_guessed = false };
+    return .{
+        .kitty_keyboard = false,
+        .kitty_graphics = false,
+        .no_color = false,
+        .rgb = false,
+        .sgr_pixels = false,
+        .color_scheme_updates = false,
+        .explicit_width = false,
+        .scaled_text = false,
+        .multi_cursor = false,
+        .unicode_width = 0,
+        .program_status = false,
+        .kitty_graphics_features = 0,
+        .kitty_graphics_features_guessed = false,
+    };
 }
 
-pub fn window_print(window: ?*CWindow, segments: ?[*]const CSegment, count: usize, opts: CPrintOptions, out: ?*CPrintResult) callconv(.c) Result {
+pub fn window_print(
+    window: ?*CWindow,
+    segments: ?[*]const CSegment,
+    count: usize,
+    opts: CPrintOptions,
+    out: ?*CPrintResult,
+) callconv(.c) Result {
     const w = window orelse return .err_invalid;
     const result = out orelse return .err_invalid;
     if (count > 0 and segments == null) return .err_invalid;
@@ -598,7 +674,15 @@ pub fn window_print(window: ?*CWindow, segments: ?[*]const CSegment, count: usiz
         const owned = w.strings.dupe(text) catch return .err_oom;
         zs[i] = .{ .text = owned, .style = zigStyle(cs.style) orelse return .err_invalid };
     }
-    const r = w.window.print(zs, .{ .row_offset = opts.row_offset, .col_offset = opts.col_offset, .wrap = @fromBackingInt(@intCast(opts.wrap)), .commit = opts.commit });
+    const r = w.window.print(
+        zs,
+        .{
+            .row_offset = opts.row_offset,
+            .col_offset = opts.col_offset,
+            .wrap = @fromBackingInt(@intCast(opts.wrap)),
+            .commit = opts.commit,
+        },
+    );
     w.strings.compactIfNeeded(w.window.screen) catch return .err_oom;
     result.* = .{ .col = r.col, .row = r.row, .overflow = r.overflow };
     return .ok;
@@ -685,7 +769,13 @@ pub fn text_input_draw(input: ?*CTextInput, window: ?*CWindow, style: ?*const CS
 pub fn image_new(id: u32, width: u16, height: u16, out: ?*?*CImage) callconv(.c) Result {
     return image_new_with_allocator(null, id, width, height, out);
 }
-pub fn image_new_with_allocator(custom: ?*const CAllocator, id: u32, width: u16, height: u16, out: ?*?*CImage) callconv(.c) Result {
+pub fn image_new_with_allocator(
+    custom: ?*const CAllocator,
+    id: u32,
+    width: u16,
+    height: u16,
+    out: ?*?*CImage,
+) callconv(.c) Result {
     const result = out orelse return .err_invalid;
     result.* = null;
     if (id == 0 or width == 0 or height == 0) return .err_invalid;
@@ -741,7 +831,12 @@ fn terminalCleanup(t: *CTerminal, initialized: bool) void {
     t.threaded.deinit();
     allocator.destroy(t);
 }
-fn terminalCreate(custom: ?*const CAllocator, cargv: [*]const CString, argc: usize, opts: CTerminalOptions) !*CTerminal {
+fn terminalCreate(
+    custom: ?*const CAllocator,
+    cargv: [*]const CString,
+    argc: usize,
+    opts: CTerminalOptions,
+) !*CTerminal {
     const cwd_src = sliceFrom(opts.working_directory.ptr, opts.working_directory.len) orelse
         return error.InvalidArgument;
     const initial_allocator = allocatorFrom(custom);
@@ -793,17 +888,33 @@ fn validTerminalSize(size: CWinsize, scrollback_size: u16) bool {
         scrollback_size <= std.math.maxInt(u16) - size.rows;
 }
 
-pub fn terminal_new(cargv: ?[*]const CString, argc: usize, opts: ?*const CTerminalOptions, out: ?*?*CTerminal) callconv(.c) Result {
+pub fn terminal_new(
+    cargv: ?[*]const CString,
+    argc: usize,
+    opts: ?*const CTerminalOptions,
+    out: ?*?*CTerminal,
+) callconv(.c) Result {
     return terminal_new_with_allocator(null, cargv, argc, opts, out);
 }
-pub fn terminal_new_with_allocator(custom: ?*const CAllocator, cargv: ?[*]const CString, argc: usize, opts: ?*const CTerminalOptions, out: ?*?*CTerminal) callconv(.c) Result {
+pub fn terminal_new_with_allocator(
+    custom: ?*const CAllocator,
+    cargv: ?[*]const CString,
+    argc: usize,
+    opts: ?*const CTerminalOptions,
+    out: ?*?*CTerminal,
+) callconv(.c) Result {
     const result = out orelse return .err_invalid;
     result.* = null;
     if (builtin.os.tag != .linux) return .err_unsupported;
     if (argc == 0) return .err_invalid;
     const options = opts orelse return .err_invalid;
     if (!validTerminalSize(options.size, options.scrollback_size)) return .err_range;
-    const handle = terminalCreate(custom, cargv orelse return .err_invalid, argc, options.*) catch |err| return switch (err) {
+    const handle = terminalCreate(
+        custom,
+        cargv orelse return .err_invalid,
+        argc,
+        options.*,
+    ) catch |err| return switch (err) {
         error.InvalidArgument, error.Invalid => .err_invalid,
         error.OutOfMemory => .err_oom,
         else => .err_io,
@@ -973,7 +1084,12 @@ pub fn tty_next_event(tty: ?*CTty, parser: ?*CParser, event: ?*?*const CEvent) c
 pub fn runtime_new(tty: ?*CTty, opts: ?*const CRuntimeOptions, out: ?*?*CRuntime) callconv(.c) Result {
     return runtime_new_with_allocator(null, tty, opts, out);
 }
-pub fn runtime_new_with_allocator(custom: ?*const CAllocator, tty: ?*CTty, opts: ?*const CRuntimeOptions, out: ?*?*CRuntime) callconv(.c) Result {
+pub fn runtime_new_with_allocator(
+    custom: ?*const CAllocator,
+    tty: ?*CTty,
+    opts: ?*const CRuntimeOptions,
+    out: ?*?*CRuntime,
+) callconv(.c) Result {
     const result = out orelse return .err_invalid;
     result.* = null;
     const t = tty orelse return .err_invalid;
@@ -1012,7 +1128,11 @@ pub fn runtime_free(runtime: ?*CRuntime) callconv(.c) void {
 pub fn runtime_resize(runtime: ?*CRuntime, size: CWinsize) callconv(.c) Result {
     const r = runtime orelse return .err_invalid;
     const allocator = r.allocator.get();
-    r.vx.?.resize(allocator, r.tty.tty.?.writer(), zigWinsize(size)) catch |err| return if (err == error.OutOfMemory) .err_oom else .err_io;
+    r.vx.?.resize(
+        allocator,
+        r.tty.tty.?.writer(),
+        zigWinsize(size),
+    ) catch |err| return if (err == error.OutOfMemory) .err_oom else .err_io;
     r.strings.reset(allocator);
     return .ok;
 }
@@ -1104,11 +1224,25 @@ pub fn runtime_queue_refresh(runtime: ?*CRuntime) callconv(.c) void {
     if (runtime) |r| r.vx.?.queueRefresh();
 }
 fn caps(c: Vaxis.Capabilities) CCapabilities {
-    return .{ .kitty_keyboard = c.kitty_keyboard, .kitty_graphics = c.kitty_graphics, .no_color = c.no_color, .rgb = c.rgb, .sgr_pixels = c.sgr_pixels, .color_scheme_updates = c.color_scheme_updates, .explicit_width = c.explicit_width, .scaled_text = c.scaled_text, .multi_cursor = c.multi_cursor, .unicode_width = switch (c.unicode) {
-        .wcwidth => 0,
-        .unicode => 1,
-        .no_zwj => 2,
-    }, .program_status = c.program_status, .kitty_graphics_features = @bitCast(c.kitty_graphics_features), .kitty_graphics_features_guessed = c.kitty_graphics_features_guessed };
+    return .{
+        .kitty_keyboard = c.kitty_keyboard,
+        .kitty_graphics = c.kitty_graphics,
+        .no_color = c.no_color,
+        .rgb = c.rgb,
+        .sgr_pixels = c.sgr_pixels,
+        .color_scheme_updates = c.color_scheme_updates,
+        .explicit_width = c.explicit_width,
+        .scaled_text = c.scaled_text,
+        .multi_cursor = c.multi_cursor,
+        .unicode_width = switch (c.unicode) {
+            .wcwidth => 0,
+            .unicode => 1,
+            .no_zwj => 2,
+        },
+        .program_status = c.program_status,
+        .kitty_graphics_features = @bitCast(c.kitty_graphics_features),
+        .kitty_graphics_features_guessed = c.kitty_graphics_features_guessed,
+    };
 }
 pub fn runtime_capabilities(runtime: ?*const CRuntime) callconv(.c) CCapabilities {
     return if (runtime) |r| caps(r.vx.?.caps) else capabilities_default();
@@ -1142,7 +1276,10 @@ fn programStatusFrom(c: CProgramStatus) error{Invalid}!Vaxis.ProgramStatus {
     return .{
         .state = std.enums.fromInt(ProgramStatus.State, c.state) orelse return error.Invalid,
         // VAXIS_PROGRAM_STATUS_KIND_NONE is 0; the kinds follow in order
-        .kind = if (c.kind == 0) null else std.enums.fromInt(ProgramStatus.Kind, c.kind - 1) orelse return error.Invalid,
+        .kind = if (c.kind == 0) null else std.enums.fromInt(
+            ProgramStatus.Kind,
+            c.kind - 1,
+        ) orelse return error.Invalid,
         .id = try optionalSlice(c.id),
         .app = try optionalSlice(c.app),
         .title = try optionalSlice(c.title),
@@ -1180,7 +1317,12 @@ fn prepareImage(r: *CRuntime, out: ?*?*CImage) error{ Invalid, OutOfMemory }!*CI
     o.* = null;
     return r.allocator.get().create(CImage) catch error.OutOfMemory;
 }
-pub fn runtime_load_image_memory(runtime: ?*CRuntime, data: ?[*]const u8, len: usize, out: ?*?*CImage) callconv(.c) Result {
+pub fn runtime_load_image_memory(
+    runtime: ?*CRuntime,
+    data: ?[*]const u8,
+    len: usize,
+    out: ?*?*CImage,
+) callconv(.c) Result {
     const r = runtime orelse return .err_invalid;
     const b = sliceFrom(data, len) orelse return .err_invalid;
     const allocator = r.allocator.get();
@@ -1197,13 +1339,30 @@ pub fn runtime_load_image_memory(runtime: ?*CRuntime, data: ?[*]const u8, len: u
     out.?.* = handle;
     return .ok;
 }
-pub fn runtime_transmit_image_path(runtime: ?*CRuntime, path: ?[*]const u8, len: usize, width: u16, height: u16, medium: c_int, format: c_int, out: ?*?*CImage) callconv(.c) Result {
+pub fn runtime_transmit_image_path(
+    runtime: ?*CRuntime,
+    path: ?[*]const u8,
+    len: usize,
+    width: u16,
+    height: u16,
+    medium: c_int,
+    format: c_int,
+    out: ?*?*CImage,
+) callconv(.c) Result {
     const r = runtime orelse return .err_invalid;
     const p = sliceFrom(path, len) orelse return .err_invalid;
     if (medium < 0 or medium > 2 or format < 0 or format > 2) return .err_invalid;
     const allocator = r.allocator.get();
     const handle = prepareImage(r, out) catch |err| return if (err == error.OutOfMemory) .err_oom else .err_invalid;
-    const img = r.vx.?.transmitLocalImagePath(allocator, r.tty.tty.?.writer(), p, width, height, @fromBackingInt(@intCast(medium)), @fromBackingInt(@intCast(format))) catch {
+    const img = r.vx.?.transmitLocalImagePath(
+        allocator,
+        r.tty.tty.?.writer(),
+        p,
+        width,
+        height,
+        @fromBackingInt(@intCast(medium)),
+        @fromBackingInt(@intCast(format)),
+    ) catch {
         allocator.destroy(handle);
         return .err_io;
     };
@@ -1211,13 +1370,27 @@ pub fn runtime_transmit_image_path(runtime: ?*CRuntime, path: ?[*]const u8, len:
     out.?.* = handle;
     return .ok;
 }
-pub fn runtime_transmit_image_base64(runtime: ?*CRuntime, data: ?[*]const u8, len: usize, width: u16, height: u16, format: c_int, out: ?*?*CImage) callconv(.c) Result {
+pub fn runtime_transmit_image_base64(
+    runtime: ?*CRuntime,
+    data: ?[*]const u8,
+    len: usize,
+    width: u16,
+    height: u16,
+    format: c_int,
+    out: ?*?*CImage,
+) callconv(.c) Result {
     const r = runtime orelse return .err_invalid;
     const b = sliceFrom(data, len) orelse return .err_invalid;
     if (format < 0 or format > 2) return .err_invalid;
     const allocator = r.allocator.get();
     const handle = prepareImage(r, out) catch |err| return if (err == error.OutOfMemory) .err_oom else .err_invalid;
-    const img = r.vx.?.transmitPreEncodedImage(r.tty.tty.?.writer(), b, width, height, @fromBackingInt(@intCast(format))) catch {
+    const img = r.vx.?.transmitPreEncodedImage(
+        r.tty.tty.?.writer(),
+        b,
+        width,
+        height,
+        @fromBackingInt(@intCast(format)),
+    ) catch {
         allocator.destroy(handle);
         return .err_io;
     };
@@ -1262,7 +1435,11 @@ pub fn runtime_transmit(runtime: ?*CRuntime, transmit: ?*const CTransmit, out: ?
         allocator.destroy(handle);
         return switch (err) {
             error.OutOfMemory => .err_oom,
-            error.InvalidImageSize, error.CompressionNeedsBytes, error.ImageTooLarge, error.InvalidImageId => .err_invalid,
+            error.InvalidImageSize,
+            error.CompressionNeedsBytes,
+            error.ImageTooLarge,
+            error.InvalidImageId,
+            => .err_invalid,
             error.NoGraphicsCapability => .err_state,
             else => .err_io,
         };
@@ -1324,7 +1501,11 @@ pub fn runtime_animate(runtime: ?*CRuntime, image: ?*const CImage, animation: ?*
     return .ok;
 }
 
-pub fn runtime_compose_frames(runtime: ?*CRuntime, image: ?*const CImage, composition: ?*const CComposition) callconv(.c) Result {
+pub fn runtime_compose_frames(
+    runtime: ?*CRuntime,
+    image: ?*const CImage,
+    composition: ?*const CComposition,
+) callconv(.c) Result {
     const r = runtime orelse return .err_invalid;
     const i = image orelse return .err_invalid;
     const c = composition orelse return .err_invalid;
@@ -1390,10 +1571,28 @@ fn transmitArgs(t: CTransmit) ?struct { source: Vaxis.TransmitSource, opts: Vaxi
 
 test "transmitArgs" {
     const path = "/tmp/x";
-    const base: CTransmit = .{ .source = 2, .data = path, .length = path.len, .size = 10, .offset = 0, .format = 1, .width = 3, .height = 2, .compress = false, .transient = true, .quiet = 1, .number = 0, .id = 0, .batch = true };
+    const base: CTransmit = .{
+        .source = 2,
+        .data = path,
+        .length = path.len,
+        .size = 10,
+        .offset = 0,
+        .format = 1,
+        .width = 3,
+        .height = 2,
+        .compress = false,
+        .transient = true,
+        .quiet = 1,
+        .number = 0,
+        .id = 0,
+        .batch = true,
+    };
     const args = transmitArgs(base).?;
     try testing.expectEqualDeep(Vaxis.TransmitSource{ .file = .{ .path = path, .size = 10 } }, args.source);
-    try testing.expectEqualDeep(Vaxis.TransmitOptions{ .format = .rgba, .width = 3, .height = 2, .transient = true, .batch = true }, args.opts);
+    try testing.expectEqualDeep(
+        Vaxis.TransmitOptions{ .format = .rgba, .width = 3, .height = 2, .transient = true, .batch = true },
+        args.opts,
+    );
     var t = base;
     t.source = 0;
     try testing.expectEqualDeep(Vaxis.TransmitSource{ .bytes = path }, transmitArgs(t).?.source);
@@ -1440,7 +1639,11 @@ pub fn runtime_delete_images(runtime: ?*CRuntime, del: ?*const CImageDelete) cal
     return .ok;
 }
 
-pub fn runtime_place_relative(runtime: ?*CRuntime, image: ?*const CImage, opts: ?*const CPlaceRelative) callconv(.c) Result {
+pub fn runtime_place_relative(
+    runtime: ?*CRuntime,
+    image: ?*const CImage,
+    opts: ?*const CPlaceRelative,
+) callconv(.c) Result {
     const r = runtime orelse return .err_invalid;
     const i = image orelse return .err_invalid;
     const o = opts orelse return .err_invalid;
@@ -1475,7 +1678,17 @@ fn deleteTarget(d: CImageDelete) ?Vaxis.DeleteTarget {
 }
 
 test "deleteTarget" {
-    const base: CImageDelete = .{ .target = 0, .id = 5, .last_id = 9, .placement_id = 0, .col = 1, .row = 2, .z = -3, .free_data = false, .batch = false };
+    const base: CImageDelete = .{
+        .target = 0,
+        .id = 5,
+        .last_id = 9,
+        .placement_id = 0,
+        .col = 1,
+        .row = 2,
+        .z = -3,
+        .free_data = false,
+        .batch = false,
+    };
     var d = base;
     d.target = 1;
     try testing.expectEqualDeep(Vaxis.DeleteTarget{ .image = .{ .id = 5 } }, deleteTarget(d).?);
@@ -1943,7 +2156,10 @@ test "c api: conformance with vaxis.h" {
     }
 
     // mouse buttons, mouse event types, color kinds, and color schemes
-    inline for (@typeInfo(Mouse.Button).@"enum".field_names, @typeInfo(Mouse.Button).@"enum".field_values) |name, value| {
+    inline for (
+        @typeInfo(Mouse.Button).@"enum".field_names,
+        @typeInfo(Mouse.Button).@"enum".field_values,
+    ) |name, value| {
         try testing.expectEqual(
             asInt(@field(c, "VAXIS_MOUSE_" ++ comptimeUpper(name))),
             value,
@@ -1955,27 +2171,39 @@ test "c api: conformance with vaxis.h" {
             value,
         );
     }
-    inline for (@typeInfo(std.meta.Tag(Color.Kind)).@"enum".field_names, @typeInfo(std.meta.Tag(Color.Kind)).@"enum".field_values) |name, value| {
+    inline for (
+        @typeInfo(std.meta.Tag(Color.Kind)).@"enum".field_names,
+        @typeInfo(std.meta.Tag(Color.Kind)).@"enum".field_values,
+    ) |name, value| {
         try testing.expectEqual(
             asInt(@field(c, "VAXIS_COLOR_" ++ comptimeUpper(name))),
             value,
         );
     }
-    inline for (@typeInfo(Color.Scheme).@"enum".field_names, @typeInfo(Color.Scheme).@"enum".field_values) |name, value| {
+    inline for (
+        @typeInfo(Color.Scheme).@"enum".field_names,
+        @typeInfo(Color.Scheme).@"enum".field_values,
+    ) |name, value| {
         try testing.expectEqual(
             asInt(@field(c, "VAXIS_COLOR_SCHEME_" ++ comptimeUpper(name))),
             value,
         );
     }
 
-    inline for (@typeInfo(GraphicsError).@"enum".field_names, @typeInfo(GraphicsError).@"enum".field_values) |name, value| {
+    inline for (
+        @typeInfo(GraphicsError).@"enum".field_names,
+        @typeInfo(GraphicsError).@"enum".field_values,
+    ) |name, value| {
         try testing.expectEqual(
             asInt(@field(c, "VAXIS_GRAPHICS_" ++ comptimeUpper(name))),
             value,
         );
     }
 
-    inline for (@typeInfo(vaxis.Image.TransmitFormat).@"enum".field_names, @typeInfo(vaxis.Image.TransmitFormat).@"enum".field_values) |name, value| {
+    inline for (
+        @typeInfo(vaxis.Image.TransmitFormat).@"enum".field_names,
+        @typeInfo(vaxis.Image.TransmitFormat).@"enum".field_values,
+    ) |name, value| {
         try testing.expectEqual(
             asInt(@field(c, "VAXIS_IMAGE_" ++ comptimeUpper(name))),
             value,
@@ -2036,14 +2264,20 @@ test "c api: conformance with vaxis.h" {
     inline for (@typeInfo(CProgramStatus).@"struct".field_names) |name| {
         try testing.expectEqual(@offsetOf(c.vaxis_program_status, name), @offsetOf(CProgramStatus, name));
     }
-    inline for (@typeInfo(Vaxis.ProgramStatus.State).@"enum".field_names, @typeInfo(Vaxis.ProgramStatus.State).@"enum".field_values) |name, value| {
+    inline for (
+        @typeInfo(Vaxis.ProgramStatus.State).@"enum".field_names,
+        @typeInfo(Vaxis.ProgramStatus.State).@"enum".field_values,
+    ) |name, value| {
         try testing.expectEqual(
             asInt(@field(c, "VAXIS_PROGRAM_STATUS_" ++ comptimeUpper(name))),
             value,
         );
     }
     try testing.expectEqual(0, asInt(c.VAXIS_PROGRAM_STATUS_KIND_NONE));
-    inline for (@typeInfo(Vaxis.ProgramStatus.Kind).@"enum".field_names, @typeInfo(Vaxis.ProgramStatus.Kind).@"enum".field_values) |name, value| {
+    inline for (
+        @typeInfo(Vaxis.ProgramStatus.Kind).@"enum".field_names,
+        @typeInfo(Vaxis.ProgramStatus.Kind).@"enum".field_values,
+    ) |name, value| {
         try testing.expectEqual(
             asInt(@field(c, "VAXIS_PROGRAM_STATUS_KIND_" ++ comptimeUpper(name))),
             value + 1,
@@ -2136,12 +2370,22 @@ test "c api: program status reports and clears" {
     };
     try testing.expectEqual(.ok, reportProgramStatus(&vx, &writer.writer, &blocked));
     try testing.expectEqualStrings(
-        "\x1b]7501;state=blocked:id=deploy/eu-west:kind=permission:progress=100:app=deploy:title=RVUgV2VzdA==:msg=QXBwcm92ZT8=\x1b\\",
+        "\x1b]7501;state=blocked:id=deploy/eu-west:kind=permission:progress=100:" ++
+            "app=deploy:title=RVUgV2VzdA==:msg=QXBwcm92ZT8=\x1b\\",
         writer.written(),
     );
 
     // NULL strings, KIND_NONE, and has_progress = false are absent
-    var status: CProgramStatus = .{ .state = 1, .kind = 0, .id = .empty, .app = .empty, .title = .empty, .msg = .empty, .progress = 50, .has_progress = false };
+    var status: CProgramStatus = .{
+        .state = 1,
+        .kind = 0,
+        .id = .empty,
+        .app = .empty,
+        .title = .empty,
+        .msg = .empty,
+        .progress = 50,
+        .has_progress = false,
+    };
     writer.clearRetainingCapacity();
     try testing.expectEqual(.ok, reportProgramStatus(&vx, &writer.writer, &status));
     try testing.expectEqualStrings("\x1b]7501;state=working\x1b\\", writer.written());
@@ -2157,16 +2401,106 @@ test "c api: program status reports and clears" {
     const empty: CString = .{ .ptr = "x", .len = 0 };
     const dangling: CString = .{ .ptr = null, .len = 1 };
     const invalid = [_]CProgramStatus{
-        .{ .state = 5, .kind = 0, .id = .empty, .app = .empty, .title = .empty, .msg = .empty, .progress = 0, .has_progress = false },
-        .{ .state = -1, .kind = 0, .id = .empty, .app = .empty, .title = .empty, .msg = .empty, .progress = 0, .has_progress = false },
-        .{ .state = 3, .kind = 4, .id = .empty, .app = .empty, .title = .empty, .msg = .empty, .progress = 0, .has_progress = false },
-        .{ .state = 3, .kind = -1, .id = .empty, .app = .empty, .title = .empty, .msg = .empty, .progress = 0, .has_progress = false },
-        .{ .state = 0, .kind = 0, .id = empty, .app = .empty, .title = .empty, .msg = .empty, .progress = 0, .has_progress = false },
-        .{ .state = 0, .kind = 0, .id = .init("a//b"), .app = .empty, .title = .empty, .msg = .empty, .progress = 0, .has_progress = false },
-        .{ .state = 0, .kind = 0, .id = .empty, .app = empty, .title = .empty, .msg = .empty, .progress = 0, .has_progress = false },
-        .{ .state = 0, .kind = 0, .id = .empty, .app = .init("a b"), .title = .empty, .msg = .empty, .progress = 0, .has_progress = false },
-        .{ .state = 0, .kind = 0, .id = dangling, .app = .empty, .title = .empty, .msg = .empty, .progress = 0, .has_progress = false },
-        .{ .state = 0, .kind = 0, .id = .empty, .app = .empty, .title = .empty, .msg = dangling, .progress = 0, .has_progress = false },
+        .{
+            .state = 5,
+            .kind = 0,
+            .id = .empty,
+            .app = .empty,
+            .title = .empty,
+            .msg = .empty,
+            .progress = 0,
+            .has_progress = false,
+        },
+        .{
+            .state = -1,
+            .kind = 0,
+            .id = .empty,
+            .app = .empty,
+            .title = .empty,
+            .msg = .empty,
+            .progress = 0,
+            .has_progress = false,
+        },
+        .{
+            .state = 3,
+            .kind = 4,
+            .id = .empty,
+            .app = .empty,
+            .title = .empty,
+            .msg = .empty,
+            .progress = 0,
+            .has_progress = false,
+        },
+        .{
+            .state = 3,
+            .kind = -1,
+            .id = .empty,
+            .app = .empty,
+            .title = .empty,
+            .msg = .empty,
+            .progress = 0,
+            .has_progress = false,
+        },
+        .{
+            .state = 0,
+            .kind = 0,
+            .id = empty,
+            .app = .empty,
+            .title = .empty,
+            .msg = .empty,
+            .progress = 0,
+            .has_progress = false,
+        },
+        .{
+            .state = 0,
+            .kind = 0,
+            .id = .init("a//b"),
+            .app = .empty,
+            .title = .empty,
+            .msg = .empty,
+            .progress = 0,
+            .has_progress = false,
+        },
+        .{
+            .state = 0,
+            .kind = 0,
+            .id = .empty,
+            .app = empty,
+            .title = .empty,
+            .msg = .empty,
+            .progress = 0,
+            .has_progress = false,
+        },
+        .{
+            .state = 0,
+            .kind = 0,
+            .id = .empty,
+            .app = .init("a b"),
+            .title = .empty,
+            .msg = .empty,
+            .progress = 0,
+            .has_progress = false,
+        },
+        .{
+            .state = 0,
+            .kind = 0,
+            .id = dangling,
+            .app = .empty,
+            .title = .empty,
+            .msg = .empty,
+            .progress = 0,
+            .has_progress = false,
+        },
+        .{
+            .state = 0,
+            .kind = 0,
+            .id = .empty,
+            .app = .empty,
+            .title = .empty,
+            .msg = dangling,
+            .progress = 0,
+            .has_progress = false,
+        },
     };
     for (&invalid) |*bad| try testing.expectEqual(.err_invalid, reportProgramStatus(&vx, &writer.writer, bad));
     try testing.expectEqual(.err_invalid, reportProgramStatus(&vx, &writer.writer, null));
@@ -2179,7 +2513,10 @@ test "c api: program status reports and clears" {
 
     try testing.expectEqual(.ok, clearProgramStatus(&vx, &writer.writer, null, 0));
     try testing.expectEqual(.ok, clearProgramStatus(&vx, &writer.writer, "deploy", 6));
-    try testing.expectEqualStrings("\x1b]7501;state=clear\x1b\\\x1b]7501;state=clear:id=deploy\x1b\\", writer.written());
+    try testing.expectEqualStrings(
+        "\x1b]7501;state=clear\x1b\\\x1b]7501;state=clear:id=deploy\x1b\\",
+        writer.written(),
+    );
 
     var failing: std.Io.Writer = .failing;
     try testing.expectEqual(.err_io, reportProgramStatus(&vx, &failing, &blocked));
@@ -2433,7 +2770,13 @@ test "c api: image tracking accepts null arguments" {
 test "c api: image tracking" {
     var env = std.process.Environ.Map.init(testing.allocator);
     defer env.deinit();
-    var runtime: CRuntime = .{ .allocator = .init(null), .tty = undefined, .env = undefined, .strings = undefined, .vx = null };
+    var runtime: CRuntime = .{
+        .allocator = .init(null),
+        .tty = undefined,
+        .env = undefined,
+        .strings = undefined,
+        .vx = null,
+    };
     const gpa = runtime.allocator.get();
     var discard: std.Io.Writer.Discarding = .init(&.{});
     runtime.vx = try Vaxis.init(testing.io, gpa, &env, .{});
@@ -2448,7 +2791,12 @@ test "c api: image tracking" {
     try testing.expectEqual(1, runtime_missing_images(&runtime, &ids));
     try testing.expectEqual(id, ids.?[0]);
 
-    _ = try vx.transmit(gpa, &discard.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .id = id });
+    _ = try vx.transmit(
+        gpa,
+        &discard.writer,
+        .{ .base64 = "AAAA" },
+        .{ .format = .rgb, .width = 1, .height = 1, .id = id },
+    );
     try testing.expect(runtime_has_image(&runtime, id));
     try testing.expectEqual(0, runtime_missing_images(&runtime, &ids));
     runtime_mark_images_missing(&runtime);

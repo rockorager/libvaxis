@@ -76,7 +76,8 @@ pub const TableContext = struct {
 pub const WidthStyle = union(enum) {
     /// Dynamically calculate Column Widths such that the entire (or most) of the screen is filled horizontally.
     dynamic_fill,
-    /// Dynamically calculate the Column Width for each Column based on its Header Length and the provided Padding length.
+    /// Dynamically calculate the Column Width for each Column based on its Header Length and the
+    /// provided Padding length.
     dynamic_header_len: u16,
     /// Statically set all Column Widths to the same value.
     static_all: u16,
@@ -115,9 +116,12 @@ pub const ColumnAlignment = union(enum) {
 pub fn drawTable(
     /// This should be an ArenaAllocator that can be deinitialized after each event call.
     /// The Allocator is only used in three cases:
-    /// 1. If a cell is a non-String. (If the Allocator is not provided, those cells will show "[unsupported (TypeName)]".)
-    /// 2. To show that a value is too large to fit into a cell using '...'. (If the Allocator is not provided, they'll just be cutoff.)
-    /// 3. To copy a MultiArrayList into a normal slice. (Note, this is an expensive operation. Prefer to pass a Slice or ArrayList if possible.)
+    /// 1. If a cell is a non-String. (If the Allocator is not provided, those cells will show
+    ///    "[unsupported (TypeName)]".)
+    /// 2. To show that a value is too large to fit into a cell using '...'. (If the Allocator is not
+    ///    provided, they'll just be cutoff.)
+    /// 3. To copy a MultiArrayList into a normal slice. (Note, this is an expensive operation.
+    ///    Prefer to pass a Slice or ArrayList if possible.)
     alloc: ?mem.Allocator,
     /// The parent Window to draw to.
     win: vaxis.Window,
@@ -139,7 +143,10 @@ pub fn drawTable(
             .@"struct" => {
                 const di_fields = @typeInfo(DataListT).@"struct".field_names;
                 const al_fields = @typeInfo(std.ArrayList([]const u8)).@"struct".field_names;
-                const mal_fields = @typeInfo(std.MultiArrayList(struct { a: u8 = 0, b: u32 = 0 })).@"struct".field_names;
+                const mal_fields = @typeInfo(std.MultiArrayList(struct {
+                    a: u8 = 0,
+                    b: u32 = 0,
+                })).@"struct".field_names;
                 // Probably an ArrayList
                 const is_al = comptime if (al_fields.len == di_fields.len) isAL: {
                     var is = true;
@@ -243,7 +250,11 @@ pub fn drawTable(
         };
         hdr_win.fill(.{ .style = .{ .bg = hdr_bg } });
         var seg = [_]vaxis.Cell.Segment{.{
-            .text = if (hdr_txt.len > col_width and alloc != null) try fmt.allocPrint(alloc.?, "{s}...", .{hdr_txt[0..(col_width -| 4)]}) else hdr_txt,
+            .text = if (hdr_txt.len > col_width and alloc != null) try fmt.allocPrint(
+                alloc.?,
+                "{s}...",
+                .{hdr_txt[0..(col_width -| 4)]},
+            ) else hdr_txt,
             .style = .{
                 .fg = hdr_fg,
                 .bg = hdr_bg,
@@ -298,7 +309,10 @@ pub fn drawTable(
             //.border = .{ .where = if (table_ctx.row_borders) .top else .none },
         });
         if (table_ctx.start + row == table_ctx.row) {
-            table_ctx.active_y_off = if (table_ctx.active_content_fn) |content| try content(&row_win, table_ctx.active_ctx) else 0;
+            table_ctx.active_y_off = if (table_ctx.active_content_fn) |content| try content(
+                &row_win,
+                table_ctx.active_ctx,
+            ) else 0;
         }
         col_start = 0;
         const item_fields = @typeInfo(DataT).@"struct".field_names;
@@ -342,7 +356,11 @@ pub fn drawTable(
                                 switch (@typeInfo(ItemT).optional.child) {
                                     []const u8 => break :nonStr opt_item,
                                     [][]const u8, []const []const u8 => {
-                                        break :nonStr if (alloc) |_alloc| try fmt.allocPrint(_alloc, "{s}", .{opt_item}) else fmt.comptimePrint("[unsupported ({s})]", .{@typeName(DataT)});
+                                        break :nonStr if (alloc) |_alloc| try fmt.allocPrint(
+                                            _alloc,
+                                            "{s}",
+                                            .{opt_item},
+                                        ) else fmt.comptimePrint("[unsupported ({s})]", .{@typeName(DataT)});
                                     },
                                     else => {
                                         break :nonStr try formatCellValue(alloc, opt_item, DataT);
@@ -364,14 +382,22 @@ pub fn drawTable(
                     break :itemAlignWin switch (col_align) {
                         .left => item_win,
                         .center => center: {
-                            const center = vaxis.widgets.alignment.center(item_win, @min(col_width -| 1, item_txt.len +| 1), 1);
+                            const center = vaxis.widgets.alignment.center(
+                                item_win,
+                                @min(col_width -| 1, item_txt.len +| 1),
+                                1,
+                            );
                             center.fill(.{ .style = .{ .bg = row_bg } });
                             break :center center;
                         },
                     };
                 };
                 var seg = [_]vaxis.Cell.Segment{.{
-                    .text = if (item_txt.len > col_width and alloc != null) try fmt.allocPrint(alloc.?, "{s}...", .{item_txt[0..(col_width -| 4)]}) else item_txt,
+                    .text = if (item_txt.len > col_width and alloc != null) try fmt.allocPrint(
+                        alloc.?,
+                        "{s}...",
+                        .{item_txt[0..(col_width -| 4)]},
+                    ) else item_txt,
                     .style = .{ .fg = row_fg, .bg = row_bg },
                 }};
                 _ = item_align_win.print(seg[0..], .{ .wrap = .word, .col_offset = table_ctx.cell_x_off });
@@ -394,7 +420,8 @@ fn formatCellValue(
     return fmt.comptimePrint("[unsupported ({s})]", .{@typeName(DataT)});
 }
 
-/// Calculate the Column Width of `col` using the provided Number of Headers (`num_hdrs`), Width Style (`style`), and Table Window (`table_win`).
+/// Calculate the Column Width of `col` using the provided Number of Headers (`num_hdrs`), Width Style
+/// (`style`), and Table Window (`table_win`).
 pub fn calcColWidth(
     col: u16,
     headers: []const []const u8,
@@ -432,7 +459,11 @@ test "formatCellValue uses format method" {
     var arena: heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
 
-    const text = try formatCellValue(arena.allocator(), FormatTestValue{ .value = 42 }, struct { value: FormatTestValue });
+    const text = try formatCellValue(
+        arena.allocator(),
+        FormatTestValue{ .value = 42 },
+        struct { value: FormatTestValue },
+    );
     try std.testing.expectEqualStrings("formatted:42", text);
 }
 

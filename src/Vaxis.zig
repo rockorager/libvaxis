@@ -515,10 +515,17 @@ fn writeGraphicsFeatureQueries(tty: *std.Io.Writer, tmux: bool) std.Io.Writer.Er
         .{ .feature = .frame },
         .{ .feature = .compose },
         .{ .feature = .delete, .delete = .{ .target = .{ .id_range = .{ .first = 1, .last = 1 } } } },
-        .{ .feature = .transmit, .transmission = .{ .format = .indexed, .compression = .zlib, .hints = .{ .transient = true } } },
+        .{
+            .feature = .transmit,
+            .transmission = .{ .format = .indexed, .compression = .zlib, .hints = .{ .transient = true } },
+        },
     };
     for (queries) |query| {
-        const cmd: kitty.Command = .{ .op = .{ .query = query }, .image_id = ctlseqs.kitty_graphics_feature_query_id, .tmux = tmux };
+        const cmd: kitty.Command = .{
+            .op = .{ .query = query },
+            .image_id = ctlseqs.kitty_graphics_feature_query_id,
+            .tmux = tmux,
+        };
         try cmd.write(tty, null);
     }
 }
@@ -761,7 +768,8 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
             for (0..cell.scale.scale) |covered_row| {
                 for (0..cell.scale.scale * w) |covered_col| {
                     if (covered_row == 0 and covered_col == 0) continue;
-                    const covered = &self.screen_last.buf[(row + covered_row) * self.screen_last.width + col + covered_col];
+                    const covered_index = (row + covered_row) * self.screen_last.width + col + covered_col;
+                    const covered = &self.screen_last.buf[covered_index];
                     covered.skip = true;
                     self.screen_last.has_skips = true;
                     // Draw the cell again once nothing covers it
@@ -1274,7 +1282,8 @@ pub fn clearProgramStatus(_: *Vaxis, tty: *std.Io.Writer, id: ?[]const u8) !void
 }
 
 /// Turn bracketed paste on or off. A paste arrives as one event carrying its
-/// text, so escape sequences and newlines inside it are text. Enabling it needs an allocator for that text, from setPasteAllocator.
+/// text, so escape sequences and newlines inside it are text. Enabling it needs an allocator for that
+/// text, from setPasteAllocator.
 pub fn setBracketedPaste(self: *Vaxis, tty: *std.Io.Writer, enable: bool) !void {
     if (enable and self.pasteAllocator() == null) {
         return error.NoPasteAllocator;
@@ -1603,7 +1612,15 @@ pub fn addFrame(
         .background = opts.background,
         .gap = opts.gap,
     };
-    const payload = try encodePayload(alloc, source, &frame.transmission, opts.format, opts.width, opts.height, opts.compress);
+    const payload = try encodePayload(
+        alloc,
+        source,
+        &frame.transmission,
+        opts.format,
+        opts.width,
+        opts.height,
+        opts.compress,
+    );
     defer payload.deinit(alloc);
     const cmd: kitty.Command = .{ .op = .{ .frame = frame }, .image_id = img.id, .quiet = .ok, .tmux = self.tmux };
     if (opts.batch) try self.beginSync(tty);
@@ -1620,10 +1637,21 @@ pub const AnimationOptions = struct {
 /// Controls an image's animation. The terminal runs it. Errors arrive as
 /// `graphics_reply` events. Check caps.kitty_graphics_features.animation
 /// first.
-pub fn animate(self: *Vaxis, tty: *std.Io.Writer, img: Image, animation: kitty.Animation, opts: AnimationOptions) !void {
+pub fn animate(
+    self: *Vaxis,
+    tty: *std.Io.Writer,
+    img: Image,
+    animation: kitty.Animation,
+    opts: AnimationOptions,
+) !void {
     if (!self.caps.kitty_graphics) return error.NoGraphicsCapability;
     if (img.id == 0) return error.NoImageId;
-    const cmd: kitty.Command = .{ .op = .{ .animate = animation }, .image_id = img.id, .quiet = .ok, .tmux = self.tmux };
+    const cmd: kitty.Command = .{
+        .op = .{ .animate = animation },
+        .image_id = img.id,
+        .quiet = .ok,
+        .tmux = self.tmux,
+    };
     if (opts.batch) try self.beginSync(tty);
     try cmd.write(tty, null);
     if (!opts.batch) try tty.flush();
@@ -1632,10 +1660,21 @@ pub fn animate(self: *Vaxis, tty: *std.Io.Writer, img: Image, animation: kitty.A
 /// Copies a rectangle from one of an image's frames onto another. Errors
 /// arrive as `graphics_reply` events. Check
 /// caps.kitty_graphics_features.compose first.
-pub fn composeFrames(self: *Vaxis, tty: *std.Io.Writer, img: Image, composition: kitty.Composition, opts: AnimationOptions) !void {
+pub fn composeFrames(
+    self: *Vaxis,
+    tty: *std.Io.Writer,
+    img: Image,
+    composition: kitty.Composition,
+    opts: AnimationOptions,
+) !void {
     if (!self.caps.kitty_graphics) return error.NoGraphicsCapability;
     if (img.id == 0) return error.NoImageId;
-    const cmd: kitty.Command = .{ .op = .{ .compose = composition }, .image_id = img.id, .quiet = .ok, .tmux = self.tmux };
+    const cmd: kitty.Command = .{
+        .op = .{ .compose = composition },
+        .image_id = img.id,
+        .quiet = .ok,
+        .tmux = self.tmux,
+    };
     if (opts.batch) try self.beginSync(tty);
     try cmd.write(tty, null);
     if (!opts.batch) try tty.flush();
@@ -1653,7 +1692,13 @@ fn transmission(self: *const Vaxis, opts: TransmitOptions) kitty.Transmission {
     };
 }
 
-fn sendTransmission(self: *Vaxis, tty: *std.Io.Writer, t: kitty.Transmission, encoded: []const u8, opts: TransmitOptions) !Image {
+fn sendTransmission(
+    self: *Vaxis,
+    tty: *std.Io.Writer,
+    t: kitty.Transmission,
+    encoded: []const u8,
+    opts: TransmitOptions,
+) !Image {
     if (opts.batch) try self.beginSync(tty);
     if (opts.number) |number| {
         const cmd: kitty.Command = .{ .op = .{ .transmit = t }, .image_number = number, .tmux = self.tmux };
@@ -1774,7 +1819,12 @@ pub fn loadImage(
     const height = std.mem.readInt(u32, bytes[20..24], .big);
     if (width > std.math.maxInt(u16) or height > std.math.maxInt(u16)) return error.ImageTooLarge;
 
-    return self.transmit(alloc, tty, .{ .bytes = bytes }, .{ .format = .png, .width = @intCast(width), .height = @intCast(height) });
+    return self.transmit(
+        alloc,
+        tty,
+        .{ .bytes = bytes },
+        .{ .format = .png, .width = @intCast(width), .height = @intCast(height) },
+    );
 }
 
 fn graphicsFormat(format: Image.TransmitFormat) kitty.Format {
@@ -1785,7 +1835,13 @@ fn graphicsFormat(format: Image.TransmitFormat) kitty.Format {
     };
 }
 
-fn writePlacement(tty: *std.Io.Writer, img: Image.Placement, placement_id: ?u32, quiet: kitty.Quiet, tmux: bool) std.Io.Writer.Error!void {
+fn writePlacement(
+    tty: *std.Io.Writer,
+    img: Image.Placement,
+    placement_id: ?u32,
+    quiet: kitty.Quiet,
+    tmux: bool,
+) std.Io.Writer.Error!void {
     const opts = img.options;
     const offset = opts.pixel_offset;
     const clip = opts.clip_region orelse @as(@TypeOf(opts.clip_region.?), .{});
@@ -1865,7 +1921,12 @@ fn virtualKey(img: Image.Placement) u64 {
     return @as(u64, img.img_id) << 32 | img.virtualId();
 }
 
-fn writeVirtualPlacement(tty: *std.Io.Writer, img: Image.Placement, quiet: kitty.Quiet, tmux: bool) std.Io.Writer.Error!void {
+fn writeVirtualPlacement(
+    tty: *std.Io.Writer,
+    img: Image.Placement,
+    quiet: kitty.Quiet,
+    tmux: bool,
+) std.Io.Writer.Error!void {
     const size = img.options.size orelse return;
     const cmd: kitty.Command = .{
         .tmux = tmux,
@@ -2107,7 +2168,12 @@ pub const DeleteOptions = struct {
 /// Deletes placements. The next render places the app's images again where
 /// the delete may have removed them. Terminals don't reply to deletes, even
 /// ones they don't support.
-pub fn deleteImages(self: *Vaxis, tty: *std.Io.Writer, target: DeleteTarget, opts: DeleteOptions) std.Io.Writer.Error!void {
+pub fn deleteImages(
+    self: *Vaxis,
+    tty: *std.Io.Writer,
+    target: DeleteTarget,
+    opts: DeleteOptions,
+) std.Io.Writer.Error!void {
     var cmd: kitty.Command = .{
         .tmux = self.tmux,
         .op = .{ .delete = .{ .free = opts.free } },
@@ -2186,7 +2252,12 @@ pub fn freeImage(self: *Vaxis, tty: *std.Io.Writer, id: u32) void {
 /// OSC 52 if the write failed. Pass each clipboard_write event to
 /// handleClipboardWrite. Only items use `alloc`, and it must outlive the
 /// reply. Each call drops the text that an earlier call kept.
-pub fn copyToSystemClipboard(self: *Vaxis, tty: *std.Io.Writer, alloc: ?std.mem.Allocator, content: clipboard.Copy) !void {
+pub fn copyToSystemClipboard(
+    self: *Vaxis,
+    tty: *std.Io.Writer,
+    alloc: ?std.mem.Allocator,
+    content: clipboard.Copy,
+) !void {
     self.clearPendingCopy();
     const copy = switch (content) {
         .text => |text| return writeOsc52(tty, .clipboard, text),
@@ -2309,9 +2380,17 @@ fn requestClipboard(
 /// Put `items` on the clipboard, one for each MIME type, with the kitty
 /// clipboard protocol (OSC 5522). An item's aliases offer its data under more
 /// types without sending it again.
-fn writeClipboard(_: *const Vaxis, tty: *std.Io.Writer, location: clipboard.Location, items: []const clipboard.Item) !void {
+fn writeClipboard(
+    _: *const Vaxis,
+    tty: *std.Io.Writer,
+    location: clipboard.Location,
+    items: []const clipboard.Item,
+) !void {
     const chunk_size = 4096;
-    try tty.writeAll(if (location == .primary) "\x1b]5522;type=write:loc=primary\x1b\\" else "\x1b]5522;type=write\x1b\\");
+    try tty.writeAll(if (location == .primary)
+        "\x1b]5522;type=write:loc=primary\x1b\\"
+    else
+        "\x1b]5522;type=write\x1b\\");
     for (items) |item| {
         var rest = item.data;
         while (true) {
@@ -2393,7 +2472,11 @@ pub fn resetAllTerminalSecondaryCursors(self: *Vaxis) void {
 }
 
 /// Adds a secondary cursor to the next frame. `alloc` must be the allocator passed to `resize`.
-pub fn addTerminalSecondaryCursor(self: *Vaxis, alloc: std.mem.Allocator, cursor: Screen.SecondaryCursor) error{OutOfMemory}!void {
+pub fn addTerminalSecondaryCursor(
+    self: *Vaxis,
+    alloc: std.mem.Allocator,
+    cursor: Screen.SecondaryCursor,
+) error{OutOfMemory}!void {
     try self.screen.cursor_secondary.append(alloc, cursor);
 }
 
@@ -2777,7 +2860,10 @@ test "paste features need an allocator, which they never set themselves" {
     try std.testing.expectError(error.NoPasteAllocator, vx.setBracketedPaste(&writer.writer, true));
     try std.testing.expectError(error.NoPasteAllocator, vx.requestSystemClipboard(&writer.writer, .text));
     try std.testing.expectError(error.NoPasteAllocator, vx.setClipboardPasteEvents(&writer.writer, true));
-    try std.testing.expectError(error.NoPasteAllocator, vx.requestSystemClipboard(&writer.writer, .{ .mime = .{ .types = "text/plain" } }));
+    try std.testing.expectError(
+        error.NoPasteAllocator,
+        vx.requestSystemClipboard(&writer.writer, .{ .mime = .{ .types = "text/plain" } }),
+    );
 
     // The allocator is provided once, and neither feature replaces it.
     vx.setPasteAllocator(std.testing.allocator);
@@ -2830,7 +2916,10 @@ test "clipboard: paste events, reads and writes" {
     // paste event, as in the spec
     vx.caps.clipboard = true;
     try vx.requestSystemClipboard(&writer.writer, .{ .mime = .{ .types = "text/plain", .password = "secret123" } });
-    try vx.requestSystemClipboard(&writer.writer, .{ .mime = .{ .types = "text/html text/plain", .location = .primary } });
+    try vx.requestSystemClipboard(
+        &writer.writer,
+        .{ .mime = .{ .types = "text/html text/plain", .location = .primary } },
+    );
     try vx.requestSystemClipboard(&writer.writer, .text);
     try std.testing.expectEqualStrings(
         "\x1b]5522;type=read:pw=c2VjcmV0MTIz:name=UGFzdGUgZXZlbnQ=;dGV4dC9wbGFpbg==\x1b\\" ++
@@ -2938,13 +3027,24 @@ test "clipboard: copyToSystemClipboard picks OSC 5522 or OSC 52" {
     // A write that fails leaves no fallback behind.
     var small: [8]u8 = undefined;
     var fixed: std.Io.Writer = .fixed(&small);
-    try std.testing.expectError(error.WriteFailed, vx.copyToSystemClipboard(&fixed, alloc, .{ .mime = .{ .items = items } }));
+    try std.testing.expectError(
+        error.WriteFailed,
+        vx.copyToSystemClipboard(&fixed, alloc, .{ .mime = .{ .items = items } }),
+    );
     try std.testing.expect(vx.pending_copy == null);
 
     // MIME types match without regard to case.
     vx.caps.clipboard = false;
-    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = .{ .items = &.{.{ .mime = "Text/Plain", .data = "hi" }} } });
-    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = .{ .items = &.{.{ .mime = "text/plainx", .data = "no" }} } });
+    try vx.copyToSystemClipboard(
+        &writer.writer,
+        alloc,
+        .{ .mime = .{ .items = &.{.{ .mime = "Text/Plain", .data = "hi" }} } },
+    );
+    try vx.copyToSystemClipboard(
+        &writer.writer,
+        alloc,
+        .{ .mime = .{ .items = &.{.{ .mime = "text/plainx", .data = "no" }} } },
+    );
     try std.testing.expectEqualStrings("\x1b]52;c;aGk=\x1b\\", writer.written());
     vx.caps.clipboard = true;
 
@@ -2992,7 +3092,8 @@ const TestTerminal = struct {
                     const kind = bytes[i];
                     i += 1;
                     if (kind == ']' or kind == 'P' or kind == '_') {
-                        while (i < bytes.len and bytes[i] != 0x07 and !(bytes[i] == 0x1b and i + 1 < bytes.len and bytes[i + 1] == '\\')) i += 1;
+                        while (i < bytes.len and bytes[i] != 0x07 and
+                            !(bytes[i] == 0x1b and i + 1 < bytes.len and bytes[i + 1] == '\\')) i += 1;
                         i += if (i < bytes.len and bytes[i] == 0x07) 1 else 2;
                         continue;
                     }
@@ -3121,7 +3222,11 @@ test "render and prettyPrint: close a link at the end of a row and frame" {
         win.fill(.{ .char = .{ .grapheme = "z" } });
         win.writeCell(2, row, .{ .char = .{ .grapheme = "L" }, .link = .{ .uri = "https://example.com" } });
         if (draw == .pretty_print) try vx.prettyPrint(&writer.writer) else try vx.render(&writer.writer);
-        const after = std.mem.cutPrefix(u8, writer.written()[std.mem.indexOfScalar(u8, writer.written(), 'L').?..], "L").?;
+        const after = std.mem.cutPrefix(
+            u8,
+            writer.written()[std.mem.indexOfScalar(u8, writer.written(), 'L').?..],
+            "L",
+        ).?;
         try std.testing.expectStringStartsWith(after, ctlseqs.osc8_clear);
         try std.testing.expectEqual(1, std.mem.count(u8, writer.written(), ctlseqs.osc8_clear));
     };
@@ -3530,7 +3635,10 @@ test "resize: the screen is cleared inside the next frame" {
 
     // A resize that fails partway still leaves the next render to end it.
     var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .fail_index = 0 });
-    try std.testing.expectError(error.OutOfMemory, vx.resize(failing.allocator(), &writer.writer, .{ .rows = 5, .cols = 5, .x_pixel = 0, .y_pixel = 0 }));
+    try std.testing.expectError(
+        error.OutOfMemory,
+        vx.resize(failing.allocator(), &writer.writer, .{ .rows = 5, .cols = 5, .x_pixel = 0, .y_pixel = 0 }),
+    );
     writer.clearRetainingCapacity();
     try vx.render(&writer.writer);
     try std.testing.expect(std.mem.endsWith(u8, writer.written(), ctlseqs.sync_reset));
@@ -3570,7 +3678,10 @@ test "loadImage: sends a PNG as it is, sized from its header" {
     };
     try std.testing.expectEqualStrings(expected, writer.written());
 
-    try std.testing.expectError(error.UnsupportedImageFormat, vx.loadImage(alloc, &writer.writer, .{ .mem = "GIF89a" ++ @as([18]u8, @splat(0)) }));
+    try std.testing.expectError(
+        error.UnsupportedImageFormat,
+        vx.loadImage(alloc, &writer.writer, .{ .mem = "GIF89a" ++ @as([18]u8, @splat(0)) }),
+    );
 }
 
 test "image ids follow kitty's rules for random ids" {
@@ -3600,7 +3711,12 @@ test "image ids follow kitty's rules for random ids" {
     };
     for (cases) |case| {
         vx.next_img_id = case[0];
-        const img = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1 });
+        const img = try vx.transmit(
+            alloc,
+            &writer.writer,
+            .{ .base64 = "AAAA" },
+            .{ .format = .rgb, .width = 1, .height = 1 },
+        );
         try std.testing.expectEqual(case[0], img.id);
         try std.testing.expectEqual(case[1], vx.next_img_id);
     }
@@ -3617,36 +3733,82 @@ test "transmit: sources and options" {
     vx.caps.kitty_graphics = true;
     vx.next_img_id = 0x0100_0101;
 
-    _ = try vx.transmit(alloc, &writer.writer, .{ .file = .{ .path = "/tmp/x.png", .size = 10, .offset = 20 } }, .{ .format = .rgb, .width = 3, .height = 2 });
-    try std.testing.expectEqualStrings("\x1b_Gf=24,s=3,v=2,S=10,O=20,i=16777473,t=f,q=1;L3RtcC94LnBuZw==\x1b\\", writer.written());
+    _ = try vx.transmit(
+        alloc,
+        &writer.writer,
+        .{ .file = .{ .path = "/tmp/x.png", .size = 10, .offset = 20 } },
+        .{ .format = .rgb, .width = 3, .height = 2 },
+    );
+    try std.testing.expectEqualStrings(
+        "\x1b_Gf=24,s=3,v=2,S=10,O=20,i=16777473,t=f,q=1;L3RtcC94LnBuZw==\x1b\\",
+        writer.written(),
+    );
     writer.clearRetainingCapacity();
 
     // N=1 goes only to a terminal that advertises the transient hint
-    _ = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .transient = true });
+    _ = try vx.transmit(
+        alloc,
+        &writer.writer,
+        .{ .base64 = "AAAA" },
+        .{ .format = .rgb, .width = 1, .height = 1, .transient = true },
+    );
     try std.testing.expectEqualStrings("\x1b_Gf=24,s=1,v=1,i=16777474,q=1;AAAA\x1b\\", writer.written());
     writer.clearRetainingCapacity();
 
     vx.caps.kitty_graphics_features.transient_hint = true;
-    _ = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .transient = true });
+    _ = try vx.transmit(
+        alloc,
+        &writer.writer,
+        .{ .base64 = "AAAA" },
+        .{ .format = .rgb, .width = 1, .height = 1, .transient = true },
+    );
     try std.testing.expectEqualStrings("\x1b_Gf=24,s=1,v=1,i=16777475,N=1,q=1;AAAA\x1b\\", writer.written());
     writer.clearRetainingCapacity();
     vx.caps.kitty_graphics_features.transient_hint = false;
 
-    const numbered = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .number = 7 });
+    const numbered = try vx.transmit(
+        alloc,
+        &writer.writer,
+        .{ .base64 = "AAAA" },
+        .{ .format = .rgb, .width = 1, .height = 1, .number = 7 },
+    );
     try std.testing.expectEqualStrings("\x1b_Gf=24,s=1,v=1,I=7;AAAA\x1b\\", writer.written());
     try std.testing.expectEqual(0, numbered.id);
     try std.testing.expectEqual(7, numbered.number);
     writer.clearRetainingCapacity();
 
     const long: [6000]u8 = @splat('A');
-    _ = try vx.transmit(alloc, &writer.writer, .{ .base64 = &long }, .{ .format = .rgb, .width = 50, .height = 30, .number = 7 });
+    _ = try vx.transmit(
+        alloc,
+        &writer.writer,
+        .{ .base64 = &long },
+        .{ .format = .rgb, .width = 50, .height = 30, .number = 7 },
+    );
     try std.testing.expect(std.mem.startsWith(u8, writer.written(), "\x1b_Gf=24,s=50,v=30,I=7,m=1;"));
     try std.testing.expectEqual(1, std.mem.count(u8, writer.written(), "I=7"));
-    try std.testing.expectError(error.InvalidImageNumber, vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .number = 0 }));
+    try std.testing.expectError(
+        error.InvalidImageNumber,
+        vx.transmit(
+            alloc,
+            &writer.writer,
+            .{ .base64 = "AAAA" },
+            .{ .format = .rgb, .width = 1, .height = 1, .number = 0 },
+        ),
+    );
     writer.clearRetainingCapacity();
 
-    _ = try vx.transmit(alloc, &writer.writer, .{ .temp_file = .{ .path = "/tmp/x.png" } }, .{ .format = .png, .width = 1, .height = 1, .quiet = .all });
-    _ = try vx.transmit(alloc, &writer.writer, .{ .shared_memory = .{ .path = "/tmp/x.png", .offset = 4 } }, .{ .format = .rgba, .width = 1, .height = 1, .quiet = .none });
+    _ = try vx.transmit(
+        alloc,
+        &writer.writer,
+        .{ .temp_file = .{ .path = "/tmp/x.png" } },
+        .{ .format = .png, .width = 1, .height = 1, .quiet = .all },
+    );
+    _ = try vx.transmit(
+        alloc,
+        &writer.writer,
+        .{ .shared_memory = .{ .path = "/tmp/x.png", .offset = 4 } },
+        .{ .format = .rgba, .width = 1, .height = 1, .quiet = .none },
+    );
     _ = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .png, .width = 1, .height = 1 });
     try std.testing.expectEqualStrings(
         "\x1b_Gf=100,i=16777476,t=t,q=2;L3RtcC94LnBuZw==\x1b\\" ++
@@ -3656,18 +3818,52 @@ test "transmit: sources and options" {
     );
     writer.clearRetainingCapacity();
 
-    try std.testing.expectError(error.CompressionNeedsBytes, vx.transmit(alloc, &writer.writer, .{ .file = .{ .path = "/tmp/x" } }, .{ .format = .rgb, .width = 1, .height = 1, .compress = true }));
-    try std.testing.expectError(error.InvalidImageSize, vx.transmit(alloc, &writer.writer, .{ .bytes = "abc" }, .{ .format = .rgba, .width = 1, .height = 1 }));
-    try std.testing.expectError(error.CompressionNeedsBytes, vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .compress = true }));
+    try std.testing.expectError(
+        error.CompressionNeedsBytes,
+        vx.transmit(
+            alloc,
+            &writer.writer,
+            .{ .file = .{ .path = "/tmp/x" } },
+            .{ .format = .rgb, .width = 1, .height = 1, .compress = true },
+        ),
+    );
+    try std.testing.expectError(
+        error.InvalidImageSize,
+        vx.transmit(alloc, &writer.writer, .{ .bytes = "abc" }, .{ .format = .rgba, .width = 1, .height = 1 }),
+    );
+    try std.testing.expectError(
+        error.CompressionNeedsBytes,
+        vx.transmit(
+            alloc,
+            &writer.writer,
+            .{ .base64 = "AAAA" },
+            .{ .format = .rgb, .width = 1, .height = 1, .compress = true },
+        ),
+    );
 
     const pixels: [64 * 64 * 4]u8 = @splat(0x7f);
-    _ = try vx.transmit(alloc, &writer.writer, .{ .bytes = &pixels }, .{ .format = .rgba, .width = 64, .height = 64, .compress = true });
+    _ = try vx.transmit(
+        alloc,
+        &writer.writer,
+        .{ .bytes = &pixels },
+        .{ .format = .rgba, .width = 64, .height = 64, .compress = true },
+    );
     try expectCompressed(alloc, writer.written(), "f=32,s=64,v=64,o=z,i=16777479,q=1", &pixels);
     writer.clearRetainingCapacity();
 
     const png = "\x89PNG\r\n\x1a\n" ++ "not really a png";
-    _ = try vx.transmit(alloc, &writer.writer, .{ .bytes = png }, .{ .format = .png, .width = 1, .height = 1, .compress = true });
-    try expectCompressed(alloc, writer.written(), std.fmt.comptimePrint("f=100,S={d},o=z,i=16777480,q=1", .{png.len}), png);
+    _ = try vx.transmit(
+        alloc,
+        &writer.writer,
+        .{ .bytes = png },
+        .{ .format = .png, .width = 1, .height = 1, .compress = true },
+    );
+    try expectCompressed(
+        alloc,
+        writer.written(),
+        std.fmt.comptimePrint("f=100,S={d},o=z,i=16777480,q=1", .{png.len}),
+        png,
+    );
 }
 
 /// Checks that `written` is one transmit command with `keys`, whose payload
@@ -3705,17 +3901,51 @@ test "reserveImageId: transmit sends a reserved id" {
     try std.testing.expectEqual(0x0100_0102, second);
     try std.testing.expectEqualStrings("", writer.written());
 
-    const img = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .id = first });
+    const img = try vx.transmit(
+        alloc,
+        &writer.writer,
+        .{ .base64 = "AAAA" },
+        .{ .format = .rgb, .width = 1, .height = 1, .id = first },
+    );
     try std.testing.expectEqual(first, img.id);
     try std.testing.expectEqualStrings("\x1b_Gf=24,s=1,v=1,i=16777473,q=1;AAAA\x1b\\", writer.written());
 
     // Transmitting without an id doesn't hand out a reserved one
-    const next = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1 });
+    const next = try vx.transmit(
+        alloc,
+        &writer.writer,
+        .{ .base64 = "AAAA" },
+        .{ .format = .rgb, .width = 1, .height = 1 },
+    );
     try std.testing.expectEqual(0x0100_0103, next.id);
 
-    try std.testing.expectError(error.InvalidImageId, vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .id = 0 }));
-    try std.testing.expectError(error.InvalidImageId, vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .id = ctlseqs.kitty_graphics_feature_query_id }));
-    try std.testing.expectError(error.InvalidImageId, vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .id = first, .number = 7 }));
+    try std.testing.expectError(
+        error.InvalidImageId,
+        vx.transmit(
+            alloc,
+            &writer.writer,
+            .{ .base64 = "AAAA" },
+            .{ .format = .rgb, .width = 1, .height = 1, .id = 0 },
+        ),
+    );
+    try std.testing.expectError(
+        error.InvalidImageId,
+        vx.transmit(
+            alloc,
+            &writer.writer,
+            .{ .base64 = "AAAA" },
+            .{ .format = .rgb, .width = 1, .height = 1, .id = ctlseqs.kitty_graphics_feature_query_id },
+        ),
+    );
+    try std.testing.expectError(
+        error.InvalidImageId,
+        vx.transmit(
+            alloc,
+            &writer.writer,
+            .{ .base64 = "AAAA" },
+            .{ .format = .rgb, .width = 1, .height = 1, .id = first, .number = 7 },
+        ),
+    );
 }
 
 test "transmitPreEncodedImage: a payload of exactly one chunk ends the transfer" {
@@ -3868,7 +4098,10 @@ test "render: sends each virtual placement once a frame" {
     const win = vx.window();
     for (0..20) |i| {
         const img: Image = .init(0x0100_0100 + @as(u32, @intCast(i)), 10, 10);
-        try img.draw(win.child(.{ .x_off = @intCast(i), .y_off = 0 }), .{ .placeholder = true, .size = .{ .rows = 1, .cols = 1 } });
+        try img.draw(
+            win.child(.{ .x_off = @intCast(i), .y_off = 0 }),
+            .{ .placeholder = true, .size = .{ .rows = 1, .cols = 1 } },
+        );
     }
     const big: Image = .init(0x0200_0100, 10, 10);
     try big.draw(win.child(.{ .y_off = 1 }), .{ .placeholder = true, .size = .{ .rows = 3, .cols = 3 } });
@@ -4100,17 +4333,40 @@ test "addFrame, animate and composeFrames: send animation commands" {
         .background = 0xff0000ff,
         .gap = -1,
     });
-    try std.testing.expectEqualStrings("\x1b_Ga=f,f=32,s=2,v=1,i=5,x=1,y=2,c=1,r=3,X=1,Y=4278190335,z=-1,q=1;AQIDBAUGBwg=\x1b\\", writer.written());
+    try std.testing.expectEqualStrings(
+        "\x1b_Ga=f,f=32,s=2,v=1,i=5,x=1,y=2,c=1,r=3,X=1,Y=4278190335,z=-1,q=1;AQIDBAUGBwg=\x1b\\",
+        writer.written(),
+    );
     writer.clearRetainingCapacity();
 
-    try std.testing.expectError(error.InvalidImageSize, vx.addFrame(alloc, &writer.writer, img, .{ .bytes = &pixels }, .{ .format = .rgba, .width = 2, .height = 2 }));
+    try std.testing.expectError(
+        error.InvalidImageSize,
+        vx.addFrame(alloc, &writer.writer, img, .{ .bytes = &pixels }, .{ .format = .rgba, .width = 2, .height = 2 }),
+    );
     const unresolved: Image = .{ .id = 0, .number = 3, .width = 4, .height = 4 };
-    try std.testing.expectError(error.NoImageId, vx.addFrame(alloc, &writer.writer, unresolved, .{ .bytes = &pixels }, .{ .format = .rgba, .width = 2, .height = 1 }));
+    try std.testing.expectError(
+        error.NoImageId,
+        vx.addFrame(
+            alloc,
+            &writer.writer,
+            unresolved,
+            .{ .bytes = &pixels },
+            .{ .format = .rgba, .width = 2, .height = 1 },
+        ),
+    );
     try std.testing.expectError(error.NoImageId, vx.animate(&writer.writer, unresolved, .{ .state = .loop }, .{}));
-    try std.testing.expectError(error.NoImageId, vx.composeFrames(&writer.writer, unresolved, .{ .source_frame = 1, .dest_frame = 2 }, .{}));
+    try std.testing.expectError(
+        error.NoImageId,
+        vx.composeFrames(&writer.writer, unresolved, .{ .source_frame = 1, .dest_frame = 2 }, .{}),
+    );
     try std.testing.expectEqualStrings("", writer.written());
 
-    try vx.animate(&writer.writer, img, .{ .state = .loop, .loops = 2, .current_frame = 1, .frame = 3, .gap = 40 }, .{});
+    try vx.animate(
+        &writer.writer,
+        img,
+        .{ .state = .loop, .loops = 2, .current_frame = 1, .frame = 3, .gap = 40 },
+        .{},
+    );
     try std.testing.expectEqualStrings("\x1b_Ga=a,i=5,s=3,v=2,c=1,r=3,z=40,q=1\x1b\\", writer.written());
     writer.clearRetainingCapacity();
 
@@ -4118,7 +4374,12 @@ test "addFrame, animate and composeFrames: send animation commands" {
     try std.testing.expectEqualStrings("\x1b_Ga=a,i=5,s=2,q=1\x1b\\", writer.written());
     writer.clearRetainingCapacity();
 
-    try vx.composeFrames(&writer.writer, img, .{ .source_frame = 1, .dest_frame = 2, .dest_x = 3, .width = 2, .height = 2, .overwrite = true }, .{});
+    try vx.composeFrames(
+        &writer.writer,
+        img,
+        .{ .source_frame = 1, .dest_frame = 2, .dest_x = 3, .width = 2, .height = 2, .overwrite = true },
+        .{},
+    );
     try std.testing.expectEqualStrings("\x1b_Ga=c,i=5,r=1,c=2,x=3,w=2,h=2,C=1,q=1\x1b\\", writer.written());
     writer.clearRetainingCapacity();
 
@@ -4148,10 +4409,17 @@ test "placeRelative: places an image relative to another placement" {
         .size = .{ .rows = 1, .cols = 1 },
         .z_index = 4,
     });
-    try std.testing.expectEqualStrings("\x1b_Ga=p,i=5,p=9,r=1,c=1,z=4,P=7,Q=8389635,H=-1,V=2,q=1\x1b\\", writer.written());
+    try std.testing.expectEqualStrings(
+        "\x1b_Ga=p,i=5,p=9,r=1,c=1,z=4,P=7,Q=8389635,H=-1,V=2,q=1\x1b\\",
+        writer.written(),
+    );
     writer.clearRetainingCapacity();
 
-    try vx.placeRelative(&writer.writer, .{ .id = 0, .number = 3, .width = 1, .height = 1 }, .{ .parent = .{ .image_id = 7 } });
+    try vx.placeRelative(
+        &writer.writer,
+        .{ .id = 0, .number = 3, .width = 1, .height = 1 },
+        .{ .parent = .{ .image_id = 7 } },
+    );
     try std.testing.expectEqualStrings("", writer.written());
 }
 
@@ -4279,7 +4547,12 @@ test "transmit: sending an image again places its cells again" {
     try vx.render(&writer.writer);
     writer.clearRetainingCapacity();
 
-    _ = try vx.transmit(alloc, &writer.writer, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .id = 5 });
+    _ = try vx.transmit(
+        alloc,
+        &writer.writer,
+        .{ .base64 = "AAAA" },
+        .{ .format = .rgb, .width = 1, .height = 1, .id = 5 },
+    );
     writer.clearRetainingCapacity();
     try vx.render(&writer.writer);
     try expectGraphics(&writer, &.{"a=p,i=5,p=1,C=1,q=1"});
@@ -4397,7 +4670,12 @@ test "batch: images change inside the next render's synchronized update" {
     writer.clear();
 
     try vx.deleteImages(&writer.interface, .{ .image = .{ .id = 5 } }, .{ .free = true, .batch = true });
-    _ = try vx.transmit(alloc, &writer.interface, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .batch = true });
+    _ = try vx.transmit(
+        alloc,
+        &writer.interface,
+        .{ .base64 = "AAAA" },
+        .{ .format = .rgb, .width = 1, .height = 1, .batch = true },
+    );
     try std.testing.expectEqual(0, writer.flushes);
     try std.testing.expectEqualStrings(
         ctlseqs.sync_set ++ "\x1b_Ga=d,d=I,i=5,q=1\x1b\\" ++ "\x1b_Gf=24,s=1,v=1,i=16777473,q=1;AAAA\x1b\\",
@@ -4406,13 +4684,21 @@ test "batch: images change inside the next render's synchronized update" {
     writer.clear();
 
     const img: Image = .init(5, 1, 1);
-    try vx.addFrame(alloc, &writer.interface, img, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .batch = true });
+    try vx.addFrame(
+        alloc,
+        &writer.interface,
+        img,
+        .{ .base64 = "AAAA" },
+        .{ .format = .rgb, .width = 1, .height = 1, .batch = true },
+    );
     try vx.animate(&writer.interface, img, .{ .state = .loop }, .{ .batch = true });
     try vx.composeFrames(&writer.interface, img, .{ .source_frame = 1, .dest_frame = 2 }, .{ .batch = true });
     try std.testing.expectEqual(0, writer.flushes);
     // The update is already open
     try std.testing.expectEqualStrings(
-        "\x1b_Ga=f,f=24,s=1,v=1,i=5,q=1;AAAA\x1b\\" ++ "\x1b_Ga=a,i=5,s=3,q=1\x1b\\" ++ "\x1b_Ga=c,i=5,r=1,c=2,q=1\x1b\\",
+        "\x1b_Ga=f,f=24,s=1,v=1,i=5,q=1;AAAA\x1b\\" ++
+            "\x1b_Ga=a,i=5,s=3,q=1\x1b\\" ++
+            "\x1b_Ga=c,i=5,r=1,c=2,q=1\x1b\\",
         writer.written(),
     );
 
@@ -4427,9 +4713,24 @@ test "batch: images change inside the next render's synchronized update" {
 
     // A rejected call doesn't open an update
     const unresolved: Image = .{ .id = 0, .number = 7, .width = 1, .height = 1 };
-    try std.testing.expectError(error.NoImageId, vx.animate(&writer.interface, unresolved, .{ .state = .loop }, .{ .batch = true }));
-    try std.testing.expectError(error.NoImageId, vx.composeFrames(&writer.interface, unresolved, .{ .source_frame = 1, .dest_frame = 2 }, .{ .batch = true }));
-    try std.testing.expectError(error.InvalidImageSize, vx.addFrame(alloc, &writer.interface, img, .{ .bytes = "abc" }, .{ .format = .rgb, .width = 2, .height = 1, .batch = true }));
+    try std.testing.expectError(
+        error.NoImageId,
+        vx.animate(&writer.interface, unresolved, .{ .state = .loop }, .{ .batch = true }),
+    );
+    try std.testing.expectError(
+        error.NoImageId,
+        vx.composeFrames(&writer.interface, unresolved, .{ .source_frame = 1, .dest_frame = 2 }, .{ .batch = true }),
+    );
+    try std.testing.expectError(
+        error.InvalidImageSize,
+        vx.addFrame(
+            alloc,
+            &writer.interface,
+            img,
+            .{ .bytes = "abc" },
+            .{ .format = .rgb, .width = 2, .height = 1, .batch = true },
+        ),
+    );
     try std.testing.expectEqualStrings("", writer.written());
 
     // Each call opens the update by itself
@@ -4441,7 +4742,13 @@ test "batch: images change inside the next render's synchronized update" {
     try std.testing.expect(std.mem.startsWith(u8, writer.written(), ctlseqs.sync_set));
     try vx.render(&writer.interface);
     writer.clear();
-    try vx.addFrame(alloc, &writer.interface, img, .{ .base64 = "AAAA" }, .{ .format = .rgb, .width = 1, .height = 1, .batch = true });
+    try vx.addFrame(
+        alloc,
+        &writer.interface,
+        img,
+        .{ .base64 = "AAAA" },
+        .{ .format = .rgb, .width = 1, .height = 1, .batch = true },
+    );
     try std.testing.expect(std.mem.startsWith(u8, writer.written(), ctlseqs.sync_set));
 }
 
@@ -4552,7 +4859,10 @@ test "transmitLocalImagePath: sends a long path in chunks" {
     _ = try vx.transmitLocalImagePath(alloc, &writer.writer, &path, 1, 1, .file, .rgba);
     var expected: std.Io.Writer.Allocating = .init(alloc);
     defer expected.deinit();
-    try expected.writer.print("\x1b_Gf=32,s=1,v=1,i=16777474,t=f,q=1,m=1;{s}\x1b\\\x1b_Gq=1,m=0;{s}\x1b\\", .{ two[0..4096], two[4096..] });
+    try expected.writer.print(
+        "\x1b_Gf=32,s=1,v=1,i=16777474,t=f,q=1,m=1;{s}\x1b\\\x1b_Gq=1,m=0;{s}\x1b\\",
+        .{ two[0..4096], two[4096..] },
+    );
     try std.testing.expectEqualStrings(expected.written(), writer.written());
 }
 
@@ -4609,8 +4919,16 @@ test "queryTerminalSend: sends graphics queries through tmux" {
     try vx.queryTerminalSend(&writer.writer);
     const out = writer.written();
     try std.testing.expect(std.mem.indexOf(u8, out, ctlseqs.kitty_graphics_query) == null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "\x1bPtmux;\x1b\x1b_Gi=4294967295,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\x1b\\\x1b\\") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "\x1bPtmux;\x1b\x1b_Ga=q,e=c,i=4294967294\x1b\x1b\\\x1b\\") != null);
+    try std.testing.expect(std.mem.indexOf(
+        u8,
+        out,
+        "\x1bPtmux;\x1b\x1b_Gi=4294967295,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\x1b\\\x1b\\",
+    ) != null);
+    try std.testing.expect(std.mem.indexOf(
+        u8,
+        out,
+        "\x1bPtmux;\x1b\x1b_Ga=q,e=c,i=4294967294\x1b\x1b\\\x1b\\",
+    ) != null);
     // The outer terminal's DA1 follows its graphics replies
     try std.testing.expect(std.mem.endsWith(u8, out, ctlseqs.primary_device_attrs ++ "\x1bPtmux;\x1b\x1b[c\x1b\\"));
 }
@@ -4657,7 +4975,11 @@ test "render: draws images with placeholders in tmux" {
     const img: Image = .init(0x0102_0304, 10, 10);
     try img.draw(vx.window(), .{ .size = .{ .rows = 1, .cols = 1 } });
     try vx.render(&writer.writer);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1bPtmux;\x1b\x1b_Ga=p,i=16909060,p=8389121,r=1,c=1,U=1,q=1\x1b\x1b\\\x1b\\") != null);
+    try std.testing.expect(std.mem.indexOf(
+        u8,
+        writer.written(),
+        "\x1bPtmux;\x1b\x1b_Ga=p,i=16909060,p=8389121,r=1,c=1,U=1,q=1\x1b\x1b\\\x1b\\",
+    ) != null);
     try std.testing.expect(std.mem.indexOf(u8, writer.written(), "C=1") == null);
 }
 
@@ -4696,7 +5018,10 @@ test "enableDetectedFeatures: probes graphics features only when the queries wen
     // A probe reply replaces the guess.
     vx.addGraphicsFeatures(.{ .animation = true });
     vx.addGraphicsFeatures(.{ .placeholders = true });
-    try std.testing.expectEqual(kitty.Features{ .animation = true, .placeholders = true }, vx.caps.kitty_graphics_features);
+    try std.testing.expectEqual(
+        kitty.Features{ .animation = true, .placeholders = true },
+        vx.caps.kitty_graphics_features,
+    );
     try std.testing.expect(!vx.caps.kitty_graphics_features_guessed);
 
     // Graphics, and a feature query answered
@@ -4710,7 +5035,11 @@ test "enableDetectedFeatures: probes graphics features only when the queries wen
     vx.state.graphics_probes_sent = false;
     writer.clearRetainingCapacity();
     try vx.enableDetectedFeatures(&writer.writer);
-    try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\x1bPtmux;\x1b\x1b_Ga=f,i=4294967293,s=1,v=1,f=24;AAAA\x1b\x1b\\\x1b\\") != null);
+    try std.testing.expect(std.mem.indexOf(
+        u8,
+        writer.written(),
+        "\x1bPtmux;\x1b\x1b_Ga=f,i=4294967293,s=1,v=1,f=24;AAAA\x1b\x1b\\\x1b\\",
+    ) != null);
 }
 
 test "queryTerminalSend: program status query precedes DA1" {
@@ -4765,8 +5094,14 @@ test "reportProgramStatus: writes reports" {
     const cases = [_]struct { ProgramStatus, []const u8 }{
         // The example from the specification
         .{
-            .{ .state = .blocked, .kind = .permission, .app = "terraform", .msg = "Apply 3 to add, 1 to change, 0 to destroy?" },
-            "\x1b]7501;state=blocked:kind=permission:app=terraform:msg=QXBwbHkgMyB0byBhZGQsIDEgdG8gY2hhbmdlLCAwIHRvIGRlc3Ryb3k/\x1b\\",
+            .{
+                .state = .blocked,
+                .kind = .permission,
+                .app = "terraform",
+                .msg = "Apply 3 to add, 1 to change, 0 to destroy?",
+            },
+            "\x1b]7501;state=blocked:kind=permission:app=terraform:" ++
+                "msg=QXBwbHkgMyB0byBhZGQsIDEgdG8gY2hhbmdlLCAwIHRvIGRlc3Ryb3k/\x1b\\",
         },
         .{ .{ .state = .idle }, "\x1b]7501;state=idle\x1b\\" },
         .{ .{ .state = .@"error" }, "\x1b]7501;state=error\x1b\\" },
@@ -4810,7 +5145,10 @@ test "reportProgramStatus: sanitizes and truncates text" {
         .msg = "ok \xff caf\xc3 \u{1F600}\x7f!",
     });
     try std.testing.expectEqualStrings("abc[31md", try testProgramStatusText(&buf, writer.written(), "title"));
-    try std.testing.expectEqualStrings("ok \u{FFFD} caf\u{FFFD} \u{1F600}!", try testProgramStatusText(&buf, writer.written(), "msg"));
+    try std.testing.expectEqualStrings(
+        "ok \u{FFFD} caf\u{FFFD} \u{1F600}!",
+        try testProgramStatusText(&buf, writer.written(), "msg"),
+    );
 
     // Truncation happens on a codepoint boundary: a two byte codepoint that
     // would end at byte 193 of the title, and a four byte codepoint that
@@ -4829,7 +5167,10 @@ test "reportProgramStatus: sanitizes and truncates text" {
     writer.clearRetainingCapacity();
     try vx.reportProgramStatus(&writer.writer, .{ .state = .done, .title = exact_title, .msg = exact_msg });
     try std.testing.expectEqualStrings(exact_title, try testProgramStatusText(&buf, writer.written(), "title"));
-    try std.testing.expectEqualStrings(exact_msg[0 .. exact_msg.len - 1], try testProgramStatusText(&buf, writer.written(), "msg"));
+    try std.testing.expectEqualStrings(
+        exact_msg[0 .. exact_msg.len - 1],
+        try testProgramStatusText(&buf, writer.written(), "msg"),
+    );
 }
 
 test "reportProgramStatus: validates id and app" {
@@ -4873,7 +5214,10 @@ test "reportProgramStatus: validates id and app" {
     };
     for (invalid_ids) |id| {
         writer.clearRetainingCapacity();
-        try std.testing.expectError(error.InvalidProgramStatusId, vx.reportProgramStatus(&writer.writer, .{ .state = .idle, .id = id }));
+        try std.testing.expectError(
+            error.InvalidProgramStatusId,
+            vx.reportProgramStatus(&writer.writer, .{ .state = .idle, .id = id }),
+        );
         try std.testing.expectError(error.InvalidProgramStatusId, vx.clearProgramStatus(&writer.writer, id));
         try std.testing.expectEqual(@as(usize, 0), writer.written().len);
     }
@@ -4883,7 +5227,10 @@ test "reportProgramStatus: validates id and app" {
     }
     for ([_][]const u8{ "", "a/b", "a b", "a:b", segment32 ++ "A" }) |app| {
         writer.clearRetainingCapacity();
-        try std.testing.expectError(error.InvalidProgramStatusApp, vx.reportProgramStatus(&writer.writer, .{ .state = .idle, .app = app }));
+        try std.testing.expectError(
+            error.InvalidProgramStatusApp,
+            vx.reportProgramStatus(&writer.writer, .{ .state = .idle, .app = app }),
+        );
         try std.testing.expectEqual(@as(usize, 0), writer.written().len);
     }
 }
@@ -5070,7 +5417,10 @@ test "queryColors: writes every query and flushes once" {
         }
     };
     var buf: [1024]u8 = undefined;
-    var counting: Counting = .{ .out = &sink.writer, .writer = .{ .vtable = &.{ .drain = Counting.drain }, .buffer = &buf } };
+    var counting: Counting = .{
+        .out = &sink.writer,
+        .writer = .{ .vtable = &.{ .drain = Counting.drain }, .buffer = &buf },
+    };
 
     const kinds = [_]Cell.Color.Kind{ .fg, .bg, .cursor, .{ .index = 1 }, .{ .index = 15 } };
     try vx.queryColors(&counting.writer, &kinds);
@@ -5127,7 +5477,10 @@ test "pushTitle and popTitle: save and restore the window title" {
         }
     };
     var buf: [1024]u8 = undefined;
-    var counting: Counting = .{ .out = &writer.writer, .writer = .{ .vtable = &.{ .drain = Counting.drain }, .buffer = &buf } };
+    var counting: Counting = .{
+        .out = &writer.writer,
+        .writer = .{ .vtable = &.{ .drain = Counting.drain }, .buffer = &buf },
+    };
     for (0..3) |_| try vx.pushTitle(&writer.writer);
     writer.clearRetainingCapacity();
     try vx.resetState(&counting.writer);
