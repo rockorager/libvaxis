@@ -36,6 +36,7 @@ pub fn draw(self: *const FlexColumn, ctx: vxfw.DrawContext) Allocator.Error!vxfw
         .max = .{ .width = ctx.max.width, .height = null },
         .arena = layout_arena.allocator(),
         .cell_size = ctx.cell_size,
+        .image_placeholders = ctx.image_placeholders,
     };
 
     // Store the inherent size of each widget
