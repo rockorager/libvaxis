@@ -804,6 +804,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         // reposition the cursor, if needed
         if (reposition) {
             reposition = false;
+            if (link.uri.len > 0) try tty.writeAll(ctlseqs.osc8_clear);
             link = .{};
             if (self.state.alt_screen)
                 try tty.print(ctlseqs.cup, .{ row + 1, col + 1 })
@@ -1055,6 +1056,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         cursor_pos.row = row;
     }
     if (!started) return;
+    if (link.uri.len > 0) try tty.writeAll(ctlseqs.osc8_clear);
     try self.deleteUnusedVirtuals(tty);
     if (self.screen.cursor_vis) {
         if (self.state.alt_screen) {
@@ -2525,6 +2527,7 @@ pub fn prettyPrint(self: *Vaxis, tty: *std.Io.Writer) !void {
         // reposition the cursor, if needed
         if (reposition) {
             reposition = false;
+            if (link.uri.len > 0) try tty.writeAll(ctlseqs.osc8_clear);
             link = .{};
             if (cursor_pos.row == row) {
                 const n = col - cursor_pos.col;
@@ -2717,6 +2720,7 @@ pub fn prettyPrint(self: *Vaxis, tty: *std.Io.Writer) !void {
         cursor_pos.col = col + w;
         cursor_pos.row = row;
     }
+    if (link.uri.len > 0) try tty.writeAll(ctlseqs.osc8_clear);
     try tty.writeAll("\r\n" ++ ctlseqs.sgr_reset ++ ctlseqs.sync_reset);
     self.state.sync_open = false;
     try tty.flush();
@@ -3096,7 +3100,31 @@ test "render: closes a link once before unchanged cells" {
     vx.window().writeCell(7, 1, .{ .char = .{ .grapheme = "b" }, .link = link });
     try vx.render(&writer.writer);
     try std.testing.expectEqual(2, std.mem.count(u8, writer.written(), link.uri));
-    try std.testing.expectEqual(1, std.mem.count(u8, writer.written(), ctlseqs.osc8_clear));
+    try std.testing.expectEqual(2, std.mem.count(u8, writer.written(), ctlseqs.osc8_clear));
+}
+
+test "render and prettyPrint: close a link at the end of a row and frame" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    const Draw = enum { alt_screen, primary_screen, pretty_print };
+    for (std.enums.values(Draw)) |draw| for ([_]u16{ 0, 1 }) |row| {
+        var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+        var writer: std.Io.Writer.Allocating = .init(alloc);
+        defer writer.deinit();
+        defer vx.deinit(alloc, &writer.writer);
+        vx.state.alt_screen = draw == .alt_screen;
+        try vx.resize(alloc, &writer.writer, .{ .rows = 2, .cols = 3, .x_pixel = 0, .y_pixel = 0 });
+        writer.clearRetainingCapacity();
+
+        const win = vx.window();
+        win.fill(.{ .char = .{ .grapheme = "z" } });
+        win.writeCell(2, row, .{ .char = .{ .grapheme = "L" }, .link = .{ .uri = "https://example.com" } });
+        if (draw == .pretty_print) try vx.prettyPrint(&writer.writer) else try vx.render(&writer.writer);
+        const after = std.mem.cutPrefix(u8, writer.written()[std.mem.indexOfScalar(u8, writer.written(), 'L').?..], "L").?;
+        try std.testing.expectStringStartsWith(after, ctlseqs.osc8_clear);
+        try std.testing.expectEqual(1, std.mem.count(u8, writer.written(), ctlseqs.osc8_clear));
+    };
 }
 
 test "render: scrolls rows that moved instead of drawing them again" {
