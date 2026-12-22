@@ -177,7 +177,7 @@ pub const PosixTty = struct {
         }
     }
 
-    fn handleWinch(_: std.posix.SIG) callconv(.c) void {
+    fn handleWinch(_: posix.SIG) callconv(.c) void {
         // write(2) is async-signal-safe. All other work is deferred to a
         // normal thread, where taking locks and posting events is safe.
         const byte = [1]u8{0};

@@ -26,7 +26,7 @@ pub const Config = struct {
 pub fn init(alloc: mem.Allocator, config: Config) mem.Allocator.Error!View {
     return .{
         .alloc = alloc,
-        .screen = try Screen.init(alloc, .{
+        .screen = try .init(alloc, .{
             .cols = config.width,
             .rows = config.height,
             .x_pixel = 0,

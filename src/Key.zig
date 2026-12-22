@@ -464,5 +464,5 @@ test "name_map" {
 }
 
 test {
-    std.testing.refAllDecls(@This());
+    testing.refAllDecls(@This());
 }

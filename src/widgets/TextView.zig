@@ -17,7 +17,7 @@ pub const BufferWriter = struct {
     pub const Writer = std.Io.Writer;
     pub const Error = Writer.Error;
 
-    const vtable: std.Io.Writer.VTable = .{
+    const vtable: Writer.VTable = .{
         .drain = drain,
         .sendFile = std.Io.Writer.unimplementedSendFile,
         .flush = std.Io.Writer.noopFlush,

@@ -372,8 +372,8 @@ pub fn handleEvent(self: *ScrollView, ctx: *vxfw.EventContext, event: vxfw.Event
 }
 
 pub fn draw(self: *ScrollView, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
-    std.debug.assert(ctx.max.width != null);
-    std.debug.assert(ctx.max.height != null);
+    assert(ctx.max.width != null);
+    assert(ctx.max.height != null);
     switch (self.children) {
         .slice => |slice| {
             self.item_count = @intCast(slice.len);
@@ -726,7 +726,7 @@ fn drawBuilder(self: *ScrollView, ctx: vxfw.DrawContext, builder: Builder) Alloc
             .surface = child.surface,
             .z_index = 0,
         };
-        const cursor_surf = try vxfw.Surface.initWithChildren(
+        const cursor_surf: vxfw.Surface = try .initWithChildren(
             ctx.arena,
             self.widget(),
             .{ .width = child_offset + child.surface.size.width, .height = child.surface.size.height },
@@ -875,7 +875,7 @@ test ScrollView {
     };
 
     // Boiler plate draw context
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 
@@ -1287,7 +1287,7 @@ test "ScrollView: uneven scroll" {
     };
 
     // Boiler plate draw context
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 
@@ -1376,7 +1376,7 @@ test "ScrollView: demand" {
         .pending_before = 900,
     };
 
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
     const draw_ctx: vxfw.DrawContext = .{
@@ -1438,7 +1438,7 @@ test "ScrollView: demand" {
 }
 
 test "ScrollView: row cache records drawn rows and estimates the rest" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 
@@ -1549,7 +1549,7 @@ test "ScrollView: row cache records drawn rows and estimates the rest" {
 }
 
 test "ScrollView: row cache measures images as they draw" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     var cache: RowCache = .init(std.testing.allocator);
     defer cache.deinit();

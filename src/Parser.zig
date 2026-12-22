@@ -61,7 +61,7 @@ pub const CursorPositionRequests = struct {
     pub fn request(self: *CursorPositionRequests) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        const now = std.Io.Timestamp.now(self.io, .awake);
+        const now: std.Io.Timestamp = .now(self.io, .awake);
         self.expire(now);
         self.count += 1;
         self.last_request_at = now;
@@ -74,7 +74,7 @@ pub const CursorPositionRequests = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         if (self.probe_window) return error.TerminalQueriesPending;
-        const now = std.Io.Timestamp.now(self.io, .awake);
+        const now: std.Io.Timestamp = .now(self.io, .awake);
         self.expire(now);
         self.count += 1;
         self.last_request_at = now;
@@ -105,7 +105,7 @@ pub const CursorPositionRequests = struct {
     }!void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        const now = std.Io.Timestamp.now(self.io, .awake);
+        const now: std.Io.Timestamp = .now(self.io, .awake);
         self.expire(now);
         // Once every probe has answered the count is zero, but the recorded
         // columns are not applied until the window closes.
@@ -2448,7 +2448,7 @@ test "cursor requests: concurrent claims and close never underflow" {
             while (!done.load(.acquire)) _ = requests.claim(1);
         }
     };
-    const thread = try std.Thread.spawn(.{}, Claimer.run, .{ &pending, &stop });
+    const thread: std.Thread = try .spawn(.{}, Claimer.run, .{ &pending, &stop });
     for (0..5000) |_| {
         try pending.openProbes();
         _ = pending.closeProbes();
@@ -2643,7 +2643,7 @@ test "parse: disambiguate shift + space" {
 }
 
 test {
-    std.testing.refAllDecls(@This());
+    testing.refAllDecls(@This());
 }
 
 test "parse: bel-terminated osc color report followed by da1" {

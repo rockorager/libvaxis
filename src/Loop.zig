@@ -555,7 +555,7 @@ test Loop {
         foo: u8,
     };
 
-    var tty = try vaxis.Tty.init(io, &.{});
+    var tty = try Tty.init(io, &.{});
     defer tty.deinit();
 
     var vx = try vaxis.init(io, std.testing.allocator, &env_map, .{});

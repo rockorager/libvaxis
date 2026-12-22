@@ -53,7 +53,7 @@ test SizedBox {
             };
         }
 
-        fn typeErasedDrawFn(ptr: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator.Error!vxfw.Surface {
+        fn typeErasedDrawFn(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
             const self: *Self = @ptrCast(@alignCast(ptr));
             self.min = ctx.min;
             self.max = ctx.max;
@@ -67,7 +67,7 @@ test SizedBox {
     };
 
     // Boiler plate draw context
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 

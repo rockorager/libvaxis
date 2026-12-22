@@ -105,7 +105,7 @@ pub fn draw(self: *Button, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
     const center: Center = .{ .child = text.widget() };
     const surf = try center.draw(ctx);
 
-    const button_surf = try vxfw.Surface.initWithChildren(ctx.arena, self.widget(), surf.size, surf.children);
+    const button_surf: vxfw.Surface = try .initWithChildren(ctx.arena, self.widget(), surf.size, surf.children);
     @memset(button_surf.buffer, .{ .style = style });
     return button_surf;
 }
@@ -189,7 +189,7 @@ test Button {
     try std.testing.expectEqual(2, foo.count);
 
     // Now we draw the button. Set up our context with some unicode data
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 

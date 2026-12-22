@@ -35,7 +35,7 @@ cell_mask: ?[]const u8 = null,
 
 pub fn init(alloc: std.mem.Allocator) TextInput {
     return .{
-        .buf = Buffer.init(alloc),
+        .buf = .init(alloc),
     };
 }
 
@@ -449,7 +449,7 @@ test "assertion" {
         // ziglint-ignore: Z011 -- std has no replacement
         .codepoint = try std.unicode.utf8Decode(astronaut[0..4]),
     };
-    var input = TextInput.init(std.testing.allocator);
+    var input: TextInput = .init(std.testing.allocator);
     defer input.deinit();
     for (0..6) |_| {
         try input.update(.{ .key_press = astronaut_emoji });
@@ -577,7 +577,7 @@ pub const Buffer = struct {
 };
 
 test "moveBackwardWordwise stops at word boundary" {
-    var input = TextInput.init(std.testing.allocator);
+    var input: TextInput = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("hello-world");
     // Cursor is at end: "hello-world|"
@@ -592,7 +592,7 @@ test "moveBackwardWordwise stops at word boundary" {
 }
 
 test "moveForwardWordwise stops at end of word" {
-    var input = TextInput.init(std.testing.allocator);
+    var input: TextInput = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("hello-world");
     // Move cursor to start
@@ -609,7 +609,7 @@ test "moveForwardWordwise stops at end of word" {
 }
 
 test "moveBackwardWordwise with path separators" {
-    var input = TextInput.init(std.testing.allocator);
+    var input: TextInput = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("/usr/local/bin");
     input.moveBackwardWordwise();
@@ -623,7 +623,7 @@ test "moveBackwardWordwise with path separators" {
 }
 
 test "moveForwardWordwise with dots" {
-    var input = TextInput.init(std.testing.allocator);
+    var input: TextInput = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("foo.bar.baz");
     input.buf.moveGapLeft(input.buf.firstHalf().len);
@@ -639,7 +639,7 @@ test "moveForwardWordwise with dots" {
 }
 
 test "deleteWordBefore with hyphens" {
-    var input = TextInput.init(std.testing.allocator);
+    var input: TextInput = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("hello-world");
     input.deleteWordBefore();
@@ -652,7 +652,7 @@ test "deleteWordBefore with hyphens" {
 }
 
 test "deleteWordBeforeWhitespace deletes to whitespace" {
-    var input = TextInput.init(std.testing.allocator);
+    var input: TextInput = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("hello-world foo.bar");
     input.deleteWordBeforeWhitespace();
@@ -664,7 +664,7 @@ test "deleteWordBeforeWhitespace deletes to whitespace" {
 }
 
 test "deleteWordAfter with mixed punctuation" {
-    var input = TextInput.init(std.testing.allocator);
+    var input: TextInput = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("foo.bar baz");
     input.buf.moveGapLeft(input.buf.firstHalf().len);
@@ -679,7 +679,7 @@ test "deleteWordAfter with mixed punctuation" {
 }
 
 test "word motion with underscores treats them as word chars" {
-    var input = TextInput.init(std.testing.allocator);
+    var input: TextInput = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("hello_world-test");
     input.moveBackwardWordwise();
@@ -691,7 +691,7 @@ test "word motion with underscores treats them as word chars" {
 }
 
 test "word motion with non-ASCII text" {
-    var input = TextInput.init(std.testing.allocator);
+    var input: TextInput = .init(std.testing.allocator);
     defer input.deinit();
     // "café-latte" — the é is multi-byte UTF-8, should not split inside it
     try input.insertSliceAtCursor("café-latte");
@@ -709,7 +709,7 @@ test "word motion with non-ASCII text" {
 }
 
 test "non-ASCII punctuation acts as a separator" {
-    var input = TextInput.init(std.testing.allocator);
+    var input: TextInput = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("hello\u{2014}world");
     input.moveBackwardWordwise();
@@ -723,7 +723,7 @@ test "non-ASCII punctuation acts as a separator" {
 }
 
 test "deleteWordBeforeWhitespace handles unicode whitespace" {
-    var input = TextInput.init(std.testing.allocator);
+    var input: TextInput = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("hello\u{3000}world");
     input.deleteWordBeforeWhitespace();
@@ -732,7 +732,7 @@ test "deleteWordBeforeWhitespace handles unicode whitespace" {
 }
 
 test "deleteWordBefore with non-ASCII text" {
-    var input = TextInput.init(std.testing.allocator);
+    var input: TextInput = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("über-cool");
     input.deleteWordBefore();
@@ -742,7 +742,7 @@ test "deleteWordBefore with non-ASCII text" {
 }
 
 test "word motion with spaces" {
-    var input = TextInput.init(std.testing.allocator);
+    var input: TextInput = .init(std.testing.allocator);
     defer input.deinit();
     try input.insertSliceAtCursor("hello world");
     input.moveBackwardWordwise();

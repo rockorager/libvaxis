@@ -313,7 +313,7 @@ pub const SoftwrapIterator = struct {
 
 test "SoftwrapIterator: LF breaks" {
     vxfw.DrawContext.init(.unicode);
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
 
     const ctx: vxfw.DrawContext = .{
@@ -339,7 +339,7 @@ test "SoftwrapIterator: LF breaks" {
 
 test "SoftwrapIterator: soft breaks that fit" {
     vxfw.DrawContext.init(.unicode);
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
 
     const ctx: vxfw.DrawContext = .{
@@ -365,7 +365,7 @@ test "SoftwrapIterator: soft breaks that fit" {
 
 test "SoftwrapIterator: a word that fills the width" {
     vxfw.DrawContext.init(.unicode);
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
 
     const ctx: vxfw.DrawContext = .{
@@ -387,7 +387,7 @@ test "SoftwrapIterator: a word that fills the width" {
 
 test "SoftwrapIterator: soft breaks that are longer than width" {
     vxfw.DrawContext.init(.unicode);
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
 
     const ctx: vxfw.DrawContext = .{
@@ -423,7 +423,7 @@ test "SoftwrapIterator: soft breaks that are longer than width" {
 
 test "SoftwrapIterator: soft breaks with leading spaces" {
     vxfw.DrawContext.init(.unicode);
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
 
     const ctx: vxfw.DrawContext = .{
@@ -512,7 +512,7 @@ test "LineIterator: CRLF breaks with empty line" {
 }
 
 test "draw writes every cell" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
     const ctx: vxfw.DrawContext = .{
@@ -544,7 +544,7 @@ test Text {
     var text: Text = .{ .text = "Hello, world" };
     const text_widget = text.widget();
 
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 
@@ -574,7 +574,7 @@ test Text {
 }
 
 test "a grapheme wider than the width takes a row" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 
@@ -594,7 +594,7 @@ test "a grapheme wider than the width takes a row" {
 }
 
 test "measure matches the size of the drawn surface" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 
@@ -622,7 +622,7 @@ test "measure matches the size of the drawn surface" {
 }
 
 test "width_basis parent without a max width takes the longest line" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 
@@ -637,7 +637,7 @@ test "width_basis parent without a max width takes the longest line" {
 }
 
 test "CR, LF and CRLF each end a line" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 

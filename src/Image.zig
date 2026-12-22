@@ -141,8 +141,8 @@ pub fn draw(self: Image, win: Window, opts: DrawOptions) !void {
             const w = win.screen.width;
             const h = win.screen.height;
 
-            const pix_per_col = try std.math.divCeil(usize, x_pix, w);
-            const pix_per_row = try std.math.divCeil(usize, y_pix, h);
+            const pix_per_col = try math.divCeil(usize, x_pix, w);
+            const pix_per_row = try math.divCeil(usize, y_pix, h);
 
             const win_width_pix = pix_per_col * win.width;
             const win_height_pix = pix_per_row * win.height;
@@ -237,7 +237,7 @@ pub fn placeholderId(rows: u16, cols: u16) u32 {
     return 1 << 23 | (@as(u32, rows) & 0x3fff) << 9 | (cols & 0x1ff);
 }
 
-const placeholder_char = std.fmt.comptimePrint("{u}", .{kitty.placeholder});
+const placeholder_char = fmt.comptimePrint("{u}", .{kitty.placeholder});
 
 fn rgb(value: u32) Cell.Color {
     return .{ .rgb = .{ @truncate(value >> 16), @truncate(value >> 8), @truncate(value) } };
@@ -256,8 +256,8 @@ fn placeholderSize(self: Image, win: Window, opts: DrawOptions) !CellSize {
 }
 
 fn scaleSide(side: u16, num: u16, den: u16) u16 {
-    const scaled = std.math.divCeil(u32, @as(u32, side) * num, den) catch unreachable;
-    return @intCast(@min(scaled, std.math.maxInt(u16)));
+    const scaled = math.divCeil(u32, @as(u32, side) * num, den) catch unreachable;
+    return @intCast(@min(scaled, math.maxInt(u16)));
 }
 
 fn checkPlaceholderSize(rows: u16, cols: u16) !CellSize {
@@ -274,11 +274,11 @@ pub fn cellSize(self: Image, win: Window) !CellSize {
     const w = win.screen.width;
     const h = win.screen.height;
 
-    const pix_per_col = try std.math.divCeil(u16, x_pix, w);
-    const pix_per_row = try std.math.divCeil(u16, y_pix, h);
+    const pix_per_col = try math.divCeil(u16, x_pix, w);
+    const pix_per_row = try math.divCeil(u16, y_pix, h);
 
-    const cell_width = std.math.divCeil(u16, self.width, pix_per_col) catch 0;
-    const cell_height = std.math.divCeil(u16, self.height, pix_per_row) catch 0;
+    const cell_width = math.divCeil(u16, self.width, pix_per_col) catch 0;
+    const cell_height = math.divCeil(u16, self.height, pix_per_row) catch 0;
     return .{
         .rows = cell_height,
         .cols = cell_width,

@@ -95,7 +95,7 @@ pub fn draw(self: *Spinner, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface 
         .height = @max(1, ctx.min.height),
     };
 
-    const surface = try vxfw.Surface.init(ctx.arena, self.widget(), size);
+    const surface: vxfw.Surface = try .init(ctx.arena, self.widget(), size);
     @memset(surface.buffer, .{ .style = self.style });
 
     if (self.count.load(.unordered) == 0 or self.frames.len == 0) return surface;
@@ -111,7 +111,7 @@ pub fn draw(self: *Spinner, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface 
 }
 
 test Spinner {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     // Create a spinner
     var spinner: Spinner = .{ .io = std.testing.io };
@@ -185,7 +185,7 @@ test Spinner {
     // A spinner can have its own frames and interval
     var dots: Spinner = .{ .io = std.testing.io, .frames = &.{ "◐", "◓", "◑", "◒" }, .interval_ms = 1000 };
     const start_cmd = dots.start().?;
-    const now = std.Io.Timestamp.now(std.testing.io, .awake);
+    const now: std.Io.Timestamp = .now(std.testing.io, .awake);
     try std.testing.expect(now.durationTo(start_cmd.tick.deadline).toMilliseconds() > 500);
     try std.testing.expectEqualStrings("◐", dots.grapheme());
     for (0..4) |_| try dots.widget().handleEvent(&ctx, .tick);

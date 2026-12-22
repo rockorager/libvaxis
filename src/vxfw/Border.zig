@@ -87,7 +87,7 @@ pub fn draw(self: *const Border, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Sur
 
     const size: vxfw.Size = .{ .width = child.size.width + self.across(), .height = child.size.height + self.down() };
 
-    var surf = try vxfw.Surface.initWithChildren(ctx.arena, self.widget(), size, children);
+    var surf: vxfw.Surface = try .initWithChildren(ctx.arena, self.widget(), size, children);
 
     // Draw the border
     const right_edge = size.width -| 1;
@@ -172,7 +172,7 @@ test Border {
 
     const border: Border = .{ .child = text.widget() };
 
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
 

@@ -252,7 +252,7 @@ pub const EventContext = struct {
 pub const DrawContext = struct {
     // Allocator backed by an arena. Widgets do not need to free their own resources, they will be
     // freed after rendering
-    arena: std.mem.Allocator,
+    arena: Allocator,
     // Constraints
     min: Size,
     max: MaxSize,
@@ -372,7 +372,7 @@ pub const Widget = struct {
     /// Fails unless `measure` returns the size of the surface `draw` returns for `ctx`.
     pub fn expectMeasureMatchesDraw(self: Widget, ctx: DrawContext) !void {
         const drawn = try self.draw(ctx);
-        try std.testing.expectEqual(drawn.size, try self.measure(ctx));
+        try testing.expectEqual(drawn.size, try self.measure(ctx));
     }
 
     /// Returns true if the Widgets point to the same widget instance. To be considered the same,
@@ -801,7 +801,7 @@ pub const SubSurface = struct {
 };
 
 test {
-    std.testing.refAllDecls(@This());
+    testing.refAllDecls(@This());
 }
 
 test "SubSurface: containsPoint" {
@@ -827,7 +827,7 @@ test "SubSurface: containsPoint" {
 }
 
 test "Widget: measure matches draw" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     DrawContext.init(.unicode);
 
@@ -880,7 +880,7 @@ test "Widget: measure matches draw" {
 }
 
 test "refAllDecls" {
-    std.testing.refAllDecls(@This());
+    testing.refAllDecls(@This());
 }
 
 test "trimHeight keeps visible cursors and supports surfaces without cells" {
@@ -967,14 +967,14 @@ test "All widgets have a doctest and refAllDecls test" {
         const data = try cwd.readFileAllocOptions(
             io,
             file.name,
-            std.testing.allocator,
+            testing.allocator,
             .limited(10_000_000),
             .of(u8),
             0x00,
         );
-        defer std.testing.allocator.free(data);
-        var ast = try std.zig.Ast.parse(std.testing.allocator, data, .{});
-        defer ast.deinit(std.testing.allocator);
+        defer testing.allocator.free(data);
+        var ast: std.zig.Ast = try .parse(testing.allocator, data, .{});
+        defer ast.deinit(testing.allocator);
 
         var has_doctest: bool = false;
         var has_refAllDecls: bool = false;
@@ -1038,7 +1038,7 @@ test "Surface: mouseShape returns the innermost declared shape" {
 }
 
 test "Surface: render draws children in z-index order" {
-    var env_map = try std.testing.environ.createMap(testing.allocator);
+    var env_map = try testing.environ.createMap(testing.allocator);
     defer env_map.deinit();
     var vx = try vaxis.init(testing.io, testing.allocator, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(testing.allocator);
@@ -1080,9 +1080,9 @@ test "Surface: render clips to the window like writeCell" {
         .children = &.{},
     };
     const winsize: vaxis.Winsize = .{ .rows = 5, .cols = 6, .x_pixel = 0, .y_pixel = 0 };
-    var screen = try vaxis.Screen.init(testing.allocator, winsize);
+    var screen: vaxis.Screen = try .init(testing.allocator, winsize);
     defer screen.deinit(testing.allocator);
-    var want = try vaxis.Screen.init(testing.allocator, winsize);
+    var want: vaxis.Screen = try .init(testing.allocator, winsize);
     defer want.deinit(testing.allocator);
     const root: vaxis.Window = .{
         .x_off = 0,
@@ -1170,7 +1170,7 @@ test "Surface: render clips image slices" {
         .{ .covers = &.{.{ 10, 4 }}, .want = &.{.{ 0, 10, 0, 100 }} },
     };
     for (cases) |case| {
-        var screen = try vaxis.Screen.init(testing.allocator, .{ .rows = 1, .cols = 20, .x_pixel = 0, .y_pixel = 0 });
+        var screen: vaxis.Screen = try .init(testing.allocator, .{ .rows = 1, .cols = 20, .x_pixel = 0, .y_pixel = 0 });
         defer screen.deinit(testing.allocator);
         const root: vaxis.Window = .{
             .x_off = 0,
@@ -1229,7 +1229,7 @@ test "Surface: render clips slices without a pixel size, thin slices, and overla
     };
     for (cases) |case| {
         // Two rows: only the second has images
-        var screen = try vaxis.Screen.init(testing.allocator, .{ .rows = 2, .cols = 10, .x_pixel = 0, .y_pixel = 0 });
+        var screen: vaxis.Screen = try .init(testing.allocator, .{ .rows = 2, .cols = 10, .x_pixel = 0, .y_pixel = 0 });
         defer screen.deinit(testing.allocator);
         const win: vaxis.Window = .{
             .x_off = 0,
@@ -1282,7 +1282,7 @@ test "Surface: render clips slices without a pixel size, thin slices, and overla
 }
 
 test "Surface: render clips slices around a wide character that overflows its surface" {
-    var screen = try vaxis.Screen.init(testing.allocator, .{ .rows = 1, .cols = 6, .x_pixel = 0, .y_pixel = 0 });
+    var screen: vaxis.Screen = try .init(testing.allocator, .{ .rows = 1, .cols = 6, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(testing.allocator);
     const win: vaxis.Window = .{
         .x_off = 0,
@@ -1332,7 +1332,7 @@ test "Surface: render hides partly covered images without a clip region" {
     var icon = [_]vaxis.Cell{ .{ .image = .{ .img_id = 4, .options = .{ .size = .{ .rows = 1, .cols = 2 } } } }, .{} };
     var cover = [_]vaxis.Cell{.{ .char = .{ .grapheme = "x" } }};
     for ([_]struct { i17, bool }{ .{ 1, false }, .{ 2, true } }) |case| {
-        var screen = try vaxis.Screen.init(testing.allocator, .{ .rows = 1, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+        var screen: vaxis.Screen = try .init(testing.allocator, .{ .rows = 1, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
         defer screen.deinit(testing.allocator);
         const win: vaxis.Window = .{
             .x_off = 0,
@@ -1387,7 +1387,7 @@ test "Surface: render hides covered images taller than one row" {
         .{ .cover = .{ .col = 0, .row = 1, .width = 4, .height = 1 }, .z_index = -1, .shown = true },
     };
     for (cases) |case| {
-        var screen = try vaxis.Screen.init(testing.allocator, .{ .rows = 3, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+        var screen: vaxis.Screen = try .init(testing.allocator, .{ .rows = 3, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
         defer screen.deinit(testing.allocator);
         const win: vaxis.Window = .{
             .x_off = 0,
@@ -1425,7 +1425,7 @@ test "Surface: render hides covered images taller than one row" {
 }
 
 test "Surface: secondary cursors in screen coordinates" {
-    var env_map = try std.testing.environ.createMap(testing.allocator);
+    var env_map = try testing.environ.createMap(testing.allocator);
     defer env_map.deinit();
     var vx = try vaxis.init(testing.io, testing.allocator, &env_map, .{});
     var writer: std.Io.Writer.Allocating = .init(testing.allocator);
@@ -1513,7 +1513,7 @@ test "EventContext: copy commands own their content" {
 }
 
 test "Surface: buffer over 65535 cells" {
-    const surf = try Surface.init(testing.allocator, undefined, .{ .width = 2, .height = 40000 });
+    const surf: Surface = try .init(testing.allocator, undefined, .{ .width = 2, .height = 40000 });
     defer testing.allocator.free(surf.buffer);
     try testing.expectEqual(80000, surf.buffer.len);
 

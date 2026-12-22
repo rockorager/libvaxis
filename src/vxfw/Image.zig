@@ -45,7 +45,7 @@ fn typeErasedMeasureFn(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!v
 
 pub fn draw(self: *const Image, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
     const size = self.fit(ctx);
-    const surface = try vxfw.Surface.init(ctx.arena, self.widget(), surfaceSize(size, ctx));
+    const surface: vxfw.Surface = try .init(ctx.arena, self.widget(), surfaceSize(size, ctx));
     if (self.image.id == 0 or size.width == 0 or size.height == 0) return surface;
 
     if (ctx.image_placeholders) {
@@ -233,5 +233,5 @@ test "Image: keeps its space while the image has no id" {
 }
 
 test "refAllDecls" {
-    std.testing.refAllDecls(@This());
+    testing.refAllDecls(@This());
 }

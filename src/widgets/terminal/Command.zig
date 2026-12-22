@@ -13,7 +13,7 @@ argv: []const []const u8,
 working_directory: ?[]const u8,
 
 // Set after spawn()
-pid: ?std.posix.pid_t = null,
+pid: ?posix.pid_t = null,
 
 env_map: *const std.process.Environ.Map,
 
@@ -21,7 +21,7 @@ pty: Pty,
 
 // ziglint-ignore: Z023 -- public parameter order
 pub fn spawn(self: *Command, io: std.Io, allocator: std.mem.Allocator) !void {
-    var arena_allocator = std.heap.ArenaAllocator.init(allocator);
+    var arena_allocator: std.heap.ArenaAllocator = .init(allocator);
     defer arena_allocator.deinit();
     const arena = arena_allocator.allocator();
 
@@ -43,7 +43,7 @@ pub fn spawn(self: *Command, io: std.Io, allocator: std.mem.Allocator) !void {
         _ = posix.system.setsid();
 
         // set the controlling terminal
-        var u: c_uint = std.posix.STDIN_FILENO;
+        var u: c_uint = posix.STDIN_FILENO;
         if (!Pty.control(self.pty.tty.handle, Pty.T.IOCSCTTY, @intFromPtr(&u))) return error.IoctlError;
 
         // set up io

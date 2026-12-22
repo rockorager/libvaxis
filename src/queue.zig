@@ -53,7 +53,7 @@ pub fn Queue(
                 if (self.closed) |err| return err;
                 try self.not_empty.wait(self.io, &self.mutex);
             }
-            std.debug.assert(!self.isEmptyLH());
+            assert(!self.isEmptyLH());
             return self.popAndSignalLH();
         }
 
@@ -67,7 +67,7 @@ pub fn Queue(
                 try self.not_full.wait(self.io, &self.mutex);
             }
             if (self.closed) |err| return err;
-            std.debug.assert(!self.isFullLH());
+            assert(!self.isFullLH());
             self.pushAndSignalLH(item);
         }
 
@@ -100,7 +100,7 @@ pub fn Queue(
                 if (self.closed) |err| return err;
                 try self.not_empty.wait(self.io, &self.mutex);
             }
-            std.debug.assert(!self.isEmptyLH());
+            assert(!self.isEmptyLH());
         }
 
         pub fn lock(self: *Self) !void {
@@ -245,7 +245,7 @@ fn sleepyPop(io: std.Io, q: *Queue(u8, 2), state: *atomic.Value(u8)) !void {
     try Thread.yield();
     try io.sleep(.fromMilliseconds(10), .real);
     // Finally, let that other thread go.
-    try std.testing.expectEqual(1, q.pop());
+    try testing.expectEqual(1, q.pop());
 
     // Wait for the other thread to signal it's ready for second push
     while (state.load(.acquire) < 2)
@@ -263,7 +263,7 @@ fn sleepyPop(io: std.Io, q: *Queue(u8, 2), state: *atomic.Value(u8)) !void {
     try io.sleep(.fromMilliseconds(10), .real);
 
     // Pop that thing and we're done.
-    try std.testing.expectEqual(2, q.pop());
+    try testing.expectEqual(2, q.pop());
 }
 
 test "Fill, block, fill, block" {
@@ -276,7 +276,7 @@ test "Fill, block, fill, block" {
     // fails if the while loop in `push` is turned into an `if`.
 
     var queue: Queue(u8, 2) = .init(io);
-    var state = atomic.Value(u8).init(0);
+    var state: atomic.Value(u8) = .init(0);
     var task = try io.concurrent(sleepyPop, .{ io, &queue, &state });
     try queue.push(1);
     try queue.push(2);
@@ -287,7 +287,7 @@ test "Fill, block, fill, block" {
 
     // Just to make sure the sleeps are yielding to this thread, make
     // sure it took at least 5ms to do the push.
-    try std.testing.expect(then - now > 5);
+    try testing.expect(then - now > 5);
 
     state.store(2, .release);
     // This should block again, waiting for the other thread.
@@ -295,8 +295,8 @@ test "Fill, block, fill, block" {
 
     // And once that push has gone through, the other thread's done.
     try task.await(io);
-    try std.testing.expectEqual(3, try queue.pop());
-    try std.testing.expectEqual(4, try queue.pop());
+    try testing.expectEqual(3, try queue.pop());
+    try testing.expectEqual(4, try queue.pop());
 }
 
 fn sleepyPush(io: std.Io, q: *Queue(u8, 1), state: *atomic.Value(u8)) !void {
@@ -335,11 +335,11 @@ test "Drain, block, drain, block" {
     // `if`.
 
     var queue: Queue(u8, 1) = .init(io);
-    var state = atomic.Value(u8).init(0);
+    var state: atomic.Value(u8) = .init(0);
     var task = try io.concurrent(sleepyPush, .{ io, &queue, &state });
-    try std.testing.expectEqual(1, queue.pop());
+    try testing.expectEqual(1, queue.pop());
     state.store(1, .release);
-    try std.testing.expectEqual(2, queue.pop());
+    try testing.expectEqual(2, queue.pop());
     try task.await(io);
 }
 
@@ -481,5 +481,5 @@ test "locked helpers take the queue by pointer" {
 }
 
 test {
-    std.testing.refAllDecls(@This());
+    testing.refAllDecls(@This());
 }

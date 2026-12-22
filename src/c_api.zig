@@ -228,7 +228,7 @@ const GraphemeStore = struct {
     allocated_bytes: usize = 0,
 
     fn init(allocator: std.mem.Allocator) GraphemeStore {
-        return .{ .arena = std.heap.ArenaAllocator.init(allocator) };
+        return .{ .arena = .init(allocator) };
     }
 
     fn deinit(self: *GraphemeStore) void {
@@ -2207,8 +2207,8 @@ test "c api: conformance with vaxis.h" {
     }
 
     inline for (
-        @typeInfo(vaxis.Image.TransmitFormat).@"enum".field_names,
-        @typeInfo(vaxis.Image.TransmitFormat).@"enum".field_values,
+        @typeInfo(Image.TransmitFormat).@"enum".field_names,
+        @typeInfo(Image.TransmitFormat).@"enum".field_values,
     ) |name, value| {
         try testing.expectEqual(
             asInt(@field(c, "VAXIS_IMAGE_" ++ comptimeUpper(name))),
@@ -2318,7 +2318,7 @@ test "c api: screen owns input strings and bounds overwritten storage" {
 }
 
 test "c api: environment entries are parsed and copied" {
-    var map = std.process.Environ.Map.init(testing.allocator);
+    var map: std.process.Environ.Map = .init(testing.allocator);
     defer map.deinit();
     const valid = [_]CEnvVar{.{ .key = .init("NO_COLOR"), .value = .init("1") }};
     try populateEnv(&map, &valid, valid.len);
@@ -2329,7 +2329,7 @@ test "c api: environment entries are parsed and copied" {
 }
 
 test "c api: runtime capability events update Vaxis state" {
-    var env = std.process.Environ.Map.init(testing.allocator);
+    var env: std.process.Environ.Map = .init(testing.allocator);
     defer env.deinit();
     var vx = try Vaxis.init(std.testing.io, testing.allocator, &env, .{});
     var writer: std.Io.Writer.Allocating = .init(testing.allocator);
@@ -2357,7 +2357,7 @@ test "c api: runtime capability events update Vaxis state" {
 }
 
 test "c api: program status reports and clears" {
-    var env = std.process.Environ.Map.init(testing.allocator);
+    var env: std.process.Environ.Map = .init(testing.allocator);
     defer env.deinit();
     var vx = try Vaxis.init(std.testing.io, testing.allocator, &env, .{});
     var writer: std.Io.Writer.Allocating = .init(testing.allocator);
@@ -2774,7 +2774,7 @@ test "c api: image tracking accepts null arguments" {
 }
 
 test "c api: image tracking" {
-    var env = std.process.Environ.Map.init(testing.allocator);
+    var env: std.process.Environ.Map = .init(testing.allocator);
     defer env.deinit();
     var runtime: CRuntime = .{
         .allocator = .init(null),

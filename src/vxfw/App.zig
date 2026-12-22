@@ -15,7 +15,7 @@ allocator: Allocator,
 tty: vaxis.Tty,
 vx: vaxis.Vaxis,
 timers: std.ArrayList(vxfw.Tick),
-wants_focus: ?vxfw.Widget,
+wants_focus: ?Widget,
 
 /// Runtime options
 pub const Options = struct {
@@ -51,7 +51,7 @@ pub fn deinit(self: *App) void {
     self.* = undefined;
 }
 
-pub fn run(self: *App, widget: vxfw.Widget, opts: Options) anyerror!void {
+pub fn run(self: *App, widget: Widget, opts: Options) anyerror!void {
     const tty = &self.tty;
     const vx = &self.vx;
 
@@ -89,7 +89,7 @@ pub fn run(self: *App, widget: vxfw.Widget, opts: Options) anyerror!void {
     const tick: std.Io.Duration = .fromNanoseconds(@divFloor(std.time.ns_per_s, framerate));
 
     // Set up arena and context
-    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    var arena: std.heap.ArenaAllocator = .init(self.allocator);
     defer arena.deinit();
 
     var mouse_handler: vxfw.MouseHandler = .init(widget);
@@ -99,7 +99,7 @@ pub fn run(self: *App, widget: vxfw.Widget, opts: Options) anyerror!void {
     defer focus_handler.deinit(self.allocator);
 
     // Timestamp of our next frame
-    var next_frame = std.Io.Timestamp.now(self.io, .awake);
+    var next_frame: std.Io.Timestamp = .now(self.io, .awake);
 
     // Create our event context
     var ctx: vxfw.EventContext = .{
@@ -114,7 +114,7 @@ pub fn run(self: *App, widget: vxfw.Widget, opts: Options) anyerror!void {
     defer ctx.cmds.deinit(self.allocator);
 
     while (true) {
-        const now = std.Io.Timestamp.now(self.io, .awake);
+        const now: std.Io.Timestamp = .now(self.io, .awake);
         const duration = now.durationTo(next_frame);
         if (duration.nanoseconds <= 0) {
             // Deadline exceeded. Schedule the next frame
@@ -253,7 +253,7 @@ fn handleMouse(
 
 fn doLayout(
     self: *App,
-    widget: vxfw.Widget,
+    widget: Widget,
     arena: *std.heap.ArenaAllocator,
 ) !vxfw.Surface {
     const vx = &self.vx;
@@ -278,7 +278,7 @@ fn doLayout(
 fn render(
     self: *App,
     surface: vxfw.Surface,
-    focused_widget: vxfw.Widget,
+    focused_widget: Widget,
 ) !void {
     const vx = &self.vx;
     const tty = &self.tty;
@@ -372,7 +372,7 @@ fn checkTimers(self: *App, ctx: *vxfw.EventContext) anyerror!void {
 /// the tree until the event is handled
 const FocusHandler = struct {
     root: Widget,
-    focused_widget: vxfw.Widget,
+    focused_widget: Widget,
     path_to_focused: std.ArrayList(Widget),
 
     fn init(_: Allocator, root: Widget) FocusHandler {
@@ -433,7 +433,7 @@ const FocusHandler = struct {
         return false;
     }
 
-    fn focusWidget(self: *FocusHandler, ctx: *vxfw.EventContext, widget: vxfw.Widget) anyerror!void {
+    fn focusWidget(self: *FocusHandler, ctx: *vxfw.EventContext, widget: Widget) anyerror!void {
         // Focusing a widget requires it to have an event handler
         assert(widget.eventHandler != null);
         if (self.focused_widget.eql(widget)) return;
@@ -539,7 +539,7 @@ test "FocusHandler: a FlexColumn child below the last row keeps focus" {
         .{ .widget = border.widget(), .flex = 0 },
     } };
 
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
     const surface = try column.draw(.{
@@ -806,7 +806,7 @@ test "timer consume does not leak to the next event" {
     defer app.timers.deinit(testing.allocator);
 
     var userdata: u8 = 0;
-    const widget: vxfw.Widget = .{
+    const widget: Widget = .{
         .userdata = &userdata,
         .eventHandler = TestWidget.handle,
         .drawFn = TestWidget.draw,
@@ -839,7 +839,7 @@ test "timer consume does not leak to the next event" {
 test "init releases the terminal when Vaxis fails to initialize" {
     var env = try std.testing.environ.createMap(std.testing.allocator);
     defer env.deinit();
-    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .fail_index = 0 });
     // The test terminal allocates from the testing allocator, which reports
     // it as a leak if init fails without releasing it.
     try std.testing.expectError(error.OutOfMemory, App.init(std.testing.io, failing.allocator(), &env, &.{}));

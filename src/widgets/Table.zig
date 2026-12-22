@@ -477,7 +477,7 @@ test "drawTable draws list items" {
     const alloc = std.testing.allocator;
     const Row = struct { name: []const u8 };
 
-    var screen = try vaxis.Screen.init(alloc, .{ .rows = 4, .cols = 20, .x_pixel = 0, .y_pixel = 0 });
+    var screen: vaxis.Screen = try .init(alloc, .{ .rows = 4, .cols = 20, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(alloc);
     const win: vaxis.Window = .{
         .x_off = 0,
