@@ -16,6 +16,7 @@ pub const Button = @import("Button.zig");
 pub const Center = @import("Center.zig");
 pub const FlexColumn = @import("FlexColumn.zig");
 pub const FlexRow = @import("FlexRow.zig");
+pub const Image = @import("Image.zig");
 pub const ListView = @import("ListView.zig");
 pub const Padding = @import("Padding.zig");
 pub const RichText = @import("RichText.zig");
@@ -260,6 +261,9 @@ pub const DrawContext = struct {
     // Size of a single cell, in pixels
     cell_size: Size,
 
+    // Draw images with Unicode placeholders
+    image_placeholders: bool = false,
+
     // Unicode stuff
     var width_method: vaxis.gwidth.Method = .unicode;
 
@@ -286,6 +290,7 @@ pub const DrawContext = struct {
             .min = min,
             .max = max,
             .cell_size = self.cell_size,
+            .image_placeholders = self.image_placeholders,
         };
     }
 };
@@ -669,6 +674,7 @@ test "Widget: measure matches draw" {
     var drawn_only = padding.widget();
     drawn_only.measureFn = null;
 
+    const image: Image = .{ .image = .init(1, 200, 100) };
     const bounded = [_]Widget{
         text.widget(),
         rich.widget(),
@@ -678,6 +684,7 @@ test "Widget: measure matches draw" {
         border.widget(),
         column.widget(),
         row.widget(),
+        image.widget(),
         drawn_only,
     };
     for ([_]u16{ 1, 5, 12, 40 }) |width| {
@@ -689,7 +696,7 @@ test "Widget: measure matches draw" {
                 .cell_size = .{ .width = 10, .height = 20 },
             });
         }
-        for ([_]Widget{ text.widget(), rich.widget(), sized.widget(), framed.widget() }) |widget| {
+        for ([_]Widget{ text.widget(), rich.widget(), sized.widget(), framed.widget(), image.widget() }) |widget| {
             try widget.expectMeasureMatchesDraw(.{
                 .arena = arena.allocator(),
                 .min = .{ .width = 2, .height = 2 },

@@ -255,6 +255,8 @@ fn doLayout(
             .width = if (vx.screen.width == 0) 0 else vx.screen.width_pix / vx.screen.width,
             .height = if (vx.screen.height == 0) 0 else vx.screen.height_pix / vx.screen.height,
         },
+        .image_placeholders = vx.screen.image_placeholders or
+            (vx.caps.kitty_graphics_features.placeholders and !vx.caps.kitty_graphics_features_guessed and vx.caps.rgb),
     };
     return widget.draw(draw_context);
 }
@@ -1110,16 +1112,19 @@ test "MouseHandler: negative coordinates leave the hovered widget" {
 test "App layout returns from zero width and zero height" {
     const Probe = struct {
         cells: vxfw.Size = .{},
+        placeholders: bool = false,
 
         fn draw(raw: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
             const self: *@This() = @ptrCast(@alignCast(raw));
             self.cells = ctx.cell_size;
+            self.placeholders = ctx.image_placeholders;
             return vxfw.Surface.init(ctx.arena, .{ .userdata = self, .drawFn = draw }, ctx.max.size());
         }
     };
     var app: App = undefined;
-    // Layout reads only screen geometry; this test needs no terminal custody.
+    // Layout reads only the screen and capabilities; this test needs no terminal custody.
     app.vx.screen = .{ .width_pix = 800, .height_pix = 240 };
+    app.vx.caps = .{};
     var probe: Probe = .{};
     const widget: Widget = .{ .userdata = &probe, .drawFn = Probe.draw };
     for ([_]vxfw.Size{ .{ .width = 0, .height = 1 }, .{ .width = 1, .height = 0 } }) |empty| {
@@ -1138,6 +1143,24 @@ test "App layout returns from zero width and zero height" {
         try std.testing.expectEqual(vxfw.Size{ .width = 80, .height = 24 }, visible.size);
         try std.testing.expectEqual(@as(usize, 1920), visible.buffer.len);
         try std.testing.expectEqual(vxfw.Size{ .width = 10, .height = 10 }, probe.cells);
+    }
+
+    // Placeholders need truecolor and confirmed support, or a screen that always uses them
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_]struct { supported: bool, guessed: bool = false, rgb: bool = true, forced: bool = false, want: bool }{
+        .{ .supported = true, .want = true },
+        .{ .supported = false, .want = false },
+        .{ .supported = true, .guessed = true, .want = false },
+        .{ .supported = true, .rgb = false, .want = false },
+        .{ .supported = false, .rgb = false, .forced = true, .want = true },
+    }) |case| {
+        app.vx.caps.kitty_graphics_features.placeholders = case.supported;
+        app.vx.caps.kitty_graphics_features_guessed = case.guessed;
+        app.vx.caps.rgb = case.rgb;
+        app.vx.screen.image_placeholders = case.forced;
+        _ = try app.doLayout(widget, &arena);
+        try std.testing.expectEqual(case.want, probe.placeholders);
     }
 }
 

@@ -174,6 +174,7 @@ pub const RowCache = struct {
                 .min = .{ .width = self.width.?, .height = 0 },
                 .max = .{ .width = null, .height = null },
                 .cell_size = ctx.cell_size,
+                .image_placeholders = ctx.image_placeholders,
             };
             for (self.rows.items, 0..) |rows, idx| {
                 if (rows != unknown) continue;
@@ -1543,6 +1544,30 @@ test "ScrollView: row cache records drawn rows and estimates the rest" {
     view.scroll.top = 0;
     try Check.frame(&view, alloc, 20, &.{ 0, 3, 5, 6, 7, 9 });
     try std.testing.expectEqual(1, cache.corrections);
+}
+
+test "ScrollView: row cache measures images as they draw" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var cache: RowCache = .init(std.testing.allocator);
+    defer cache.deinit();
+    cache.mode = .eager;
+    // 5 rows, or 4 within the width limit for placeholders
+    const image: vxfw.Image = .{ .image = .init(1, 4000, 100) };
+    var view: ScrollView = .{
+        .children = .{ .slice = &.{ image.widget(), image.widget() } },
+        .item_count = 2,
+        .row_cache = &cache,
+    };
+    _ = try view.draw(.{
+        .arena = arena.allocator(),
+        .min = .{},
+        .max = .{ .width = 20, .height = 4 },
+        .cell_size = .{ .width = 10, .height = 20 },
+        .image_placeholders = true,
+    });
+    try std.testing.expectEqual(4, view.rowsBefore(1, 20));
+    try std.testing.expectEqual(8, view.rowsBefore(2, 20));
 }
 
 test "refAllDecls" {

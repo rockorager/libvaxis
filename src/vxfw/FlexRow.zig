@@ -36,6 +36,7 @@ pub fn draw(self: *const FlexRow, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Su
         .max = .{ .width = null, .height = ctx.max.height },
         .arena = layout_arena.allocator(),
         .cell_size = ctx.cell_size,
+        .image_placeholders = ctx.image_placeholders,
     };
 
     var first_pass_width: u16 = 0;
