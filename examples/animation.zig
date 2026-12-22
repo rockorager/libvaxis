@@ -41,8 +41,8 @@ pub fn main(init: std.process.Init) !void {
             try vx.addFrame(alloc, tty.writer(), img, .{ .bytes = &pixels }, .{ .format = .rgba, .width = size, .height = size, .gap = 80 });
     }
     defer vx.freeImage(tty.writer(), img.id);
-    try vx.animate(tty.writer(), img, .{ .frame = 1, .gap = 80 });
-    try vx.animate(tty.writer(), img, .{ .state = .loop });
+    try vx.animate(tty.writer(), img, .{ .frame = 1, .gap = 80 }, .{});
+    try vx.animate(tty.writer(), img, .{ .state = .loop }, .{});
 
     var running = true;
     while (true) {
@@ -61,7 +61,7 @@ pub fn main(init: std.process.Init) !void {
                 if (key.matches('c', .{ .ctrl = true })) return;
                 if (key.matches(' ', .{})) {
                     running = !running;
-                    try vx.animate(tty.writer(), img, .{ .state = if (running) .loop else .stop });
+                    try vx.animate(tty.writer(), img, .{ .state = if (running) .loop else .stop }, .{});
                 }
             },
             .winsize => |ws| try vx.resize(alloc, tty.writer(), ws),
