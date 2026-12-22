@@ -91,7 +91,7 @@ pub fn run(self: *App, widget: vxfw.Widget, opts: Options) anyerror!void {
     var arena = std.heap.ArenaAllocator.init(self.allocator);
     defer arena.deinit();
 
-    var mouse_handler = MouseHandler.init(widget);
+    var mouse_handler: vxfw.MouseHandler = .init(widget);
     defer mouse_handler.deinit(self.allocator);
     var focus_handler = FocusHandler.init(self.allocator, widget);
     try focus_handler.path_to_focused.append(self.allocator, widget);
@@ -146,7 +146,8 @@ pub fn run(self: *App, widget: vxfw.Widget, opts: Options) anyerror!void {
             const surface = try self.doLayout(widget, &arena);
 
             // Check if any hover or mouse effects changed
-            try mouse_handler.updateMouse(self, surface, &ctx);
+            try mouse_handler.update(&ctx, surface);
+            try self.handleCommand(&ctx.cmds);
             // Our focus may have changed. Handle that here
             try self.updateFocus(&ctx, &focus_handler);
 
@@ -176,7 +177,7 @@ fn dispatchEvents(
     self: *App,
     loop: *EventLoop,
     ctx: *vxfw.EventContext,
-    mouse_handler: *MouseHandler,
+    mouse_handler: *vxfw.MouseHandler,
     focus_handler: *FocusHandler,
 ) !void {
     // Bound the batch so continuously arriving input cannot starve frames
@@ -196,7 +197,7 @@ fn dispatchEvents(
                 try self.handleCommand(&ctx.cmds);
             },
             .focus_out => {
-                try mouse_handler.mouseExit(self, ctx);
+                try mouse_handler.exit(ctx);
                 try focus_handler.handleEvent(ctx, .focus_out);
                 try self.handleCommand(&ctx.cmds);
             },
@@ -204,7 +205,7 @@ fn dispatchEvents(
                 try focus_handler.handleEvent(ctx, .focus_in);
                 try self.handleCommand(&ctx.cmds);
             },
-            .mouse => |mouse| try mouse_handler.handleMouse(self, ctx, mouse),
+            .mouse => |mouse| try self.handleMouse(ctx, mouse_handler, mouse),
             .paste => |text| {
                 // The text is freed here, so a widget that keeps it must copy it.
                 defer self.allocator.free(text);
@@ -235,6 +236,18 @@ fn dispatchEvents(
         }
         if (ctx.quit) return;
     }
+}
+
+fn handleMouse(
+    self: *App,
+    ctx: *vxfw.EventContext,
+    handler: *vxfw.MouseHandler,
+    mouse: vaxis.Mouse,
+) anyerror!void {
+    const before = self.vx.screen.mouse_shape;
+    try handler.handleMouse(ctx, mouse);
+    try self.handleCommand(&ctx.cmds);
+    if (self.vx.screen.mouse_shape != before) ctx.redraw = true;
 }
 
 fn doLayout(
@@ -353,258 +366,6 @@ fn checkTimers(self: *App, ctx: *vxfw.EventContext) anyerror!void {
     }
     try self.handleCommand(&ctx.cmds);
 }
-
-const MouseHandler = struct {
-    last_frame: vxfw.Surface,
-    last_hit_list: []vxfw.HitResult,
-    mouse: ?vaxis.Mouse,
-    /// Whether a widget under the mouse declared the current mouse shape
-    shape_declared: bool = false,
-    /// Whether the last mouse event was consumed with a set_mouse_shape command. Its shape stays
-    /// until the next mouse event
-    shape_commanded: bool = false,
-
-    fn init(root: Widget) MouseHandler {
-        return .{
-            .last_frame = .{
-                .size = .{ .width = 0, .height = 0 },
-                .widget = root,
-                .buffer = &.{},
-                .children = &.{},
-            },
-            .last_hit_list = &.{},
-            .mouse = null,
-        };
-    }
-
-    fn deinit(self: MouseHandler, gpa: Allocator) void {
-        gpa.free(self.last_hit_list);
-    }
-
-    fn updateMouse(
-        self: *MouseHandler,
-        app: *App,
-        surface: vxfw.Surface,
-        ctx: *vxfw.EventContext,
-    ) anyerror!void {
-        const mouse = self.mouse orelse return;
-        const shape = declaredShape(surface, mouse);
-        if (!self.shape_commanded) self.resetShape(app, shape);
-        defer if (!self.shape_commanded) applyShape(app, shape);
-
-        // For mouse events we store the last frame and use that for hit testing
-        const last_frame = surface;
-
-        var hits: std.ArrayList(vxfw.HitResult) = .empty;
-        defer hits.deinit(app.allocator);
-        if (mouse.row >= 0 and mouse.col >= 0) {
-            const sub: vxfw.SubSurface = .{
-                .origin = .{ .row = 0, .col = 0 },
-                .surface = last_frame,
-                .z_index = 0,
-            };
-            const mouse_point: vxfw.Point = .{
-                .row = @intCast(mouse.row),
-                .col = @intCast(mouse.col),
-            };
-            if (sub.containsPoint(mouse_point)) {
-                try last_frame.hitTest(app.allocator, &hits, mouse_point);
-            }
-        }
-
-        // We store the hit list from the last mouse event to determine mouse_enter and mouse_leave
-        // events. If list a is the previous hit list, and list b is the current hit list:
-        // - Widgets in a but not in b get a mouse_leave event
-        // - Widgets in b but not in a get a mouse_enter event
-        // - Widgets in both receive nothing
-        const a = self.last_hit_list;
-        const b = hits.items;
-
-        // Find widgets in a but not b
-        for (a) |a_item| {
-            const a_widget = a_item.widget;
-            for (b) |b_item| {
-                const b_widget = b_item.widget;
-                if (a_widget.eql(b_widget)) break;
-            } else {
-                // a_item is not in b
-                try a_widget.handleEvent(ctx, .mouse_leave);
-                try app.handleCommand(&ctx.cmds);
-            }
-        }
-
-        // Widgets in b but not in a
-        for (b) |b_item| {
-            const b_widget = b_item.widget;
-            for (a) |a_item| {
-                const a_widget = a_item.widget;
-                if (b_widget.eql(a_widget)) break;
-            } else {
-                // b_item is not in a.
-                try b_widget.handleEvent(ctx, .mouse_enter);
-                try app.handleCommand(&ctx.cmds);
-            }
-        }
-
-        // Store a copy of this hit list for next frame
-        app.allocator.free(self.last_hit_list);
-        self.last_hit_list = try app.allocator.dupe(vxfw.HitResult, hits.items);
-    }
-
-    fn handleMouse(self: *MouseHandler, app: *App, ctx: *vxfw.EventContext, mouse: vaxis.Mouse) anyerror!void {
-        const before = app.vx.screen.mouse_shape;
-        const shape = declaredShape(self.last_frame, mouse);
-        self.shape_commanded = false;
-        self.resetShape(app, shape);
-        try self.dispatchMouse(app, ctx, mouse);
-        self.shape_commanded = self.shape_commanded and ctx.consume_event;
-        if (!self.shape_commanded) applyShape(app, shape);
-        if (app.vx.screen.mouse_shape != before) ctx.redraw = true;
-    }
-
-    /// The declared mouse shape at `mouse`
-    fn declaredShape(surface: vxfw.Surface, mouse: vaxis.Mouse) ?vaxis.Mouse.Shape {
-        if (mouse.row < 0 or mouse.col < 0) return null;
-        if (mouse.row >= surface.size.height or mouse.col >= surface.size.width) return null;
-        return surface.mouseShape(.{ .row = @intCast(mouse.row), .col = @intCast(mouse.col) });
-    }
-
-    /// Drops the last declared shape when `shape` is null. Call it before the event handlers, so that
-    /// their set_mouse_shape commands stay
-    fn resetShape(self: *MouseHandler, app: *App, shape: ?vaxis.Mouse.Shape) void {
-        if (self.shape_declared and shape == null) app.vx.setMouseShape(.default);
-        self.shape_declared = shape != null;
-    }
-
-    fn applyShape(app: *App, shape: ?vaxis.Mouse.Shape) void {
-        if (shape) |declared| app.vx.setMouseShape(declared);
-    }
-
-    fn runCommands(self: *MouseHandler, app: *App, ctx: *vxfw.EventContext) Allocator.Error!void {
-        for (ctx.cmds.items) |cmd| {
-            if (cmd == .set_mouse_shape) self.shape_commanded = true;
-        }
-        try app.handleCommand(&ctx.cmds);
-    }
-
-    fn dispatchMouse(self: *MouseHandler, app: *App, ctx: *vxfw.EventContext, mouse: vaxis.Mouse) anyerror!void {
-        // For mouse events we store the last frame and use that for hit testing
-        const last_frame = self.last_frame;
-        self.mouse = mouse;
-
-        var hits: std.ArrayList(vxfw.HitResult) = .empty;
-        defer hits.deinit(app.allocator);
-        if (mouse.row >= 0 and mouse.col >= 0) {
-            const sub: vxfw.SubSurface = .{
-                .origin = .{ .row = 0, .col = 0 },
-                .surface = last_frame,
-                .z_index = 0,
-            };
-            const mouse_point: vxfw.Point = .{
-                .row = @intCast(mouse.row),
-                .col = @intCast(mouse.col),
-            };
-            if (sub.containsPoint(mouse_point)) {
-                try last_frame.hitTest(app.allocator, &hits, mouse_point);
-            }
-        }
-
-        // Handle mouse_enter and mouse_leave events
-        {
-            // We store the hit list from the last mouse event to determine mouse_enter and mouse_leave
-            // events. If list a is the previous hit list, and list b is the current hit list:
-            // - Widgets in a but not in b get a mouse_leave event
-            // - Widgets in b but not in a get a mouse_enter event
-            // - Widgets in both receive nothing
-            const a = self.last_hit_list;
-            const b = hits.items;
-
-            // Find widgets in a but not b
-            for (a) |a_item| {
-                const a_widget = a_item.widget;
-                for (b) |b_item| {
-                    const b_widget = b_item.widget;
-                    if (a_widget.eql(b_widget)) break;
-                } else {
-                    // a_item is not in b
-                    try a_widget.handleEvent(ctx, .mouse_leave);
-                    try app.handleCommand(&ctx.cmds);
-                }
-            }
-
-            // Widgets in b but not in a
-            for (b) |b_item| {
-                const b_widget = b_item.widget;
-                for (a) |a_item| {
-                    const a_widget = a_item.widget;
-                    if (b_widget.eql(a_widget)) break;
-                } else {
-                    // b_item is not in a.
-                    try b_widget.handleEvent(ctx, .mouse_enter);
-                    try app.handleCommand(&ctx.cmds);
-                }
-            }
-
-            // Store a copy of this hit list for next frame
-            app.allocator.free(self.last_hit_list);
-            self.last_hit_list = try app.allocator.dupe(vxfw.HitResult, hits.items);
-        }
-
-        const target = hits.pop() orelse return;
-
-        // capturing phase
-        ctx.phase = .capturing;
-        for (hits.items) |item| {
-            var m_local = mouse;
-            m_local.col = @intCast(item.local.col);
-            m_local.row = @intCast(item.local.row);
-            try item.widget.captureEvent(ctx, .{ .mouse = m_local });
-            try self.runCommands(app, ctx);
-
-            if (ctx.consume_event) return;
-        }
-
-        // target phase
-        ctx.phase = .at_target;
-        {
-            var m_local = mouse;
-            m_local.col = @intCast(target.local.col);
-            m_local.row = @intCast(target.local.row);
-            try target.widget.handleEvent(ctx, .{ .mouse = m_local });
-            try self.runCommands(app, ctx);
-
-            if (ctx.consume_event) return;
-        }
-
-        // Bubbling phase
-        ctx.phase = .bubbling;
-        while (hits.pop()) |item| {
-            var m_local = mouse;
-            m_local.col = @intCast(item.local.col);
-            m_local.row = @intCast(item.local.row);
-            try item.widget.handleEvent(ctx, .{ .mouse = m_local });
-            try self.runCommands(app, ctx);
-
-            if (ctx.consume_event) return;
-        }
-    }
-
-    /// Sends .mouse_leave to the widgets in last_hit_list and resets the mouse shape. The mouse has
-    /// no position until the next mouse event
-    fn mouseExit(self: *MouseHandler, app: *App, ctx: *vxfw.EventContext) anyerror!void {
-        if (self.shape_declared or self.shape_commanded) try ctx.setMouseShape(.default);
-        self.shape_declared = false;
-        self.shape_commanded = false;
-        try app.handleCommand(&ctx.cmds);
-        for (self.last_hit_list) |item| {
-            try item.widget.handleEvent(ctx, .mouse_leave);
-            try app.handleCommand(&ctx.cmds);
-        }
-        app.allocator.free(self.last_hit_list);
-        self.last_hit_list = &.{};
-        self.mouse = null;
-    }
-};
 
 /// Maintains a tree of focusable nodes. Delivers events to the currently focused node, walking up
 /// the tree until the event is handled
@@ -945,7 +706,7 @@ test "event dispatch unlocks before handlers and yields a continuously replenish
         .eventHandler = TestWidget.handle,
         .drawFn = TestWidget.draw,
     };
-    var mouse = MouseHandler.init(widget);
+    var mouse: vxfw.MouseHandler = .init(widget);
     defer mouse.deinit(testing.allocator);
     var focus = FocusHandler.init(testing.allocator, widget);
     defer focus.deinit(testing.allocator);
@@ -992,7 +753,7 @@ test "terminal EOF quits but other input errors and callback EOF propagate" {
             return error.EndOfStream;
         }
     }.event;
-    var mouse = MouseHandler.init(widget);
+    var mouse: vxfw.MouseHandler = .init(widget);
     defer mouse.deinit(testing.allocator);
     var focus = FocusHandler.init(testing.allocator, widget);
     defer focus.deinit(testing.allocator);
@@ -1076,93 +837,7 @@ test "init releases the terminal when Vaxis fails to initialize" {
     try std.testing.expectError(error.OutOfMemory, App.init(std.testing.io, failing.allocator(), &env, &.{}));
 }
 
-test "MouseHandler: negative coordinates leave the hovered widget" {
-    const testing = std.testing;
-
-    const TestWidget = struct {
-        mouse_events: usize = 0,
-        mouse_enters: usize = 0,
-        mouse_leaves: usize = 0,
-
-        fn handle(userdata: *anyopaque, _: *vxfw.EventContext, event: vxfw.Event) anyerror!void {
-            const self: *@This() = @ptrCast(@alignCast(userdata));
-            switch (event) {
-                .mouse => self.mouse_events += 1,
-                .mouse_enter => self.mouse_enters += 1,
-                .mouse_leave => self.mouse_leaves += 1,
-                else => {},
-            }
-        }
-
-        fn draw(_: *anyopaque, _: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
-            unreachable;
-        }
-    };
-    var test_widget: TestWidget = .{};
-    const widget: Widget = .{
-        .userdata = &test_widget,
-        .eventHandler = TestWidget.handle,
-        .drawFn = TestWidget.draw,
-    };
-    const surface: vxfw.Surface = .{
-        .size = .{ .width = 1, .height = 1 },
-        .widget = widget,
-        .buffer = &.{},
-        .children = &.{},
-    };
-    var app: App = .{
-        .io = testing.io,
-        .allocator = testing.allocator,
-        .tty = undefined,
-        .vx = undefined,
-        .timers = .empty,
-        .wants_focus = null,
-    };
-    defer app.timers.deinit(testing.allocator);
-    var ctx: vxfw.EventContext = .{
-        .io = testing.io,
-        .alloc = testing.allocator,
-        .phase = .capturing,
-        .cmds = .empty,
-        .consume_event = false,
-        .redraw = false,
-        .quit = false,
-    };
-    defer ctx.cmds.deinit(testing.allocator);
-    var handler = MouseHandler.init(widget);
-    handler.last_frame = surface;
-    defer handler.deinit(testing.allocator);
-
-    const on_screen_mouse: vaxis.Mouse = .{
-        .row = 0,
-        .col = 0,
-        .button = .none,
-        .mods = .{},
-        .type = .motion,
-    };
-    try handler.handleMouse(&app, &ctx, on_screen_mouse);
-    try testing.expectEqual(1, test_widget.mouse_events);
-    try testing.expectEqual(1, test_widget.mouse_enters);
-    try testing.expectEqual(0, test_widget.mouse_leaves);
-
-    var negative_mouse = on_screen_mouse;
-    negative_mouse.col = -1;
-    handler.mouse = negative_mouse;
-    try handler.updateMouse(&app, surface, &ctx);
-    try testing.expectEqual(1, test_widget.mouse_events);
-    try testing.expectEqual(1, test_widget.mouse_enters);
-    try testing.expectEqual(1, test_widget.mouse_leaves);
-
-    try handler.handleMouse(&app, &ctx, on_screen_mouse);
-    negative_mouse.row = -1;
-    negative_mouse.col = 0;
-    try handler.handleMouse(&app, &ctx, negative_mouse);
-    try testing.expectEqual(2, test_widget.mouse_events);
-    try testing.expectEqual(2, test_widget.mouse_enters);
-    try testing.expectEqual(2, test_widget.mouse_leaves);
-}
-
-test "MouseHandler: the mouse has the declared shape of the widget under it" {
+test "App: the mouse has the declared shape of the widget under it" {
     const testing = std.testing;
     const Child = struct {
         /// The shape to ask for with a command on each mouse event
@@ -1211,9 +886,9 @@ test "MouseHandler: the mouse has the declared shape of the widget under it" {
     app.vx.screen = .{};
     var ctx: vxfw.EventContext = .{ .io = testing.io, .alloc = testing.allocator, .cmds = .empty, .redraw = false };
     defer ctx.cmds.deinit(testing.allocator);
-    var handler: MouseHandler = .init(root);
-    handler.last_frame = surface;
+    var handler: vxfw.MouseHandler = .init(root);
     defer handler.deinit(testing.allocator);
+    try handler.update(&ctx, surface);
 
     // The column, the shape there, and whether the change needs a frame
     for ([_]struct { i16, vaxis.Mouse.Shape, bool }{
@@ -1227,7 +902,7 @@ test "MouseHandler: the mouse has the declared shape of the widget under it" {
         .{ -1, .default, true },
     }) |case| {
         ctx.redraw = false;
-        try handler.handleMouse(&app, &ctx, .{
+        try app.handleMouse(&ctx, &handler, .{
             .row = 0,
             .col = case[0],
             .button = .none,
@@ -1240,44 +915,52 @@ test "MouseHandler: the mouse has the declared shape of the widget under it" {
 
     // A new layout can move another widget under a mouse that does not move
     handler.mouse.?.col = 0;
-    try handler.updateMouse(&app, surface, &ctx);
+    try handler.update(&ctx, surface);
+    try app.handleCommand(&ctx.cmds);
     try testing.expectEqual(.pointer, app.vx.screen.mouse_shape);
     var moved = surface;
     moved.children = children[1..];
-    try handler.updateMouse(&app, moved, &ctx);
+    try handler.update(&ctx, moved);
+    try app.handleCommand(&ctx.cmds);
     try testing.expectEqual(.default, app.vx.screen.mouse_shape);
 
     // A consumed event keeps the commanded shape until the next mouse event, as in a drag
     const over_declared: vaxis.Mouse = .{ .row = 0, .col = 0, .button = .left, .mods = .{}, .type = .drag };
     declares.command = .@"ew-resize";
     declares.consume = true;
-    try handler.handleMouse(&app, &ctx, over_declared);
+    handler.last_frame = surface;
+    try app.handleMouse(&ctx, &handler, over_declared);
     try testing.expectEqual(.@"ew-resize", app.vx.screen.mouse_shape);
-    try handler.updateMouse(&app, surface, &ctx);
+    try handler.update(&ctx, surface);
+    try app.handleCommand(&ctx.cmds);
     try testing.expectEqual(.@"ew-resize", app.vx.screen.mouse_shape);
-    try handler.updateMouse(&app, moved, &ctx);
+    try handler.update(&ctx, moved);
+    try app.handleCommand(&ctx.cmds);
     try testing.expectEqual(.@"ew-resize", app.vx.screen.mouse_shape);
     declares = .{};
     ctx.consume_event = false;
     handler.last_frame = surface;
-    try handler.handleMouse(&app, &ctx, over_declared);
+    try app.handleMouse(&ctx, &handler, over_declared);
     try testing.expectEqual(.pointer, app.vx.screen.mouse_shape);
 
     // The shape stays default after focus loss until the next mouse event
     ctx.redraw = false;
-    try handler.mouseExit(&app, &ctx);
+    try handler.exit(&ctx);
+    try app.handleCommand(&ctx.cmds);
     try testing.expectEqual(.default, app.vx.screen.mouse_shape);
     try testing.expect(ctx.redraw);
-    try handler.updateMouse(&app, surface, &ctx);
+    try handler.update(&ctx, surface);
+    try app.handleCommand(&ctx.cmds);
     try testing.expectEqual(.default, app.vx.screen.mouse_shape);
-    try handler.handleMouse(&app, &ctx, over_declared);
+    try app.handleMouse(&ctx, &handler, over_declared);
     try testing.expectEqual(.pointer, app.vx.screen.mouse_shape);
 
     // Focus loss also ends a drag over a widget with no declared shape
     commands.consume = true;
-    try handler.handleMouse(&app, &ctx, .{ .row = 0, .col = 1, .button = .left, .mods = .{}, .type = .drag });
+    try app.handleMouse(&ctx, &handler, .{ .row = 0, .col = 1, .button = .left, .mods = .{}, .type = .drag });
     try testing.expectEqual(.@"ew-resize", app.vx.screen.mouse_shape);
-    try handler.mouseExit(&app, &ctx);
+    try handler.exit(&ctx);
+    try app.handleCommand(&ctx.cmds);
     try testing.expectEqual(.default, app.vx.screen.mouse_shape);
 }
 

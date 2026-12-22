@@ -9,6 +9,7 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 
 pub const App = @import("App.zig");
+pub const MouseHandler = @import("MouseHandler.zig");
 
 // Widgets
 pub const Border = @import("Border.zig");
