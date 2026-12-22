@@ -701,7 +701,9 @@ vaxis_result vaxis_runtime_compose_frames(vaxis_runtime *runtime,
                                           const vaxis_composition *composition);
 
 /* Place an image relative to another placement. The terminal moves and
- * deletes it with its parent. Offsets are in cells, negative left and up.
+ * deletes it with its parent. On the alternate screen, a parent drawn with
+ * placeholders is deleted once no cell shows it, and when the runtime
+ * leaves the alternate screen. Offsets are in cells, negative left and up.
  * Zero leaves out parent_placement_id, placement_id, rows, cols and z_index.
  * Errors come back as graphics replies. Check
  * VAXIS_GRAPHICS_FEATURE_RELATIVE first. */

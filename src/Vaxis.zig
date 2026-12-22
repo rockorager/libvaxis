@@ -298,7 +298,7 @@ pub fn resize(
     // Set first, so the next render ends the update even if this fails
     self.refresh = true;
     for (self.screen_last.buf, 0..) |cell, i| {
-        if (cell.image_id == 0 or cell.image_virtual) continue;
+        if (cell.image_id == 0 or cell.virtual_id != 0) continue;
         try deletePlacement(tty, cell.image_id, @intCast(i + 1), self.tmux);
     }
     const replacements = blk: {
@@ -308,6 +308,7 @@ pub fn resize(
         screen.image_placeholders = self.tmux;
         var screen_last = try InternalScreen.init(alloc, winsize.cols, winsize.rows);
         errdefer screen_last.deinit(alloc);
+        try screen_last.virtuals.appendSlice(screen_last.arena.allocator(), self.screen_last.virtuals.items);
         break :blk .{ .screen = screen, .screen_last = screen_last };
     };
 
@@ -357,6 +358,7 @@ pub fn enterAltScreen(self: *Vaxis, tty: *std.Io.Writer) !void {
 
 /// exit the alternate screen. Does not flush the writer.
 pub fn exitAltScreen(self: *Vaxis, tty: *std.Io.Writer) !void {
+    try self.deleteVirtuals(tty, 0);
     try tty.writeAll(ctlseqs.rmcup);
     try tty.flush();
     self.state.alt_screen = false;
@@ -788,7 +790,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         const last_image_id = last.image_id;
         const last_image_options = last.image_options;
         const last_image_stale = last.image_stale;
-        const last_image_virtual = last.image_virtual;
+        const last_virtual = last.virtual_id != 0;
         // Set this cell in the last frame
         self.screen_last.writeCell(col, row, cell.*);
 
@@ -819,13 +821,17 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         // placements whose cells changed
         const placement_id: u32 = @intCast(i + 1);
         const image_id = self.screen_last.buf[i].image_id;
-        const virtual = self.screen_last.buf[i].image_virtual;
-        if (last_image_id != 0 and !last_image_virtual and (last_image_id != image_id or virtual))
+        const virtual = self.screen_last.buf[i].virtual_id != 0;
+        if (last_image_id != 0 and !last_virtual and (last_image_id != image_id or virtual))
             try deletePlacement(tty, last_image_id, placement_id, self.tmux);
         if (cell.image) |img| {
             if (virtual) {
-                if (self.caps.kitty_graphics and sent.add(virtualKey(img)))
+                const key = self.screen_last.buf[i].virtualKey();
+                if (self.caps.kitty_graphics and sent.add(key)) {
                     try writeVirtualPlacement(tty, img, sent.quiet(img.img_id), self.tmux);
+                    // Scrollback can still show placements from the primary screen
+                    if (self.state.alt_screen) self.screen_last.addVirtual(key);
+                }
             } else if (self.refresh or
                 last_skipped or
                 last_image_stale or
@@ -1042,6 +1048,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         cursor_pos.row = row;
     }
     if (!started) return;
+    try self.deleteUnusedVirtuals(tty);
     if (self.screen.cursor_vis) {
         if (self.state.alt_screen) {
             try tty.print(
@@ -1757,6 +1764,30 @@ const SentGraphics = struct {
     }
 };
 
+/// Deletes the virtual placements that no cell shows.
+fn deleteUnusedVirtuals(self: *Vaxis, tty: *std.Io.Writer) !void {
+    const virtuals = &self.screen_last.virtuals;
+    // Keys before `shown` are in use
+    var shown: usize = 0;
+    for (self.screen_last.buf) |*cell| {
+        if (shown == virtuals.items.len) return;
+        // Wide or scaled text covers skipped cells
+        const key = cell.virtualKey();
+        if (key == 0 or cell.skipped) continue;
+        const n = std.mem.findScalarPos(u64, virtuals.items, shown, key) orelse continue;
+        std.mem.swap(u64, &virtuals.items[shown], &virtuals.items[n]);
+        shown += 1;
+    }
+    try self.deleteVirtuals(tty, shown);
+}
+
+fn deleteVirtuals(self: *Vaxis, tty: *std.Io.Writer, start: usize) !void {
+    const virtuals = &self.screen_last.virtuals;
+    for (virtuals.items[start..]) |key|
+        try deletePlacement(tty, @intCast(key >> 32), @truncate(key), self.tmux);
+    virtuals.shrinkRetainingCapacity(start);
+}
+
 fn virtualKey(img: Image.Placement) u64 {
     return @as(u64, img.img_id) << 32 | img.virtualId();
 }
@@ -1936,10 +1967,11 @@ pub const RelativeOptions = struct {
 /// Places an image relative to another placement. The terminal moves it with
 /// its parent and deletes it with its parent, so the renderer doesn't track
 /// it. A parent drawn without placeholders is deleted when it moves, on a
-/// refresh or resize, and by deleteImages. Place this one again after
-/// that. Errors such as ENOPARENT come back as graphics replies. Places
-/// nothing while the image's id is 0. Check
-/// caps.kitty_graphics_features.relative first.
+/// refresh or resize, and by deleteImages. On the alternate screen, a parent
+/// drawn with placeholders is deleted once no cell shows it, and by
+/// exitAltScreen. Place this one again after that. Errors such as ENOPARENT
+/// come back as graphics replies. Places nothing while the image's id is 0.
+/// Check caps.kitty_graphics_features.relative first.
 pub fn placeRelative(self: *Vaxis, tty: *std.Io.Writer, img: Image, opts: RelativeOptions) std.Io.Writer.Error!void {
     if (img.id == 0) return;
     const size = opts.size orelse @as(@TypeOf(opts.size.?), .{});
@@ -3686,7 +3718,7 @@ test "render: draws images with Unicode placeholders" {
     try std.testing.expect(std.mem.indexOf(u8, writer.written(), "\u{10EEEE}\u{0305}\u{0305}\u{030D}") == null);
     writer.clearRetainingCapacity();
 
-    // Resizing deletes no placements, since placeholder cells have none
+    // The next render deletes virtual placements, not the resize
     try vx.resize(alloc, &writer.writer, .{ .rows = 3, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
     try expectGraphics(&writer, &.{});
 }
@@ -3714,6 +3746,100 @@ test "render: sends each virtual placement once a frame" {
     const sent = std.mem.count(u8, writer.written(), "U=1");
     writer.clearRetainingCapacity();
     try std.testing.expectEqual(21, sent);
+}
+
+test "render: deletes a virtual placement once no cell shows it" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx = try Vaxis.init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.caps.kitty_graphics = true;
+    vx.state.alt_screen = true;
+
+    try vx.resize(alloc, &writer.writer, .{ .rows = 4, .cols = 100, .x_pixel = 0, .y_pixel = 0 });
+    writer.clearRetainingCapacity();
+    const win = vx.window();
+    const img: Image = .init(5, 10, 10);
+    const small: Image.DrawOptions = .{ .placeholder = true, .size = .{ .rows = 1, .cols = 1 } };
+    const wide: Image.DrawOptions = .{ .placeholder = true, .size = .{ .rows = 1, .cols = 2 } };
+    try img.draw(win, small);
+    try img.draw(win.child(.{ .x_off = 4 }), small);
+    try img.draw(win.child(.{ .y_off = 1 }), wide);
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{ "a=p,i=5,p=8389121,r=1,c=1,U=1,q=1", "a=p,i=5,p=8389122,r=1,c=2,U=1,q=2" });
+
+    // Another cell still shows the small size
+    win.clear();
+    try img.draw(win.child(.{ .x_off = 4 }), small);
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{"a=d,d=i,i=5,p=8389122,q=2"});
+
+    // Moving the image keeps its placement
+    win.clear();
+    try img.draw(win.child(.{ .x_off = 8 }), small);
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{"a=p,i=5,p=8389121,r=1,c=1,U=1,q=1"});
+
+    win.clear();
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{"a=d,d=i,i=5,p=8389121,q=2"});
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{});
+
+    for (0..100) |i| {
+        const icon: Image = .init(@intCast(10 + i), 10, 10);
+        try icon.draw(win.child(.{ .x_off = @intCast(i) }), small);
+    }
+    try vx.render(&writer.writer);
+    writer.clearRetainingCapacity();
+    win.clear();
+    try vx.render(&writer.writer);
+    try std.testing.expectEqual(100, std.mem.count(u8, writer.written(), "a=d,d=i"));
+    writer.clearRetainingCapacity();
+
+    // A resize deletes only the placements the next frame doesn't show
+    try img.draw(win, small);
+    try img.draw(win.child(.{ .y_off = 1 }), wide);
+    try vx.render(&writer.writer);
+    try vx.resize(alloc, &writer.writer, .{ .rows = 5, .cols = 100, .x_pixel = 0, .y_pixel = 0 });
+    try vx.resize(alloc, &writer.writer, .{ .rows = 6, .cols = 100, .x_pixel = 0, .y_pixel = 0 });
+    writer.clearRetainingCapacity();
+    try img.draw(vx.window(), small);
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{ "a=p,i=5,p=8389121,r=1,c=1,U=1,q=1", "a=d,d=i,i=5,p=8389122,q=2" });
+
+    // Wide and scaled text cover the cell to their right
+    vx.caps.scaled_text = true;
+    for ([_]Cell{
+        .{ .char = .{ .grapheme = "一", .width = 2 } },
+        .{ .char = .{ .grapheme = "x", .width = 1 }, .scale = .{ .scale = 2 } },
+    }) |cover| {
+        vx.window().clear();
+        try img.draw(vx.window().child(.{ .x_off = 1 }), small);
+        try vx.render(&writer.writer);
+        writer.clearRetainingCapacity();
+        vx.window().writeCell(0, 0, cover);
+        try vx.render(&writer.writer);
+        try expectGraphics(&writer, &.{"a=d,d=i,i=5,p=8389121,q=2"});
+        vx.window().writeCell(0, 0, .{});
+        try vx.render(&writer.writer);
+        try expectGraphics(&writer, &.{"a=p,i=5,p=8389121,r=1,c=1,U=1,q=1"});
+    }
+
+    try vx.exitAltScreen(&writer.writer);
+    try expectGraphics(&writer, &.{"a=d,d=i,i=5,p=8389121,q=2"});
+
+    // On the primary screen, scrollback can still show the placement
+    vx.window().clear();
+    try img.draw(vx.window(), small);
+    try vx.render(&writer.writer);
+    writer.clearRetainingCapacity();
+    vx.window().clear();
+    try vx.render(&writer.writer);
+    try expectGraphics(&writer, &.{});
 }
 
 test "render: placeholder colors survive NO_COLOR" {

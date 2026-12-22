@@ -30,8 +30,14 @@ pub const InternalCell = struct {
     image_options: u64 = 0,
     /// The terminal may have deleted this cell's placement
     image_stale: bool = false,
-    /// The cell is a Unicode placeholder, with no placement of its own
-    image_virtual: bool = false,
+    /// The virtual placement behind a Unicode placeholder cell, or 0 for none
+    virtual_id: u32 = 0,
+
+    /// The image id and virtual placement id, or 0 for none
+    pub fn virtualKey(self: *const InternalCell) u64 {
+        if (self.image_id == 0 or self.virtual_id == 0) return 0;
+        return @as(u64, self.image_id) << 32 | self.virtual_id;
+    }
 
     pub fn eql(self: *const InternalCell, cell: *const Cell) bool {
         const image_id = if (cell.image) |img| img.img_id else 0;
@@ -79,6 +85,9 @@ spare_row: []InternalCell,
 row_hashes: []u64,
 next_row_hashes: []u64,
 row_hashes_known: bool = false,
+
+/// Keys of the virtual placements sent on the alternate screen
+virtuals: std.ArrayList(u64) = .empty,
 
 cursor_vis: bool = false,
 cursor_shape: CursorShape = .default,
@@ -154,8 +163,16 @@ pub fn scrollRows(self: *InternalScreen, top: u16, bottom: u16, n: i32) void {
         cell.image_id = 0;
         cell.image_options = 0;
         cell.image_stale = false;
-        cell.image_virtual = false;
+        cell.virtual_id = 0;
     }
+}
+
+/// Adds a virtual placement's key, unless `virtuals` has it already.
+pub fn addVirtual(self: *InternalScreen, key: u64) void {
+    if (std.mem.findScalar(u64, self.virtuals.items, key) != null) return;
+    self.virtuals.append(self.arena.allocator(), key) catch |err| {
+        log.warn("couldn't track virtual placement: {t}", .{err});
+    };
 }
 
 /// writes a cell to a location. 0 indexed
@@ -189,7 +206,10 @@ pub fn writeCell(
     self.buf[i].image_id = if (cell.image) |img| img.img_id else 0;
     self.buf[i].image_options = if (cell.image) |img| optionsHash(img) else 0;
     self.buf[i].image_stale = false;
-    self.buf[i].image_virtual = if (cell.image) |img| img.placeholder != null else false;
+    self.buf[i].virtual_id = if (cell.image) |img|
+        if (img.placeholder != null) img.virtualId() else 0
+    else
+        0;
 }
 
 /// Replaces a cached cell string. The list grows to a power of two, not by

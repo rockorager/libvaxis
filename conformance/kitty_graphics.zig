@@ -37,6 +37,7 @@ const checks = [_]harness.Check{
     .{ .name = "render_moves_image", .run = renderMovesImage },
     .{ .name = "placeholder_shows_image", .run = placeholderShowsImage },
     .{ .name = "placeholder_clips_image", .run = placeholderClipsImage },
+    .{ .name = "placeholder_deletes_unused", .run = placeholderDeletesUnused },
     .{ .name = "frame_add", .run = frameAdd },
     .{ .name = "frame_missing_base", .run = frameMissingBase },
     .{ .name = "frame_too_large", .run = frameTooLarge },
@@ -297,6 +298,29 @@ fn placeholderClipsImage(h: *Harness) !Result {
     try img.draw(h.vx.window().child(.{ .x_off = -4 }), .{ .placeholder = true, .size = .{ .rows = 4, .cols = 8 } });
     const seen = try h.confirm("Is there a blue rectangle in the top-left corner, with no red? [y/n]");
     return if (seen) .pass else .{ .fail = "the left half was not hidden" };
+}
+
+/// A child can't be placed once the parent's virtual placement is gone
+fn placeholderDeletesUnused(h: *Harness) !Result {
+    if (!h.vx.caps.kitty_graphics_features.relative) return no_relative;
+    if (!h.vx.caps.kitty_graphics_features.placeholders) return .{ .skip = "no placeholders" };
+    const img = try transmitSquare(h);
+    defer h.vx.freeImage(h.writer(), img.id);
+    const parent: @FieldType(vaxis.Vaxis.RelativeOptions, "parent") = .{
+        .image_id = img.id,
+        .placement_id = vaxis.Image.placeholderId(4, 8),
+    };
+    const win = h.vx.window();
+    try img.draw(win, .{ .placeholder = true, .size = .{ .rows = 4, .cols = 8 } });
+    try h.vx.render(h.writer());
+    _ = try h.sync();
+    try h.vx.placeRelative(h.writer(), img, .{ .parent = parent, .placement_id = 1 });
+    const shown = try expectReplies(h, &.{});
+    if (shown != .pass) return shown;
+    win.clear();
+    try h.vx.render(h.writer());
+    try h.vx.placeRelative(h.writer(), img, .{ .parent = parent, .placement_id = 1 });
+    return expectReplies(h, &.{.{ .image_id = img.id, .placement_id = 1, .err = .no_parent }});
 }
 
 fn renderMovesImage(h: *Harness) !Result {
