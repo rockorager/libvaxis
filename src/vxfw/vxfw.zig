@@ -569,17 +569,27 @@ pub const Surface = struct {
 
     /// Copies all cells from Surface to Window. Image placements one row high, such as the slices
     /// from `Image`, are clipped to the window and to the surfaces above them. Without a clip region,
-    /// a partly hidden placement is resized if its scale is `.fill`, and otherwise not drawn.
+    /// a partly hidden placement is resized if its scale is `.fill`, and otherwise not drawn. Taller
+    /// placements are not drawn if a surface above covers any part of them, unless their z-index puts
+    /// them beneath text. They need a size in rows and columns, or they can draw over that surface.
     pub fn render(self: Surface, win: vaxis.Window, focused: Widget) void {
-        var slice_rows: SliceRows = .empty;
-        self.renderClipped(win, focused, &slice_rows);
+        var images: ImageRows = .{};
+        self.renderClipped(win, focused, &images);
     }
 
-    /// Rows of the screen that may have image slices. Rows a multiple of the capacity apart share a
-    /// bit.
-    const SliceRows = std.StaticBitSet(256);
+    const RowSet = std.StaticBitSet(256);
 
-    fn renderClipped(self: Surface, win: vaxis.Window, focused: Widget, slice_rows: *SliceRows) void {
+    /// The screen rows with images drawn so far. Rows wrap at the capacity of RowSet, so a set bit
+    /// means that the row may have images.
+    const ImageRows = struct {
+        slices: RowSet = .empty,
+        /// Rows where an image taller than one row starts
+        tall: RowSet = .empty,
+        /// The size of the largest tall image in each direction
+        tall_size: Size = .{},
+    };
+
+    fn renderClipped(self: Surface, win: vaxis.Window, focused: Widget, images: *ImageRows) void {
         if (@max(0, -@as(i32, win.x_off), -@as(i32, win.parent_x_off)) >= @min(win.width, @as(i32, win.screen.width) - win.x_off) or
             @max(0, -@as(i32, win.y_off), -@as(i32, win.parent_y_off)) >= @min(win.height, @as(i32, win.screen.height) - win.y_off))
             return;
@@ -597,21 +607,31 @@ pub const Surface = struct {
             const end_col: i32 = @min(self.size.width, win.width, @as(i32, screen.width) - x_off);
             if (first_col < end_col) {
                 const cols: usize = @intCast(end_col - first_col);
+                if (first_row < end_row and images.tall_size.height > 0) {
+                    const top: usize = @intCast(first_row + y_off);
+                    hideTallImages(screen, images, top, @intCast(end_row + y_off), @intCast(first_col + x_off), cols);
+                }
                 var row = first_row;
                 while (row < end_row) : (row += 1) {
                     const from = self.buffer[@as(usize, @intCast(row)) * self.size.width ..][0..self.size.width];
                     const to_row: usize = @intCast(row + y_off);
                     const to = screen.buf[to_row * screen.width ..][0..screen.width];
-                    const slice_row = to_row % SliceRows.bit_length;
+                    const image_row = to_row % RowSet.bit_length;
                     const from_col: usize = @intCast(first_col);
                     const to_col: usize = @intCast(first_col + x_off);
-                    if (slice_rows.isSet(slice_row)) {
+                    if (images.slices.isSet(image_row)) {
                         // A wide character in the last column also covers the next one
                         const overflow = from[from_col + cols - 1].char.width -| 1;
                         coverSlices(to, to_col, @min(to_col + cols + overflow, to.len));
                     }
                     @memcpy(to[to_col..][0..cols], from[from_col..][0..cols]);
-                    if (clipSlices(to[to_col..][0..cols], from[0..from_col])) slice_rows.set(slice_row);
+                    const found = clipSlices(to[to_col..][0..cols], from[0..from_col]);
+                    if (found.slices) images.slices.set(image_row);
+                    if (found.tall.height > 0) {
+                        images.tall.set(image_row);
+                        images.tall_size.width = @max(images.tall_size.width, found.tall.width);
+                        images.tall_size.height = @max(images.tall_size.height, found.tall.height);
+                    }
                 }
             }
         }
@@ -629,7 +649,7 @@ pub const Surface = struct {
             std.sort.insertion(SubSurface, self.children, {}, SubSurface.lessThan);
 
         for (self.children) |child|
-            child.surface.renderClipped(child.window(win), focused, slice_rows);
+            child.surface.renderClipped(child.window(win), focused, images);
     }
 
     /// Clips the slices in a row of the screen that is about to be covered from `start` to `end`
@@ -644,9 +664,28 @@ pub const Surface = struct {
         }
     }
 
+    /// Hides the images taller than one row that are about to be covered
+    fn hideTallImages(
+        screen: *vaxis.Screen,
+        images: *const ImageRows,
+        top: usize,
+        bottom: usize,
+        left: usize,
+        cols: usize,
+    ) void {
+        for (top -| (images.tall_size.height - 1)..bottom) |row| {
+            if (!images.tall.isSet(row % RowSet.bit_length)) continue;
+            const cells = screen.buf[row * screen.width ..][0 .. left + cols];
+            for (cells[left -| (images.tall_size.width - 1)..], left -| (images.tall_size.width - 1)..) |*cell, col| {
+                const size = tallSize(cell.image orelse continue) orelse continue;
+                if (row + size.height > top and col + size.width > left) cell.image = null;
+            }
+        }
+    }
+
     /// Clips the slices in `visible` to its width. `hidden` holds the cells left of it. Returns
-    /// whether `visible` has slices.
-    fn clipSlices(visible: []vaxis.Cell, hidden: []const vaxis.Cell) bool {
+    /// whether `visible` has slices, and the size of its largest image taller than one row.
+    fn clipSlices(visible: []vaxis.Cell, hidden: []const vaxis.Cell) struct { slices: bool, tall: Size } {
         const first_free = visible[0].image == null;
         for (hidden, 0..) |*cell, col| {
             const placement = cell.image orelse continue;
@@ -654,14 +693,27 @@ pub const Surface = struct {
             if (col + cols > hidden.len and first_free)
                 visible[0].image = slice(placement, hidden.len - col, cols);
         }
-        var found = false;
+        var slices = false;
+        var tall: Size = .{};
         for (visible, 0..) |*cell, col| {
             const placement = cell.image orelse continue;
+            if (tallSize(placement)) |size| {
+                tall.width = @max(tall.width, size.width);
+                tall.height = @max(tall.height, size.height);
+            }
             const cols = sliceCols(placement) orelse continue;
-            found = true;
+            slices = true;
             if (col + cols > visible.len) cell.image = slice(placement, 0, visible.len - col);
         }
-        return found;
+        return .{ .slices = slices, .tall = tall };
+    }
+
+    /// The size of a placement taller than one row and not beneath text, or null for others
+    fn tallSize(placement: vaxis.Image.Placement) ?Size {
+        const size = placement.options.size orelse return null;
+        const rows = size.rows orelse return null;
+        if (placement.placeholder != null or rows <= 1 or (placement.options.z_index orelse 0) < 0) return null;
+        return .{ .width = @max(1, size.cols orelse 1), .height = rows };
     }
 
     /// The width of a placement one row high, or null for others
@@ -1167,6 +1219,56 @@ test "Surface: render hides partly covered images without a clip region" {
         const root: Surface = .{ .size = .{ .width = 4, .height = 1 }, .widget = undefined, .buffer = &.{}, .children = &children };
         root.render(win, .{ .userdata = undefined, .drawFn = undefined });
         try testing.expectEqual(case[1], screen.buf[0].image != null);
+    }
+}
+
+test "Surface: render hides covered images taller than one row" {
+    const Rect = struct { col: i17, row: i17, width: u16, height: u16 };
+    const cases = [_]struct { cover: Rect, z_index: ?i32 = null, shown: bool }{
+        .{ .cover = .{ .col = 2, .row = 0, .width = 2, .height = 1 }, .shown = false },
+        .{ .cover = .{ .col = 0, .row = 1, .width = 4, .height = 1 }, .shown = false },
+        .{ .cover = .{ .col = 2, .row = 1, .width = 1, .height = 1 }, .shown = false },
+        .{ .cover = .{ .col = 3, .row = 0, .width = 1, .height = 3 }, .shown = true },
+        .{ .cover = .{ .col = 0, .row = 2, .width = 4, .height = 1 }, .shown = true },
+        .{ .cover = .{ .col = 0, .row = 0, .width = 1, .height = 3 }, .shown = true },
+        .{ .cover = .{ .col = 0, .row = -3, .width = 4, .height = 1 }, .shown = true },
+        .{ .cover = .{ .col = 0, .row = 1, .width = 4, .height = 1 }, .z_index = -1, .shown = true },
+    };
+    for (cases) |case| {
+        var screen = try vaxis.Screen.init(testing.allocator, .{ .rows = 3, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+        defer screen.deinit(testing.allocator);
+        const win: vaxis.Window = .{
+            .x_off = 0,
+            .y_off = 0,
+            .parent_x_off = 0,
+            .parent_y_off = 0,
+            .width = 4,
+            .height = 3,
+            .screen = &screen,
+        };
+        // The image starts at column 1 of a surface as wide as the screen
+        var under: [8]vaxis.Cell = @splat(.{});
+        under[1].image = .{ .img_id = 4, .options = .{ .z_index = case.z_index, .size = .{ .rows = 2, .cols = 2 } } };
+        var over: [12]vaxis.Cell = @splat(.{});
+        const cover = case.cover;
+        var children = [_]SubSurface{
+            .{ .origin = .{ .row = 0, .col = 0 }, .surface = .{
+                .size = .{ .width = 4, .height = 2 },
+                .widget = undefined,
+                .buffer = &under,
+                .children = &.{},
+            } },
+            .{ .origin = .{ .row = cover.row, .col = cover.col }, .surface = .{
+                .size = .{ .width = cover.width, .height = cover.height },
+                .widget = undefined,
+                .buffer = over[0 .. cover.width * cover.height],
+                .children = &.{},
+            } },
+        };
+        const size: Size = .{ .width = 4, .height = 3 };
+        const root: Surface = .{ .size = size, .widget = undefined, .buffer = &.{}, .children = &children };
+        root.render(win, .{ .userdata = undefined, .drawFn = undefined });
+        try testing.expectEqual(case.shown, screen.buf[1].image != null);
     }
 }
 
