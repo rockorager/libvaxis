@@ -50,8 +50,7 @@ fn expectCursor(h: *Harness, row: u16, col: u16, seq: []const u8, want: vaxis.Sc
     try w.print("\x1b[2J\x1b[{d};{d}H{s}", .{ row + 1, col + 1, seq });
     const got = try h.cursorPosition() orelse return .{ .fail = "no cursor position report" };
     if (got.row == want.row and got.col == want.col) return .pass;
-    return .{ .fail = try std.fmt.allocPrint(
-        h.arena,
+    return .{ .fail = try h.arena.print(
         "want cursor at row {d}, column {d}, got row {d}, column {d}",
         .{ want.row, want.col, got.row, got.col },
     ) };

@@ -107,8 +107,7 @@ fn quietLevels(h: *Harness) !Result {
         };
         try cmd.write(h.writer(), null);
         const result = try expectReplies(h, if (quiet == .all) &.{} else &.{missing});
-        if (result != .pass) return .{ .fail = try std.fmt.allocPrint(
-            h.arena,
+        if (result != .pass) return .{ .fail = try h.arena.print(
             "q={d}: {s}",
             .{ @backingInt(quiet), result.fail },
         ) };
@@ -180,8 +179,7 @@ fn transmitCorruptPng(h: *Harness) !Result {
     defer h.vx.freeImage(h.writer(), img.id);
     const replies = try graphicsReplies(h);
     if (replies.len == 1 and replies[0].image_id == img.id and replies[0].err != null) return .pass;
-    return .{ .fail = try std.fmt.allocPrint(
-        h.arena,
+    return .{ .fail = try h.arena.print(
         "want one error for i={d}, got {f}",
         .{ img.id, fmtReplies(replies) },
     ) };
@@ -244,8 +242,7 @@ fn transmitRegion(h: *Harness) !Result {
     defer h.vx.freeImage(h.writer(), short.id);
     const replies = try graphicsReplies(h);
     if (replies.len == 1 and replies[0].image_id == short.id and replies[0].err != null) return .pass;
-    return .{ .fail = try std.fmt.allocPrint(
-        h.arena,
+    return .{ .fail = try h.arena.print(
         "want one error for a short read of i={d}, got {f}",
         .{ short.id, fmtReplies(replies) },
     ) };
@@ -276,14 +273,12 @@ fn transmitNumber(h: *Harness) !Result {
     );
     const replies = try graphicsReplies(h);
     for (replies) |reply| _ = img.resolve(reply);
-    if (img.id == 0) return .{ .fail = try std.fmt.allocPrint(
-        h.arena,
+    if (img.id == 0) return .{ .fail = try h.arena.print(
         "want a reply with I=13, got {f}",
         .{fmtReplies(replies)},
     ) };
     h.vx.freeImage(h.writer(), img.id);
-    if (replies.len != 1) return .{ .fail = try std.fmt.allocPrint(
-        h.arena,
+    if (replies.len != 1) return .{ .fail = try h.arena.print(
         "want one reply, got {f}",
         .{fmtReplies(replies)},
     ) };
@@ -322,7 +317,7 @@ fn renderReportsMissingImage(h: *Harness) !Result {
     try h.vx.render(h.writer());
     const replies = try graphicsReplies(h);
     if (replies.len != 1 or replies[0].image_id != img.id or replies[0].err != .not_found)
-        return .{ .fail = try std.fmt.allocPrint(h.arena, "want one ENOENT, got {f}", .{fmtReplies(replies)}) };
+        return .{ .fail = try h.arena.print("want one ENOENT, got {f}", .{fmtReplies(replies)}) };
     return .pass;
 }
 
@@ -348,7 +343,7 @@ fn trackingResendsMissingImage(h: *Harness) !Result {
 
     const replies = try graphicsReplies(h);
     if (replies.len != 1 or !h.vx.handleGraphicsReply(replies[0]))
-        return .{ .fail = try std.fmt.allocPrint(h.arena, "want one ENOENT, got {f}", .{fmtReplies(replies)}) };
+        return .{ .fail = try h.arena.print("want one ENOENT, got {f}", .{fmtReplies(replies)}) };
     if (!std.mem.eql(u32, h.vx.missingImages(), &.{id})) return .{ .fail = "didn't list the missing image" };
     _ = try h.vx.transmit(h.arena, h.writer(), .{ .base64 = "AAAA" }, opts);
     try h.vx.render(h.writer());
@@ -523,10 +518,10 @@ fn twoFrames(h: *Harness, side: u16) !vaxis.Image {
 fn expectError(h: *Harness, want: kitty.Reply.Code, strict: bool) !Result {
     const replies = try graphicsReplies(h);
     if (replies.len != 1 or replies[0].err == null)
-        return .{ .fail = try std.fmt.allocPrint(h.arena, "want one error, got {f}", .{fmtReplies(replies)}) };
+        return .{ .fail = try h.arena.print("want one error, got {f}", .{fmtReplies(replies)}) };
     const got = replies[0].err.?;
     if (got != want) {
-        const msg = try std.fmt.allocPrint(h.arena, "replied {t}, not {t}", .{ got, want });
+        const msg = try h.arena.print("replied {t}, not {t}", .{ got, want });
         return if (strict) .{ .fail = msg } else .{ .note = msg };
     }
     return .pass;
@@ -707,14 +702,13 @@ fn relativeDepth(h: *Harness) !Result {
     const replies = try graphicsReplies(h);
     if (replies.len == 0) return .{ .note = "no limit up to 64" };
     const first = replies[0];
-    if (first.err != .too_deep) return .{ .fail = try std.fmt.allocPrint(
-        h.arena,
+    if (first.err != .too_deep) return .{ .fail = try h.arena.print(
         "want ETOODEEP, got {f}",
         .{fmtReplies(replies)},
     ) };
     const depth = first.placement_id -| 2;
-    if (depth < 8) return .{ .fail = try std.fmt.allocPrint(h.arena, "ETOODEEP at depth {d}, below 8", .{depth}) };
-    return .{ .note = try std.fmt.allocPrint(h.arena, "chains stop at depth {d}", .{depth}) };
+    if (depth < 8) return .{ .fail = try h.arena.print("ETOODEEP at depth {d}, below 8", .{depth}) };
+    return .{ .note = try h.arena.print("chains stop at depth {d}", .{depth}) };
 }
 
 fn relativeVirtualChild(h: *Harness) !Result {
@@ -791,8 +785,7 @@ fn expectReplies(h: *Harness, expected: []const kitty.Status) !Result {
             if (!std.meta.eql(got, want)) break;
         } else return .pass;
     }
-    return .{ .fail = try std.fmt.allocPrint(
-        h.arena,
+    return .{ .fail = try h.arena.print(
         "want {f}, got {f}",
         .{ fmtReplies(expected), fmtReplies(replies) },
     ) };

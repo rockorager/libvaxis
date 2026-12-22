@@ -43,7 +43,7 @@ pub fn main(init: std.process.Init) !void {
                 if (key.matches('c', .{})) break;
                 if (key.matches(vaxis.Key.enter, .{})) {
                     counter += 1;
-                    const new_content = try std.fmt.bufPrint(&lineBuf, "\nLine {d}", .{counter});
+                    const new_content = try std.mem.print(&lineBuf, "\nLine {d}", .{counter});
                     try text_view_buffer.append(alloc, .{ .bytes = new_content });
                 }
                 text_view.input(key);

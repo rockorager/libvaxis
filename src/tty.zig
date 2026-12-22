@@ -170,7 +170,7 @@ pub const PosixTty = struct {
             if (handlers[i].context == handler.context and handlers[i].callback == handler.callback) {
                 handler_idx -= 1;
                 if (i < handler_idx) {
-                    std.mem.copyForwards(SignalHandler, handlers[i..handler_idx], handlers[i + 1 .. handler_idx + 1]);
+                    @memmove(handlers[i..handler_idx], handlers[i + 1 .. handler_idx + 1]);
                 }
                 handlers[handler_idx] = undefined;
                 if (handler_idx == 0) resetSignalHandlerLocked();
@@ -605,7 +605,7 @@ pub const WindowsTty = struct {
         while (idx.* > 0) {
             const result = try parser.parse(buf[0..idx.*], paste_allocator);
             if (result.n == 0) return null;
-            std.mem.copyForwards(u8, buf[0 .. idx.* - result.n], buf[result.n..idx.*]);
+            @memmove(buf[0 .. idx.* - result.n], buf[result.n..idx.*]);
             idx.* -= result.n;
             if (result.event) |event| return event;
         }
@@ -1358,7 +1358,7 @@ test "Windows paste delimiters wrapped in win32-input-mode" {
         for (marker) |byte| {
             for ([_]u1{ 1, 0 }) |down| {
                 var buffer: [64]u8 = undefined;
-                const sequence = try std.fmt.bufPrint(&buffer, "\x1b[0;0;{d};{d};0;1_", .{ byte, down });
+                const sequence = try std.mem.print(&buffer, "\x1b[0;0;{d};{d};0;1_", .{ byte, down });
                 var units: [64]u16 = undefined;
                 for (sequence, 0..) |b, j| units[j] = b;
                 try input.expectSequenceWith(units[0..sequence.len], null, std.testing.allocator);
@@ -1377,7 +1377,7 @@ test "Windows paste wrapped in win32-input-mode records is one event" {
     for (paste, 0..) |byte, i| {
         for ([_]u1{ 1, 0 }) |down| {
             var buffer: [64]u8 = undefined;
-            const sequence = try std.fmt.bufPrint(&buffer, "\x1b[0;0;{d};{d};0;1_", .{ byte, down });
+            const sequence = try std.mem.print(&buffer, "\x1b[0;0;{d};{d};0;1_", .{ byte, down });
             var units: [64]u16 = undefined;
             for (sequence, 0..) |b, j| units[j] = b;
             var last: ?Event = null;
@@ -1438,7 +1438,7 @@ test "Windows OSC reply wrapped in win32-input-mode records is one event" {
     for (reply, 0..) |byte, i| {
         for ([_]u1{ 1, 0 }) |down| {
             var buffer: [64]u8 = undefined;
-            const sequence = try std.fmt.bufPrint(&buffer, "\x1b[0;0;{d};{d};0;1_", .{ byte, down });
+            const sequence = try std.mem.print(&buffer, "\x1b[0;0;{d};{d};0;1_", .{ byte, down });
             var last: ?Event = null;
             for (sequence) |unit| {
                 if (try input.feed(unit, std.testing.allocator)) |event| last = event;

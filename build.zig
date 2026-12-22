@@ -4,9 +4,9 @@ const std = @import("std");
 const version_string = blk: {
     const zon = @embedFile("build.zig.zon");
     const marker = ".version = \"";
-    const start = (std.mem.indexOf(u8, zon, marker) orelse
+    const start = (std.mem.find(u8, zon, marker) orelse
         @compileError("no version in build.zig.zon")) + marker.len;
-    const end = std.mem.indexOfScalarPos(u8, zon, start, '"') orelse
+    const end = std.mem.findScalarPos(u8, zon, start, '"') orelse
         @compileError("unterminated version in build.zig.zon");
     break :blk zon[start..end];
 };
@@ -24,7 +24,7 @@ pub fn build(b: *std.Build) void {
 
     // Dependencies
     const uucode_mod = if (!external_uucode) blk: {
-        const uucode_dep = b.lazyDependency("uucode", .{
+        const uucode_dep = b.dependencyLazy("uucode", .{
             .target = target,
             .optimize = optimize,
             .fields = @as([]const []const u8, &.{
@@ -33,7 +33,7 @@ pub fn build(b: *std.Build) void {
                 "general_category",
                 "is_emoji_presentation",
             }),
-        }) orelse break :blk null;
+        }) catch break :blk null;
         break :blk uucode_dep.module("uucode");
     } else null;
 

@@ -108,7 +108,7 @@ pub const Harness = struct {
             if (h.len > 0) {
                 const result = try h.parser.parse(h.buf[0..h.len], h.arena);
                 if (result.n > 0) {
-                    std.mem.copyForwards(u8, h.buf[0 .. h.len - result.n], h.buf[result.n..h.len]);
+                    @memmove(h.buf[0 .. h.len - result.n], h.buf[result.n..h.len]);
                     h.len -= result.n;
                     if (result.event) |event| return event;
                     continue;
@@ -240,8 +240,7 @@ fn runChecks(init: std.process.Init, checks: []const Check, opts: Options, ident
             };
             vx.finishQueries();
         } else |err| switch (err) {
-            error.NoDeviceAttributes => identity.* = try std.fmt.allocPrint(
-                persistent,
+            error.NoDeviceAttributes => identity.* = try persistent.print(
                 "{s}, passthrough off",
                 .{identity.*},
             ),

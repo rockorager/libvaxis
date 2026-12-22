@@ -122,7 +122,7 @@ fn execvpe(
 ) !noreturn {
     // This implementation is largely copied from std/Io/Threaded.zig
     // (`spawnPosix` + `posixExecv`/`posixExecveat`) and adapted for this PTY fork path.
-    if (std.mem.indexOfScalar(u8, arg0, '/') != null) {
+    if (std.mem.findScalar(u8, arg0, '/') != null) {
         const path_z = try posix.toPosixPath(arg0);
         return std.Io.Threaded.posixExecveat(posix.AT.FDCWD, &path_z, argv, env_block);
     }

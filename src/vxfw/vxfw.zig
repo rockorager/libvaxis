@@ -581,7 +581,7 @@ pub const Surface = struct {
         self.renderClipped(win, focused, &images);
     }
 
-    const RowSet = std.StaticBitSet(256);
+    const RowSet = std.bit_set.Static(256);
 
     /// The screen rows with images drawn so far. Rows wrap at the capacity of RowSet, so a set bit
     /// means that the row may have images.
@@ -959,7 +959,7 @@ test "All widgets have a doctest and refAllDecls test" {
         if (file.kind != .file) continue;
         for (excludes) |ex| if (std.mem.eql(u8, ex, file.name)) continue :outer;
 
-        const container_name = if (std.mem.lastIndexOf(u8, file.name, ".zig")) |idx|
+        const container_name = if (std.mem.findLast(u8, file.name, ".zig")) |idx|
             file.name[0..idx]
         else
             continue;

@@ -471,7 +471,7 @@ const tmux_end = "\x1b\\";
 pub fn writePassthrough(w: *Writer, seq: []const u8) Writer.Error!void {
     try w.writeAll(tmux_start);
     var rest = seq;
-    while (std.mem.indexOfScalar(u8, rest, 0x1b)) |i| {
+    while (std.mem.findScalar(u8, rest, 0x1b)) |i| {
         try w.writeAll(rest[0 .. i + 1]);
         try w.writeByte(0x1b);
         rest = rest[i + 1 ..];
@@ -657,7 +657,7 @@ pub const Reply = struct {
 
     /// The reply's slices point into `body`, so it must outlive the reply
     pub fn parse(body: []const u8) error{InvalidReply}!Reply {
-        const semi = std.mem.indexOfScalar(u8, body, ';') orelse return error.InvalidReply;
+        const semi = std.mem.findScalar(u8, body, ';') orelse return error.InvalidReply;
         const message = body[semi + 1 ..];
         if (message.len == 0) return error.InvalidReply;
 
@@ -675,7 +675,7 @@ pub const Reply = struct {
         if (it.invalid) return error.InvalidReply;
 
         if (!std.mem.eql(u8, message, "OK")) {
-            const colon = std.mem.indexOfScalar(u8, message, ':');
+            const colon = std.mem.findScalar(u8, message, ':');
             const name = message[0 .. colon orelse message.len];
             reply.result = .{ .err = .{
                 .code = code_names.get(name) orelse .unknown,
@@ -899,10 +899,10 @@ test "write: delete" {
                 else => .{},
             };
             var keys_buf: [64]u8 = undefined;
-            var keys = try std.fmt.bufPrint(&keys_buf, "{s}", .{case.keys});
+            var keys = try std.mem.print(&keys_buf, "{s}", .{case.keys});
             if (free) keys[0] = std.ascii.toUpper(keys[0]);
             var expected_buf: [128]u8 = undefined;
-            const expected = try std.fmt.bufPrint(&expected_buf, "\x1b_Ga=d,d={s}\x1b\\", .{keys});
+            const expected = try std.mem.print(&expected_buf, "\x1b_Ga=d,d={s}\x1b\\", .{keys});
             try expectWrite(expected, .{
                 .op = .{ .delete = .{ .target = case.target, .free = free } },
                 .image_id = ids.i,
@@ -972,7 +972,7 @@ fn expectChunks(
         try testing.expect(n < expected_keys.len);
         try testing.expect(std.mem.startsWith(u8, seq, "\x1b_G"));
         const body = seq[3..];
-        const semi = std.mem.indexOfScalar(u8, body, ';');
+        const semi = std.mem.findScalar(u8, body, ';');
         const keys = if (semi) |s| body[0..s] else body;
         const data = if (semi) |s| body[s + 1 ..] else "";
         try testing.expectEqualStrings(expected_keys[n], keys);
@@ -1077,7 +1077,7 @@ test "Reply.parse" {
     };
     for (codes) |c| {
         var buf: [64]u8 = undefined;
-        const body = try std.fmt.bufPrint(&buf, "i=2;{s}:some detail", .{c[0]});
+        const body = try std.mem.print(&buf, "i=2;{s}:some detail", .{c[0]});
         const r = try Reply.parse(body);
         try testing.expectEqual(c[1], r.result.err.code);
         try testing.expectEqualStrings(c[0], r.result.err.name);

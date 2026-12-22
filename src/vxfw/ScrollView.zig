@@ -130,8 +130,9 @@ pub const RowCache = struct {
         self.removed = 0;
         for (self.rows.items[0..removed], 0..) |_, idx| self.set(idx, unknown);
         if (removed > 0) {
-            std.mem.copyForwards(u32, self.rows.items, self.rows.items[removed..]);
-            self.rows.shrinkRetainingCapacity(self.rows.items.len - removed);
+            const kept = self.rows.items.len - removed;
+            @memmove(self.rows.items[0..kept], self.rows.items[removed..]);
+            self.rows.shrinkRetainingCapacity(kept);
             self.dirty = true;
         }
         if (self.inserted > 0) {

@@ -109,7 +109,7 @@ pub fn init(
     }
     // Verify we have an absolute path
     if (opts.initial_working_directory) |pwd| {
-        if (!std.fs.path.isAbsolute(pwd)) return error.InvalidWorkingDirectory;
+        if (!std.Io.Dir.path.isAbsolute(pwd)) return error.InvalidWorkingDirectory;
     }
     const pty = try Pty.init(io);
     errdefer pty.deinit(io);
@@ -317,9 +317,9 @@ fn run(self: *Terminal) void {
 
 fn _run(self: *Terminal) !void {
     var parser: Parser = .{
-        .buf = try .initCapacity(self.allocator, 128),
+        .gpa = self.allocator,
     };
-    defer parser.buf.deinit();
+    defer parser.buf.deinit(self.allocator);
 
     var reader_buf: [4096]u8 = undefined;
     var reader_ = self.reader(&reader_buf);
@@ -723,7 +723,7 @@ fn _run(self: *Terminal) !void {
                 }
             },
             .osc => |osc| {
-                const semicolon = std.mem.indexOfScalar(u8, osc, ';') orelse {
+                const semicolon = std.mem.findScalar(u8, osc, ';') orelse {
                     log.info("unhandled osc: {s}", .{osc});
                     continue;
                 };
@@ -744,7 +744,7 @@ fn _run(self: *Terminal) !void {
                         log.err("osc: {s}", .{osc});
                         self.working_directory.clearRetainingCapacity();
                         const scheme = "file://";
-                        const start = std.mem.indexOfScalarPos(u8, osc, semicolon + 2 + scheme.len + 1, '/') orelse {
+                        const start = std.mem.findScalarPos(u8, osc, semicolon + 2 + scheme.len + 1, '/') orelse {
                             log.info("unknown OSC 7 format: {s}", .{osc});
                             continue;
                         };

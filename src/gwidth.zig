@@ -42,7 +42,7 @@ pub const ClipIterator = struct {
         if (self.stopped) return null;
         const cluster = self.inner.nextGrapheme() orelse return null;
         const text = self.text[cluster.start..cluster.end];
-        if (std.mem.indexOfAny(u8, text, "\r\n") != null) {
+        if (std.mem.findAny(u8, text, "\r\n") != null) {
             self.stopped = true;
             return null;
         }
