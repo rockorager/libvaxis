@@ -75,6 +75,7 @@ pub fn exit(self: *MouseHandler, ctx: *vxfw.EventContext) anyerror!void {
     self.shape_declared = false;
     self.shape_commanded = false;
     for (self.last_hits) |hit| try hit.widget.handleEvent(ctx, .mouse_leave);
+    ctx.consume_event = false;
     ctx.alloc.free(self.last_hits);
     self.last_hits = &.{};
     self.mouse = null;
@@ -127,6 +128,7 @@ fn updateHits(self: *MouseHandler, ctx: *vxfw.EventContext, mouse: vaxis.Mouse) 
     for (hits) |hit| {
         if (!contains(self.last_hits, hit.widget)) try hit.widget.handleEvent(ctx, .mouse_enter);
     }
+    ctx.consume_event = false;
 
     ctx.alloc.free(self.last_hits);
     self.last_hits = hits;
@@ -319,6 +321,57 @@ test "the declared mouse shape becomes a command" {
         try std.testing.expectEqual(1, ctx.cmds.items.len);
         try std.testing.expectEqual(case[1], ctx.cmds.items[0].set_mouse_shape);
     }
+}
+
+test "a consumed mouse_enter or mouse_leave does not stop the next mouse event" {
+    const gpa = std.testing.allocator;
+    const Probe = struct {
+        presses: usize = 0,
+
+        fn widget(self: *@This()) vxfw.Widget {
+            return .{ .userdata = self, .eventHandler = handle, .drawFn = TestWidget.draw };
+        }
+
+        fn handle(ptr: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.Event) anyerror!void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            switch (event) {
+                .mouse_enter, .mouse_leave => ctx.consumeEvent(),
+                .mouse => self.presses += 1,
+                else => {},
+            }
+        }
+    };
+    var parent: Probe = .{};
+    var child: Probe = .{};
+    var children = [_]vxfw.SubSurface{.{ .origin = .{ .row = 0, .col = 0 }, .surface = .{
+        .size = .{ .width = 1, .height = 1 },
+        .widget = child.widget(),
+        .buffer = &.{},
+        .children = &.{},
+    } }};
+    const frame: vxfw.Surface = .{
+        .size = .{ .width = 1, .height = 1 },
+        .widget = parent.widget(),
+        .buffer = &.{},
+        .children = &children,
+    };
+    var ctx: vxfw.EventContext = .{ .io = std.testing.io, .alloc = gpa, .cmds = .empty };
+    defer ctx.cmds.deinit(gpa);
+    var handler: MouseHandler = .init(parent.widget());
+    defer handler.deinit(gpa);
+    try handler.update(&ctx, frame);
+
+    const press: vaxis.Mouse = .{ .col = 0, .row = 0, .button = .left, .mods = .{}, .type = .press };
+    try handler.handleMouse(&ctx, press);
+    try std.testing.expectEqual(1, child.presses);
+    try std.testing.expectEqual(1, parent.presses);
+
+    var without_child = frame;
+    without_child.children = &.{};
+    try handler.update(&ctx, without_child);
+    try std.testing.expect(!ctx.consume_event);
+    try handler.exit(&ctx);
+    try std.testing.expect(!ctx.consume_event);
 }
 
 test "refAllDecls" {
