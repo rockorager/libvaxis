@@ -48,15 +48,15 @@ pub fn main(init: std.process.Init) !void {
         \\░░▀░░▀░▀░▀░▀░▀▀▀░▀▀▀░░░░▀░░▀░▀░▀▀░░▀▀▀░▀▀▀░
     ;
     // ziglint-ignore-end: Z024
-    const title_logo = vaxis.Cell.Segment{
+    const title_logo: vaxis.Cell.Segment = .{
         .text = logo,
         .style = .{},
     };
-    const title_info = vaxis.Cell.Segment{
+    const title_info: vaxis.Cell.Segment = .{
         .text = "===A Demo of the the Vaxis Table Widget!===",
         .style = .{},
     };
-    const title_disclaimer = vaxis.Cell.Segment{
+    const title_disclaimer: vaxis.Cell.Segment = .{
         .text = "(All data is non-sensical & LLM generated.)",
         .style = .{},
     };
@@ -205,7 +205,7 @@ pub fn main(init: std.process.Init) !void {
                 row: []const u8,
                 bg: vaxis.Color,
             };
-            const row_ctx = RowContext{
+            const row_ctx: RowContext = .{
                 .row = try event_alloc.print("Row #: {d}", .{demo_tbl.row}),
                 .bg = demo_tbl.active_bg,
             };

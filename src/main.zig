@@ -43,6 +43,7 @@ pub const Winsize = struct {
 };
 
 /// Initialize a Vaxis application.
+// ziglint-ignore: Z023 -- public parameter order
 pub fn init(io: std.Io, alloc: std.mem.Allocator, env_map: *std.process.Environ.Map, opts: Vaxis.Options) !Vaxis {
     return Vaxis.init(io, alloc, env_map, opts);
 }
@@ -52,6 +53,7 @@ pub fn init(io: std.Io, alloc: std.mem.Allocator, env_map: *std.process.Environ.
 pub const Panic = std.debug.FullPanic(recoverThenPanic);
 
 /// Resets terminal state on a panic, then calls the default zig panic handler
+// ziglint-ignore: Z001 -- public name
 pub fn panic_handler(msg: []const u8, _: ?*std.builtin.StackTrace, ret_addr: ?usize) noreturn {
     recoverThenPanic(msg, ret_addr);
 }
@@ -69,7 +71,9 @@ pub fn recover() void {
             ctlseqs.bp_reset ++
             ctlseqs.rmcup;
 
+        // ziglint-ignore: Z026 -- best effort before a crash
         gty.writer().writeAll(reset) catch {};
+        // ziglint-ignore: Z026 -- best effort before a crash
         gty.writer().flush() catch {};
         gty.deinit();
     }

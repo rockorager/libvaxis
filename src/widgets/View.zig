@@ -9,7 +9,6 @@ const gw = @import("../gwidth.zig");
 
 const Screen = @import("../Screen.zig");
 const Window = @import("../Window.zig");
-const unicode = @import("../unicode.zig");
 const Cell = @import("../Cell.zig");
 
 /// View Allocator
@@ -52,6 +51,7 @@ pub fn window(self: *View) Window {
 /// Deinitialize this View
 pub fn deinit(self: *View) void {
     self.screen.deinit(self.alloc);
+    self.* = undefined;
 }
 
 pub const DrawOptions = struct {

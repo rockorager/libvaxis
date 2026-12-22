@@ -511,7 +511,8 @@ pub const Surface = struct {
     }
 
     pub fn readCell(self: Surface, col: usize, row: usize) vaxis.Cell {
-        assert(col < self.size.width and row < self.size.height);
+        assert(col < self.size.width);
+        assert(row < self.size.height);
         const i = (row * self.size.width) + col;
         assert(i < self.buffer.len);
         return self.buffer[i];
@@ -538,7 +539,8 @@ pub const Surface = struct {
         list: *std.ArrayList(HitResult),
         point: Point,
     ) Allocator.Error!void {
-        assert(point.col < self.size.width and point.row < self.size.height);
+        assert(point.col < self.size.width);
+        assert(point.row < self.size.height);
         // Add this widget to the hit list if it has an event or capture handler
         if (self.widget.eventHandler != null or self.widget.captureHandler != null)
             try list.append(allocator, .{ .local = point, .widget = self.widget });
@@ -556,7 +558,8 @@ pub const Surface = struct {
     /// so an overlay must declare `.default` to hide the shapes below it. Where siblings overlap, the
     /// last one in `children` wins. Asserts that this Surface does contain Point
     pub fn mouseShape(self: Surface, point: Point) ?vaxis.Mouse.Shape {
-        assert(point.col < self.size.width and point.row < self.size.height);
+        assert(point.col < self.size.width);
+        assert(point.row < self.size.height);
         var i = self.children.len;
         while (i > 0) {
             i -= 1;
@@ -883,7 +886,7 @@ test "refAllDecls" {
 }
 
 test "trimHeight keeps visible cursors and supports surfaces without cells" {
-    var surface = Surface.empty(undefined);
+    var surface: Surface = .empty(undefined);
     surface.size = .{ .width = 2, .height = 3 };
     surface.cursor = .{ .row = 1, .col = 0 };
     try testing.expectEqual(surface.cursor, surface.trimHeight(2).cursor);

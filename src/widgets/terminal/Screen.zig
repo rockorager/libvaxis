@@ -96,7 +96,7 @@ csi_u_flags: vaxis.Key.KittyFlags = @bitCast(@as(u5, 0)),
 
 /// sets each cell to the default cell
 pub fn init(alloc: std.mem.Allocator, w: u16, h: u16) !Screen {
-    var screen = Screen{
+    var screen: Screen = .{
         .allocator = alloc,
         .buf = try alloc.alloc(Cell, @as(usize, @intCast(w)) * h),
         .scrolling_region = .{
@@ -135,6 +135,7 @@ pub fn deinit(self: *Screen, alloc: std.mem.Allocator) void {
     }
 
     alloc.free(self.buf);
+    self.* = undefined;
 }
 
 /// copies the visible area to the destination screen
@@ -232,7 +233,7 @@ pub fn index(self: *Screen) !void {
     self.cursor.row += 1;
 }
 
-pub fn sgr(self: *Screen, seq: ansi.CSI) void {
+pub fn sgr(self: *Screen, seq: ansi.Csi) void {
     if (seq.params.len == 0) {
         self.cursor.style = .{};
         return;

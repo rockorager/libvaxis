@@ -10,10 +10,11 @@
 //! otherwise.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const vaxis = @import("vaxis");
 
 comptime {
-    if (@import("builtin").os.tag == .windows) @compileError("conformance suites need a POSIX terminal");
+    if (builtin.os.tag == .windows) @compileError("conformance suites need a POSIX terminal");
 }
 
 pub const Result = union(enum) {

@@ -175,6 +175,7 @@ state: struct {
 } = .{},
 
 /// Initialize Vaxis with runtime options
+// ziglint-ignore: Z023 -- public parameter order
 pub fn init(io: std.Io, alloc: std.mem.Allocator, env_map: *std.process.Environ.Map, opts: Options) !Vaxis {
     return .{
         .io = io,
@@ -193,6 +194,7 @@ pub fn init(io: std.Io, alloc: std.mem.Allocator, env_map: *std.process.Environ.
 /// optional so applications can choose to not free resources when the
 /// application will be exiting anyways
 pub fn deinit(self: *Vaxis, alloc: ?std.mem.Allocator, tty: *std.Io.Writer) void {
+    // ziglint-ignore: Z026 -- best effort while the app exits
     self.resetState(tty) catch {};
     self.clearPendingCopy();
 
@@ -201,20 +203,24 @@ pub fn deinit(self: *Vaxis, alloc: ?std.mem.Allocator, tty: *std.Io.Writer) void
         self.screen_last.deinit(a);
         self.image_tracker.deinit(a);
     }
+    self.* = undefined;
 }
 
 /// resets enabled features, sends cursor to home and clears below cursor
 pub fn resetState(self: *Vaxis, tty: *std.Io.Writer) !void {
     // always show the cursor on state reset
+    // ziglint-ignore: Z026 -- best effort while the app exits
     tty.writeAll(ctlseqs.show_cursor) catch {};
     if (self.state.sync_open) {
         try tty.writeAll(ctlseqs.sync_reset);
         self.state.sync_open = false;
     }
+    // ziglint-ignore: Z026 -- best effort while the app exits
     tty.writeAll(ctlseqs.sgr_reset) catch {};
     if (self.screen.cursor_shape != .default) {
         // In many terminals, `.default` will set to the configured cursor shape. Others, it will
         // change to a blinking block.
+        // ziglint-ignore: Z026 -- best effort while the app exits
         tty.print(ctlseqs.cursor_shape, .{@backingInt(Cell.CursorShape.default)}) catch {};
     }
     if (self.state.kitty_keyboard) {
@@ -1959,7 +1965,8 @@ fn findScroll(self: *Vaxis) ?Shift {
     const known = last_screen.row_hashes_known;
     last_screen.row_hashes_known = false;
     if (height < 4 or width == 0) return null;
-    assert(last_screen.width == width and last_screen.height == height);
+    assert(last_screen.width == width);
+    assert(last_screen.height == height);
     // A row that moved shows text that another row of the last frame showed. Check a few rows for
     // that first, to keep other frames cheap.
     const probes = [_]u16{ 1, height / 4, height / 2, height - height / 4 - 1, height - 2 };
@@ -2937,10 +2944,10 @@ test "clipboard: paste events, reads and writes" {
         .{ .mime = "image/png", .data = &png },
     });
     const written = writer.written();
-    try std.testing.expect(std.mem.startsWith(u8, written, "\x1b]5522;type=write\x1b\\" ++
+    try std.testing.expectStringStartsWith(written, "\x1b]5522;type=write\x1b\\" ++
         "\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;aGk=\x1b\\" ++
-        "\x1b]5522;type=wdata:mime=aW1hZ2UvcG5n;"));
-    try std.testing.expect(std.mem.endsWith(u8, written, "\x1b]5522;type=wdata\x1b\\"));
+        "\x1b]5522;type=wdata:mime=aW1hZ2UvcG5n;");
+    try std.testing.expectStringEndsWith(written, "\x1b]5522;type=wdata\x1b\\");
     try std.testing.expectEqual(5, std.mem.count(u8, written, "\x1b]5522;"));
     try std.testing.expectEqual(2, std.mem.count(u8, written, "mime=aW1hZ2UvcG5n;"));
     writer.clearRetainingCapacity();
@@ -2996,7 +3003,7 @@ test "clipboard: copyToSystemClipboard picks OSC 5522 or OSC 52" {
     // to OSC 52 once.
     vx.caps.clipboard = true;
     try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = .{ .items = items } });
-    try std.testing.expect(std.mem.startsWith(u8, writer.written(), "\x1b]5522;type=write\x1b\\"));
+    try std.testing.expectStringStartsWith(writer.written(), "\x1b]5522;type=write\x1b\\");
     writer.clearRetainingCapacity();
     try vx.handleClipboardWrite(&writer.writer, .denied);
     try std.testing.expectEqualStrings("\x1b]52;c;KipoaSoq\x1b\\", writer.written());
@@ -3053,7 +3060,7 @@ test "clipboard: copyToSystemClipboard picks OSC 5522 or OSC 52" {
 
     // The primary selection, with and without OSC 5522
     try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = .{ .items = items, .location = .primary } });
-    try std.testing.expect(std.mem.startsWith(u8, writer.written(), "\x1b]5522;type=write:loc=primary\x1b\\"));
+    try std.testing.expectStringStartsWith(writer.written(), "\x1b]5522;type=write:loc=primary\x1b\\");
     writer.clearRetainingCapacity();
     try vx.handleClipboardWrite(&writer.writer, .denied);
     vx.caps.clipboard = false;
@@ -3623,7 +3630,7 @@ test "resize: the screen is cleared inside the next frame" {
     writer.clearRetainingCapacity();
     try vx.resize(std.testing.allocator, &writer.writer, .{ .rows = 3, .cols = 3, .x_pixel = 0, .y_pixel = 0 });
     const resized = writer.written();
-    try std.testing.expect(std.mem.startsWith(u8, resized, ctlseqs.sync_set));
+    try std.testing.expectStringStartsWith(resized, ctlseqs.sync_set);
     try std.testing.expect(std.mem.find(u8, resized, ctlseqs.erase_below_cursor) != null);
     try std.testing.expect(std.mem.find(u8, resized, ctlseqs.sync_reset) == null);
 
@@ -3631,7 +3638,7 @@ test "resize: the screen is cleared inside the next frame" {
     // another.
     writer.clearRetainingCapacity();
     try vx.render(&writer.writer);
-    try std.testing.expect(std.mem.endsWith(u8, writer.written(), ctlseqs.sync_reset));
+    try std.testing.expectStringEndsWith(writer.written(), ctlseqs.sync_reset);
     try std.testing.expect(std.mem.find(u8, writer.written(), ctlseqs.sync_set) == null);
 
     // A resize that fails partway still leaves the next render to end it.
@@ -3642,7 +3649,7 @@ test "resize: the screen is cleared inside the next frame" {
     );
     writer.clearRetainingCapacity();
     try vx.render(&writer.writer);
-    try std.testing.expect(std.mem.endsWith(u8, writer.written(), ctlseqs.sync_reset));
+    try std.testing.expectStringEndsWith(writer.written(), ctlseqs.sync_reset);
 
     // Without a render, resetState ends it.
     try vx.resize(std.testing.allocator, &writer.writer, .{ .rows = 4, .cols = 3, .x_pixel = 0, .y_pixel = 0 });
@@ -3785,7 +3792,7 @@ test "transmit: sources and options" {
         .{ .base64 = &long },
         .{ .format = .rgb, .width = 50, .height = 30, .number = 7 },
     );
-    try std.testing.expect(std.mem.startsWith(u8, writer.written(), "\x1b_Gf=24,s=50,v=30,I=7,m=1;"));
+    try std.testing.expectStringStartsWith(writer.written(), "\x1b_Gf=24,s=50,v=30,I=7,m=1;");
     try std.testing.expectEqual(1, std.mem.count(u8, writer.written(), "I=7"));
     try std.testing.expectError(
         error.InvalidImageNumber,
@@ -3872,7 +3879,7 @@ test "transmit: sources and options" {
 fn expectCompressed(alloc: std.mem.Allocator, written: []const u8, keys: []const u8, want: []const u8) !void {
     const header_end = std.mem.findScalar(u8, written, ';').?;
     try std.testing.expectEqualStrings(keys, written[3..header_end]);
-    try std.testing.expect(std.mem.endsWith(u8, written, "\x1b\\"));
+    try std.testing.expectStringEndsWith(written, "\x1b\\");
     const encoded = written[header_end + 1 .. written.len - 2];
     const compressed = try alloc.alloc(u8, try std.base64.standard.Decoder.calcSizeForSlice(encoded));
     defer alloc.free(compressed);
@@ -4707,7 +4714,7 @@ test "batch: images change inside the next render's synchronized update" {
     try vx.render(&writer.interface);
     try std.testing.expectEqual(1, writer.flushes);
     try std.testing.expectEqual(0, std.mem.count(u8, writer.written(), ctlseqs.sync_set));
-    try std.testing.expect(std.mem.endsWith(u8, writer.written(), ctlseqs.sync_reset));
+    try std.testing.expectStringEndsWith(writer.written(), ctlseqs.sync_reset);
     writer.clear();
     try vx.render(&writer.interface);
     try std.testing.expectEqualStrings("", writer.written());
@@ -4736,11 +4743,11 @@ test "batch: images change inside the next render's synchronized update" {
 
     // Each call opens the update by itself
     try vx.animate(&writer.interface, img, .{ .state = .loop }, .{ .batch = true });
-    try std.testing.expect(std.mem.startsWith(u8, writer.written(), ctlseqs.sync_set));
+    try std.testing.expectStringStartsWith(writer.written(), ctlseqs.sync_set);
     try vx.render(&writer.interface);
     writer.clear();
     try vx.composeFrames(&writer.interface, img, .{ .source_frame = 1, .dest_frame = 2 }, .{ .batch = true });
-    try std.testing.expect(std.mem.startsWith(u8, writer.written(), ctlseqs.sync_set));
+    try std.testing.expectStringStartsWith(writer.written(), ctlseqs.sync_set);
     try vx.render(&writer.interface);
     writer.clear();
     try vx.addFrame(
@@ -4750,7 +4757,7 @@ test "batch: images change inside the next render's synchronized update" {
         .{ .base64 = "AAAA" },
         .{ .format = .rgb, .width = 1, .height = 1, .batch = true },
     );
-    try std.testing.expect(std.mem.startsWith(u8, writer.written(), ctlseqs.sync_set));
+    try std.testing.expectStringStartsWith(writer.written(), ctlseqs.sync_set);
 }
 
 test "batch: prettyPrint ends the open synchronized update" {
@@ -4775,7 +4782,7 @@ test "batch: prettyPrint ends the open synchronized update" {
     writer.clear();
 
     try vx.animate(&writer.interface, img, .{ .state = .loop }, .{ .batch = true });
-    try std.testing.expect(std.mem.startsWith(u8, writer.written(), ctlseqs.sync_set));
+    try std.testing.expectStringStartsWith(writer.written(), ctlseqs.sync_set);
 }
 
 /// Collects output and counts flushes
@@ -4795,6 +4802,7 @@ const FlushCounter = struct {
 
     fn deinit(self: *FlushCounter) void {
         self.out.deinit();
+        self.* = undefined;
     }
 
     fn written(self: *FlushCounter) []const u8 {
@@ -4931,7 +4939,7 @@ test "queryTerminalSend: sends graphics queries through tmux" {
         "\x1bPtmux;\x1b\x1b_Ga=q,e=c,i=4294967294\x1b\x1b\\\x1b\\",
     ) != null);
     // The outer terminal's DA1 follows its graphics replies
-    try std.testing.expect(std.mem.endsWith(u8, out, ctlseqs.primary_device_attrs ++ "\x1bPtmux;\x1b\x1b[c\x1b\\"));
+    try std.testing.expectStringEndsWith(out, ctlseqs.primary_device_attrs ++ "\x1bPtmux;\x1b\x1b[c\x1b\\");
 }
 
 test "render: writes spaces for placeholders without graphics" {
@@ -5061,11 +5069,10 @@ test "queryTerminalSend: program status query precedes DA1" {
         "\x1b_Ga=q,d=r,e=d,i=4294967294,x=1,y=1\x1b\\" ++
         "\x1b_Ga=q,e=t,f=8,o=z,i=4294967294,N=1\x1b\\");
     try std.testing.expect(graphics != null);
-    try std.testing.expect(std.mem.endsWith(
-        u8,
+    try std.testing.expectStringEndsWith(
         writer.written(),
         ctlseqs.program_status_query ++ ctlseqs.primary_device_attrs,
-    ));
+    );
 }
 
 /// Decodes the base64 value of `key` from a single OSC 7501 report
@@ -5405,12 +5412,14 @@ test "queryColors: writes every query and flushes once" {
     defer vx.deinit(std.testing.allocator, &sink.writer);
 
     const Counting = struct {
+        const Self = @This();
+
         drains: usize = 0,
         out: *std.Io.Writer,
         writer: std.Io.Writer,
 
         fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
-            const self: *@This() = @fieldParentPtr("writer", w);
+            const self: *Self = @fieldParentPtr("writer", w);
             self.drains += 1;
             try self.out.writeAll(w.buffered());
             w.end = 0;
@@ -5465,12 +5474,14 @@ test "pushTitle and popTitle: save and restore the window title" {
 
     // resetState writes every pop and flushes once
     const Counting = struct {
+        const Self = @This();
+
         drains: usize = 0,
         out: *std.Io.Writer,
         writer: std.Io.Writer,
 
         fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
-            const self: *@This() = @fieldParentPtr("writer", w);
+            const self: *Self = @fieldParentPtr("writer", w);
             self.drains += 1;
             try self.out.writeAll(w.buffered());
             w.end = 0;

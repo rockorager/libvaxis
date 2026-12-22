@@ -27,6 +27,7 @@ pub const Options = struct {
 /// Create an application. We require stable pointers to do the set up, so this will create an App
 /// object on the heap. Call destroy when the app is complete to reset terminal state and release
 /// resources
+// ziglint-ignore: Z023 -- public parameter order
 pub fn init(io: std.Io, allocator: Allocator, env_map: *std.process.Environ.Map, buffer: []u8) !App {
     var tty = try vaxis.Tty.init(io, buffer);
     errdefer tty.deinit();
@@ -48,6 +49,7 @@ pub fn deinit(self: *App) void {
     self.timers.deinit(self.allocator);
     self.vx.deinit(self.allocator, self.tty.writer());
     self.tty.deinit();
+    self.* = undefined;
 }
 
 pub fn run(self: *App, widget: vxfw.Widget, opts: Options) anyerror!void {
@@ -93,7 +95,7 @@ pub fn run(self: *App, widget: vxfw.Widget, opts: Options) anyerror!void {
 
     var mouse_handler: vxfw.MouseHandler = .init(widget);
     defer mouse_handler.deinit(self.allocator);
-    var focus_handler = FocusHandler.init(self.allocator, widget);
+    var focus_handler: FocusHandler = .init(self.allocator, widget);
     try focus_handler.path_to_focused.append(self.allocator, widget);
     defer focus_handler.deinit(self.allocator);
 
@@ -384,6 +386,7 @@ const FocusHandler = struct {
 
     fn deinit(self: *FocusHandler, allocator: Allocator) void {
         self.path_to_focused.deinit(allocator);
+        self.* = undefined;
     }
 
     /// Update the focus list
@@ -478,15 +481,17 @@ const FocusHandler = struct {
 test "a focus request made while handling focus_in is applied" {
     const testing = std.testing;
     const Node = struct {
-        child: ?*@This() = null,
+        const Self = @This();
 
-        fn widget(self: *@This()) Widget {
+        child: ?*Self = null,
+
+        fn widget(self: *Self) Widget {
             return .{ .userdata = self, .eventHandler = handle, .drawFn = draw };
         }
 
         // A container hands the focus it receives to its child.
         fn handle(raw: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.Event) anyerror!void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
+            const self: *Self = @ptrCast(@alignCast(raw));
             try std.testing.expectEqual(vxfw.EventContext.Phase.at_target, ctx.phase);
             try std.testing.expect(!ctx.consume_event);
             ctx.consumeEvent();
@@ -508,7 +513,7 @@ test "a focus request made while handling focus_in is applied" {
     var leaf: Node = .{};
     var screen: Node = .{ .child = &leaf };
     var root: Node = .{};
-    var focus = FocusHandler.init(testing.allocator, root.widget());
+    var focus: FocusHandler = .init(testing.allocator, root.widget());
     defer focus.deinit(testing.allocator);
     var ctx: vxfw.EventContext = .{ .io = testing.io, .alloc = testing.allocator, .cmds = .empty };
     defer ctx.cmds.deinit(testing.allocator);
@@ -545,7 +550,7 @@ test "FocusHandler: a FlexColumn child below the last row keeps focus" {
         .cell_size = .{},
     });
 
-    var handler = FocusHandler.init(std.testing.allocator, column.widget());
+    var handler: FocusHandler = .init(std.testing.allocator, column.widget());
     defer handler.deinit(std.testing.allocator);
     handler.focused_widget = inner.widget();
     try handler.update(std.testing.allocator, surface);
@@ -560,10 +565,12 @@ test "FocusHandler: removed focus falls back to root without calling the removed
         event: std.meta.Tag(vxfw.Event),
     };
     const TestWidget = struct {
+        const Self = @This();
+
         id: u8,
         events: *std.ArrayList(Record),
 
-        fn widget(self: *@This()) Widget {
+        fn widget(self: *Self) Widget {
             return .{
                 .userdata = self,
                 .captureHandler = handle,
@@ -573,7 +580,7 @@ test "FocusHandler: removed focus falls back to root without calling the removed
         }
 
         fn handle(userdata: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.Event) anyerror!void {
-            const self: *@This() = @ptrCast(@alignCast(userdata));
+            const self: *Self = @ptrCast(@alignCast(userdata));
             try self.events.append(ctx.alloc, .{
                 .id = self.id,
                 .phase = ctx.phase,
@@ -599,7 +606,7 @@ test "FocusHandler: removed focus falls back to root without calling the removed
         };
         var surface: vxfw.Surface = .empty(if (different_surface_root) branch.widget() else root.widget());
         surface.children = &children;
-        var handler = FocusHandler.init(testing.allocator, root.widget());
+        var handler: FocusHandler = .init(testing.allocator, root.widget());
         defer handler.deinit(testing.allocator);
         var ctx: vxfw.EventContext = .{
             .io = testing.io,
@@ -665,12 +672,14 @@ test "FocusHandler: removed focus falls back to root without calling the removed
 test "event dispatch unlocks before handlers and yields a continuously replenished queue" {
     const testing = std.testing;
     const TestWidget = struct {
+        const Self = @This();
+
         loop: *EventLoop,
         keys: usize = 0,
         ticks: usize = 0,
 
         fn handle(userdata: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.Event) anyerror!void {
-            const self: *@This() = @ptrCast(@alignCast(userdata));
+            const self: *Self = @ptrCast(@alignCast(userdata));
             switch (event) {
                 .key_press => {
                     // Fail rather than deadlock if dispatch still holds the lock.
@@ -708,7 +717,7 @@ test "event dispatch unlocks before handlers and yields a continuously replenish
     };
     var mouse: vxfw.MouseHandler = .init(widget);
     defer mouse.deinit(testing.allocator);
-    var focus = FocusHandler.init(testing.allocator, widget);
+    var focus: FocusHandler = .init(testing.allocator, widget);
     defer focus.deinit(testing.allocator);
     try focus.path_to_focused.append(testing.allocator, widget);
     var ctx: vxfw.EventContext = .{
@@ -755,7 +764,7 @@ test "terminal EOF quits but other input errors and callback EOF propagate" {
     }.event;
     var mouse: vxfw.MouseHandler = .init(widget);
     defer mouse.deinit(testing.allocator);
-    var focus = FocusHandler.init(testing.allocator, widget);
+    var focus: FocusHandler = .init(testing.allocator, widget);
     defer focus.deinit(testing.allocator);
     try focus.path_to_focused.append(testing.allocator, widget);
     var ctx: vxfw.EventContext = .{ .io = testing.io, .alloc = testing.allocator, .cmds = .empty };
@@ -840,12 +849,14 @@ test "init releases the terminal when Vaxis fails to initialize" {
 test "App: the mouse has the declared shape of the widget under it" {
     const testing = std.testing;
     const Child = struct {
+        const Self = @This();
+
         /// The shape to ask for with a command on each mouse event
         command: ?vaxis.Mouse.Shape = null,
         consume: bool = false,
 
         fn handleEvent(raw: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.Event) anyerror!void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
+            const self: *Self = @ptrCast(@alignCast(raw));
             if (event != .mouse) return;
             if (self.command) |shape| try ctx.setMouseShape(shape);
             if (self.consume) ctx.consumeEvent();
@@ -855,7 +866,7 @@ test "App: the mouse has the declared shape of the widget under it" {
             unreachable;
         }
 
-        fn at(self: *@This(), col: i17, shape: ?vaxis.Mouse.Shape) vxfw.SubSurface {
+        fn at(self: *Self, col: i17, shape: ?vaxis.Mouse.Shape) vxfw.SubSurface {
             return .{ .origin = .{ .row = 0, .col = col }, .surface = .{
                 .size = .{ .width = 1, .height = 1 },
                 .widget = .{
@@ -966,11 +977,13 @@ test "App: the mouse has the declared shape of the widget under it" {
 
 test "App layout returns from zero width and zero height" {
     const Probe = struct {
+        const Self = @This();
+
         cells: vxfw.Size = .{},
         placeholders: bool = false,
 
         fn draw(raw: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
-            const self: *@This() = @ptrCast(@alignCast(raw));
+            const self: *Self = @ptrCast(@alignCast(raw));
             self.cells = ctx.cell_size;
             self.placeholders = ctx.image_placeholders;
             return vxfw.Surface.init(ctx.arena, .{ .userdata = self, .drawFn = draw }, ctx.max.size());

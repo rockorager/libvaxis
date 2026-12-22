@@ -97,6 +97,7 @@ event_text: ?[]u8 = null,
 /// screen
 pub fn init(
     io: std.Io,
+    // ziglint-ignore: Z023 -- public parameter order
     allocator: std.mem.Allocator,
     argv: []const []const u8,
     env: *const std.process.Environ.Map,
@@ -164,8 +165,9 @@ pub fn deinit(self: *Terminal) void {
     self.cmd.kill();
     if (self.thread) |*thread| {
         // write an EOT into the tty to trigger a read on our thread
-        const EOT = "\x04";
-        self.pty.tty.writeStreamingAll(self.io, EOT) catch {};
+        const eot = "\x04";
+        // ziglint-ignore: Z026 -- the write only wakes the read thread
+        self.pty.tty.writeStreamingAll(self.io, eot) catch {};
         thread.await(self.io);
         self.thread = null;
     }
@@ -180,6 +182,7 @@ pub fn deinit(self: *Terminal) void {
     self.tab_stops.deinit(self.allocator);
     self.title.deinit(self.allocator);
     self.working_directory.deinit(self.allocator);
+    self.* = undefined;
 }
 
 pub fn spawn(self: *Terminal) !void {
@@ -302,6 +305,7 @@ pub fn update(self: *Terminal, event: InputEvent) !void {
     }
 }
 
+// ziglint-ignore: Z001 -- public name
 pub fn get_pty_writer(self: *Terminal) *std.Io.Writer {
     return &self.pty_writer.interface;
 }
@@ -312,10 +316,11 @@ fn reader(self: *const Terminal, buf: []u8) std.Io.File.Reader {
 
 /// process the output from the command on the pty
 fn run(self: *Terminal) void {
-    self._run() catch {};
+    // ziglint-ignore: Z026 -- the read thread ends when the pty closes
+    self.runParser() catch {};
 }
 
-fn _run(self: *Terminal) !void {
+fn runParser(self: *Terminal) !void {
     var parser: Parser = .{
         .gpa = self.allocator,
     };

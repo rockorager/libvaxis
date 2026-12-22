@@ -19,6 +19,7 @@ env_map: *const std.process.Environ.Map,
 
 pty: Pty,
 
+// ziglint-ignore: Z023 -- public parameter order
 pub fn spawn(self: *Command, io: std.Io, allocator: std.mem.Allocator) !void {
     var arena_allocator = std.heap.ArenaAllocator.init(allocator);
     defer arena_allocator.deinit();
@@ -61,6 +62,7 @@ pub fn spawn(self: *Command, io: std.Io, allocator: std.mem.Allocator) !void {
         }
 
         // exec
+        // ziglint-ignore: Z026 -- the child exits below when exec fails
         execvpe(argv_block.ptr, env_block, self.argv[0], path) catch {};
         exitChild(127);
     }
@@ -70,7 +72,7 @@ pub fn spawn(self: *Command, io: std.Io, allocator: std.mem.Allocator) !void {
 
     if (!Terminal.global_sigchild_installed) {
         Terminal.global_sigchild_installed = true;
-        var act = posix.Sigaction{
+        var act: posix.Sigaction = .{
             .handler = .{ .handler = handleSigChild },
             .mask = switch (builtin.os.tag) {
                 .macos => 0,
@@ -96,11 +98,13 @@ fn handleSigChild(_: posix.SIG) callconv(.c) void {
     Terminal.global_vt_mutex.lock(Terminal.global_io) catch return;
     defer Terminal.global_vt_mutex.unlock(Terminal.global_io);
     var vt = Terminal.global_vts.get(pid) orelse return;
+    // ziglint-ignore: Z026 -- the queue is closed
     vt.event_queue.push(.exited) catch {};
 }
 
 pub fn kill(self: *Command) void {
     if (self.pid) |pid| {
+        // ziglint-ignore: Z026 -- the child may have exited
         posix.kill(pid, posix.SIG.TERM) catch {};
         self.pid = null;
     }

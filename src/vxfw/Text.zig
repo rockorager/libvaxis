@@ -156,7 +156,7 @@ fn layout(self: Text, ctx: vxfw.DrawContext) Allocator.Error!Layout {
     var lines: std.ArrayList(SoftwrapIterator.Line) = .empty;
     var max_width: u16 = ctx.min.width;
     if (self.softwrap) {
-        var iter = SoftwrapIterator.init(self.text, ctx);
+        var iter: SoftwrapIterator = .init(self.text, ctx);
         while (!ctx.max.outsideHeight(@intCast(lines.items.len))) {
             const line = iter.next() orelse break;
             try lines.append(ctx.arena, line);
@@ -203,19 +203,19 @@ pub const LineIterator = struct {
         };
 
         self.index = end;
-        self.consumeCR();
-        self.consumeLF();
+        self.consumeCr();
+        self.consumeLf();
         return self.buf[start..end];
     }
 
     // consumes a \n byte
-    fn consumeLF(self: *LineIterator) void {
+    fn consumeLf(self: *LineIterator) void {
         if (self.index >= self.buf.len) return;
         if (self.buf[self.index] == '\n') self.index += 1;
     }
 
     // consumes a \r byte
-    fn consumeCR(self: *LineIterator) void {
+    fn consumeCr(self: *LineIterator) void {
         if (self.index >= self.buf.len) return;
         if (self.buf[self.index] == '\r') self.index += 1;
     }
@@ -300,13 +300,13 @@ pub const SoftwrapIterator = struct {
     }
 
     // consumes a \n byte
-    fn consumeLF(self: *SoftwrapIterator) void {
+    fn consumeLf(self: *SoftwrapIterator) void {
         if (self.index >= self.buf.len) return;
         if (self.buf[self.index] == '\n') self.index += 1;
     }
 
     // consumes a \r byte
-    fn consumeCR(self: *SoftwrapIterator) void {
+    fn consumeCr(self: *SoftwrapIterator) void {
         if (self.index >= self.buf.len) return;
         if (self.buf[self.index] == '\r') self.index += 1;
     }
@@ -323,7 +323,7 @@ test "SoftwrapIterator: LF breaks" {
         .arena = arena.allocator(),
         .cell_size = .{ .width = 10, .height = 20 },
     };
-    var iter = SoftwrapIterator.init("Hello, \n world", ctx);
+    var iter: SoftwrapIterator = .init("Hello, \n world", ctx);
     const first = iter.next();
     try std.testing.expect(first != null);
     try std.testing.expectEqualStrings("Hello,", first.?.bytes);
@@ -349,7 +349,7 @@ test "SoftwrapIterator: soft breaks that fit" {
         .arena = arena.allocator(),
         .cell_size = .{ .width = 10, .height = 20 },
     };
-    var iter = SoftwrapIterator.init("Hello, \nworld", ctx);
+    var iter: SoftwrapIterator = .init("Hello, \nworld", ctx);
     const first = iter.next();
     try std.testing.expect(first != null);
     try std.testing.expectEqualStrings("Hello,", first.?.bytes);
@@ -375,12 +375,12 @@ test "SoftwrapIterator: a word that fills the width" {
         .arena = arena.allocator(),
         .cell_size = .{ .width = 10, .height = 20 },
     };
-    var iter = SoftwrapIterator.init("ab cd", ctx);
+    var iter: SoftwrapIterator = .init("ab cd", ctx);
     try std.testing.expectEqualStrings("ab", iter.next().?.bytes);
     try std.testing.expectEqualStrings("cd", iter.next().?.bytes);
     try std.testing.expect(iter.next() == null);
 
-    var tabs = SoftwrapIterator.init("x\t\t\ta", ctx.withConstraints(ctx.min, .{ .width = 1, .height = 10 }));
+    var tabs: SoftwrapIterator = .init("x\t\t\ta", ctx.withConstraints(ctx.min, .{ .width = 1, .height = 10 }));
     try std.testing.expectEqualStrings("x", tabs.next().?.bytes);
     try std.testing.expectEqualStrings("a", tabs.next().?.bytes);
     try std.testing.expect(tabs.next() == null);
@@ -397,7 +397,7 @@ test "SoftwrapIterator: soft breaks that are longer than width" {
         .arena = arena.allocator(),
         .cell_size = .{ .width = 10, .height = 20 },
     };
-    var iter = SoftwrapIterator.init("very-long-word \nworld", ctx);
+    var iter: SoftwrapIterator = .init("very-long-word \nworld", ctx);
     const first = iter.next();
     try std.testing.expect(first != null);
     try std.testing.expectEqualStrings("very-l", first.?.bytes);
@@ -433,7 +433,7 @@ test "SoftwrapIterator: soft breaks with leading spaces" {
         .arena = arena.allocator(),
         .cell_size = .{ .width = 10, .height = 20 },
     };
-    var iter = SoftwrapIterator.init("Hello,        \n world", ctx);
+    var iter: SoftwrapIterator = .init("Hello,        \n world", ctx);
     const first = iter.next();
     try std.testing.expect(first != null);
     try std.testing.expectEqualStrings("Hello,", first.?.bytes);

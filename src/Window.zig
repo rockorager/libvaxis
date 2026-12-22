@@ -41,7 +41,7 @@ fn initChild(
     const width: u16 = maybe_width orelse max_width;
     const height: u16 = maybe_height orelse max_height;
 
-    return Window{
+    return .{
         .x_off = x_off + self.x_off,
         .y_off = y_off + self.y_off,
         .parent_x_off = @min(self.parent_x_off + x_off, 0),
@@ -615,7 +615,7 @@ test "Window replaceDefaultColors" {
 }
 
 test "Window size set" {
-    var parent = Window{
+    var parent: Window = .{
         .x_off = 0,
         .y_off = 0,
         .parent_x_off = 0,
@@ -631,7 +631,7 @@ test "Window size set" {
 }
 
 test "Window size set too big" {
-    var parent = Window{
+    var parent: Window = .{
         .x_off = 0,
         .y_off = 0,
         .parent_x_off = 0,
@@ -647,7 +647,7 @@ test "Window size set too big" {
 }
 
 test "Window size set too big with offset" {
-    var parent = Window{
+    var parent: Window = .{
         .x_off = 0,
         .y_off = 0,
         .parent_x_off = 0,
@@ -663,7 +663,7 @@ test "Window size set too big with offset" {
 }
 
 test "Window size nested offsets" {
-    var parent = Window{
+    var parent: Window = .{
         .x_off = 1,
         .y_off = 1,
         .parent_x_off = 0,
@@ -679,7 +679,7 @@ test "Window size nested offsets" {
 }
 
 test "Window offsets" {
-    var parent = Window{
+    var parent: Window = .{
         .x_off = 0,
         .y_off = 0,
         .parent_x_off = 0,
@@ -957,19 +957,19 @@ const LineIterator = struct {
         };
 
         self.index = end;
-        self.consumeCR();
-        self.consumeLF();
+        self.consumeCr();
+        self.consumeLf();
         return self.buf[start..end];
     }
 
     // consumes a \n byte
-    fn consumeLF(self: *LineIterator) void {
+    fn consumeLf(self: *LineIterator) void {
         if (self.index >= self.buf.len) return;
         if (self.buf[self.index] == '\n') self.index += 1;
     }
 
     // consumes a \r byte
-    fn consumeCR(self: *LineIterator) void {
+    fn consumeCr(self: *LineIterator) void {
         if (self.index >= self.buf.len) return;
         if (self.buf[self.index] == '\r') self.index += 1;
     }

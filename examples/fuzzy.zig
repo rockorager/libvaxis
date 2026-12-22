@@ -139,7 +139,7 @@ const Model = struct {
         self.filtered.clearAndFree(arena);
         _ = self.arena.reset(.free_all);
 
-        const hasUpper = for (str) |b| {
+        const has_upper = for (str) |b| {
             if (std.ascii.isUpper(b)) break true;
         } else false;
 
@@ -147,7 +147,7 @@ const Model = struct {
         // If our input is only lowercase, we convert the line to lowercase
         // Iterate the input graphemes, looking for them _in order_ in the line
         outer: for (self.list.items) |item| {
-            const tgt = if (hasUpper)
+            const tgt = if (has_upper)
                 item.text
             else
                 try toLower(arena, item.text);

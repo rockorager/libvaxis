@@ -200,7 +200,7 @@ pub fn draw(self: Image, win: Window, opts: DrawOptions) !void {
         },
     }
     if (opts.placeholder or win.screen.image_placeholders) return self.drawPlaceholder(win, p_opts);
-    const p = Placement{
+    const p: Placement = .{
         .img_id = self.id,
         .options = p_opts,
     };

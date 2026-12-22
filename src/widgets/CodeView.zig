@@ -3,6 +3,8 @@ const vaxis = @import("../main.zig");
 const ScrollView = vaxis.widgets.ScrollView;
 const LineNumbers = vaxis.widgets.LineNumbers;
 
+const CodeView = @This();
+
 pub const DrawOptions = struct {
     highlighted_line: u16 = 0,
     draw_line_numbers: bool = true,
@@ -21,11 +23,11 @@ indentation_cell: vaxis.Cell = .{
     .style = .{ .dim = true },
 },
 
-pub fn input(self: *@This(), key: vaxis.Key) void {
+pub fn input(self: *CodeView, key: vaxis.Key) void {
     self.scroll_view.input(key);
 }
 
-pub fn draw(self: *@This(), win: vaxis.Window, buffer: Buffer, opts: DrawOptions) void {
+pub fn draw(self: *CodeView, win: vaxis.Window, buffer: Buffer, opts: DrawOptions) void {
     const pad_left: u16 = if (opts.draw_line_numbers) LineNumbers.numDigits(buffer.rows) +| 1 else 0;
     self.scroll_view.draw(win, .{
         .cols = buffer.cols + pad_left,
@@ -46,7 +48,7 @@ pub fn draw(self: *@This(), win: vaxis.Window, buffer: Buffer, opts: DrawOptions
     self.drawCode(win.child(.{ .x_off = pad_left }), buffer, opts);
 }
 
-fn drawCode(self: *@This(), win: vaxis.Window, buffer: Buffer, opts: DrawOptions) void {
+fn drawCode(self: *CodeView, win: vaxis.Window, buffer: Buffer, opts: DrawOptions) void {
     const Pos = struct { x: usize = 0, y: usize = 0 };
     var pos: Pos = .{};
     var byte_index: usize = 0;

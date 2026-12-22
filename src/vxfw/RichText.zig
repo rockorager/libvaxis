@@ -540,6 +540,7 @@ pub const SoftwrapIterator = struct {
 
     fn deinit(self: *SoftwrapIterator) void {
         self.arena.deinit();
+        self.* = undefined;
     }
 
     fn cell(self: *const SoftwrapIterator, unit: Unit) vaxis.Cell {

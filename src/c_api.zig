@@ -6,7 +6,9 @@
 //! Functions are plain callconv(.c) fns so they can be called from tests;
 //! the comptime block below exports each one with a vaxis_ prefix.
 const std = @import("std");
+const build_options = @import("build_options");
 const builtin = @import("builtin");
+const root = @import("root");
 const vaxis = @import("vaxis");
 
 const Color = vaxis.Color;
@@ -81,6 +83,7 @@ const AllocatorState = struct {
     }
 };
 
+// ziglint-ignore-start: Z001 Z012 -- exported C names and opaque handles
 pub fn alloc(custom: ?*const CAllocator, len: usize) callconv(.c) ?[*]u8 {
     if (len == 0) return null;
     const memory = allocatorFrom(custom).alloc(u8, len) catch return null;
@@ -94,9 +97,10 @@ pub fn free(custom: ?*const CAllocator, ptr: ?[*]u8, len: usize) callconv(.c) vo
 comptime {
     // Export every public function as vaxis_<name>, but only when building
     // the C library, not when imported as a Zig module.
-    if (@import("root") == @This()) {
-        for (@typeInfo(@This()).@"struct".decl_names) |name| {
-            const field = @field(@This(), name);
+    const CApi = @This();
+    if (root == CApi) {
+        for (@typeInfo(CApi).@"struct".decl_names) |name| {
+            const field = @field(CApi, name);
             if (@typeInfo(@TypeOf(field)) == .@"fn") {
                 @export(&field, .{ .name = "vaxis_" ++ name });
             }
@@ -229,6 +233,7 @@ const GraphemeStore = struct {
 
     fn deinit(self: *GraphemeStore) void {
         self.arena.deinit();
+        self.* = undefined;
     }
 
     fn reset(self: *GraphemeStore, allocator: std.mem.Allocator) void {
@@ -248,7 +253,7 @@ const GraphemeStore = struct {
     /// used periodically to bound garbage from overwritten cells.
     fn compact(self: *GraphemeStore, screen: *Screen) error{OutOfMemory}!void {
         const allocator = self.arena.child_allocator;
-        var next = GraphemeStore.init(allocator);
+        var next: GraphemeStore = .init(allocator);
         errdefer next.deinit();
         const copies = try allocator.alloc([]const u8, screen.buf.len);
         defer allocator.free(copies);
@@ -2004,8 +2009,9 @@ pub fn key_from_name(name: ?[*]const u8, name_len: usize) callconv(.c) u32 {
 
 pub fn version() callconv(.c) [*:0]const u8 {
     // single-sourced from build.zig.zon
-    return std.fmt.comptimePrint("{s}", .{@import("build_options").version});
+    return std.fmt.comptimePrint("{s}", .{build_options.version});
 }
+// ziglint-ignore-end: Z001 Z012
 
 fn convertEvent(p: *CParser, event: vaxis.Event) void {
     // the tag mapping is comptime-checked: a vaxis.Event variant without a

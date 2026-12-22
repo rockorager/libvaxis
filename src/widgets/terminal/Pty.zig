@@ -37,13 +37,13 @@ pub fn deinit(self: Pty, io: std.Io) void {
 
 /// sets the size of the pty
 pub fn setSize(self: Pty, ws: Winsize) !void {
-    const _ws: posix.winsize = .{
+    const winsize: posix.winsize = .{
         .row = @truncate(ws.rows),
         .col = @truncate(ws.cols),
         .xpixel = @truncate(ws.x_pixel),
         .ypixel = @truncate(ws.y_pixel),
     };
-    if (!control(self.pty.handle, T.IOCSWINSZ, @intFromPtr(&_ws))) return error.SetWinsizeError;
+    if (!control(self.pty.handle, T.IOCSWINSZ, @intFromPtr(&winsize))) return error.SetWinsizeError;
 }
 
 fn openPtyLinux(io: std.Io) !Pty {

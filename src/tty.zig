@@ -113,7 +113,7 @@ pub const PosixTty = struct {
     }
 
     fn installSignalHandler() void {
-        var act = posix.Sigaction{
+        var act: posix.Sigaction = .{
             .handler = .{ .handler = PosixTty.handleWinch },
             .mask = switch (builtin.os.tag) {
                 .macos => 0,
@@ -128,7 +128,7 @@ pub const PosixTty = struct {
     fn resetSignalHandlerLocked() void {
         if (!handler_installed) return;
         handler_installed = false;
-        var act = posix.Sigaction{
+        var act: posix.Sigaction = .{
             .handler = .{ .handler = posix.SIG.DFL },
             .mask = switch (builtin.os.tag) {
                 .macos => 0,
@@ -144,7 +144,7 @@ pub const PosixTty = struct {
     }
 
     pub fn read(self: *const PosixTty, buf: []u8) !usize {
-        return try self.fd.readStreaming(self.io, &.{buf});
+        return self.fd.readStreaming(self.io, &.{buf});
     }
 
     /// Install a signal handler for winsize. A maximum of 8 handlers may be
@@ -317,7 +317,7 @@ pub const PosixTty = struct {
 
     /// Get the window size from the kernel
     pub fn getWinsize(self: *PosixTty) !Winsize {
-        var winsize = posix.winsize{
+        var winsize: posix.winsize = .{
             .row = 0,
             .col = 0,
             .xpixel = 0,
@@ -326,7 +326,7 @@ pub const PosixTty = struct {
 
         const err = posix.system.ioctl(self.fd.handle, posix.T.IOCGWINSZ, @intFromPtr(&winsize));
         if (posix.errno(err) == .SUCCESS)
-            return Winsize{
+            return .{
                 .rows = winsize.row,
                 .cols = winsize.col,
                 .x_pixel = winsize.xpixel,
@@ -424,15 +424,19 @@ pub const WindowsTty = struct {
 
     pub fn deinit(self: WindowsTty) void {
         var output: std.Io.File.Writer = .initStreaming(self.tty_writer.file, self.tty_writer.io, &.{});
+        // ziglint-ignore: Z026 -- best effort while the terminal is restored
         output.interface.writeAll("\x1b[?9001l") catch {};
         _ = SetConsoleOutputCP(self.initial_codepage);
+        // ziglint-ignore: Z026 -- best effort while the terminal is restored
         setConsoleMode(self.stdin, self.initial_input_mode) catch {};
+        // ziglint-ignore: Z026 -- best effort while the terminal is restored
         setConsoleMode(self.stdout, self.initial_output_mode) catch {};
         windows.CloseHandle(self.input_stop);
         windows.CloseHandle(self.stdin);
         windows.CloseHandle(self.stdout);
     }
 
+    // ziglint-ignore-start: Z032 -- Windows API names
     pub const CONSOLE_MODE_INPUT = packed struct(u32) {
         PROCESSED_INPUT: u1 = 0,
         LINE_INPUT: u1 = 0,
@@ -455,6 +459,7 @@ pub const WindowsTty = struct {
         ENABLE_LVB_GRID_WORLDWIDE: u1 = 0,
         _: u27 = 0,
     };
+    // ziglint-ignore-end: Z032
 
     pub fn getConsoleMode(comptime T: type, handle: windows.HANDLE) !T {
         var mode: u32 = undefined;
@@ -569,6 +574,7 @@ pub const WindowsTty = struct {
         };
     }
 
+    // ziglint-ignore-start: Z032 -- Windows API names
     pub const SMALL_RECT = extern struct {
         Left: windows.SHORT,
         Top: windows.SHORT,
@@ -588,6 +594,7 @@ pub const WindowsTty = struct {
         srWindow: SMALL_RECT,
         dwMaximumWindowSize: COORD,
     };
+    // ziglint-ignore-end: Z032
 
     /// Whether the input may still become a win32-input-mode record, which
     /// must arrive whole before the parser sees it.
@@ -974,12 +981,12 @@ pub const WindowsTty = struct {
         const alt: u32 = left_alt | right_alt;
         const ctrl: u32 = left_ctrl | right_ctrl;
 
-        const altGr = (mods & right_alt > 0) and (mods & left_ctrl > 0);
+        const alt_gr = (mods & right_alt > 0) and (mods & left_ctrl > 0);
 
         return .{
             .shift = mods & shift > 0,
-            .alt = if (altGr) mods & left_alt > 0 else mods & alt > 0,
-            .ctrl = if (altGr) mods & right_ctrl > 0 else mods & ctrl > 0,
+            .alt = if (alt_gr) mods & left_alt > 0 else mods & alt > 0,
+            .ctrl = if (alt_gr) mods & right_ctrl > 0 else mods & ctrl > 0,
             .caps_lock = mods & caps > 0,
             .num_lock = mods & num_lock > 0,
         };
@@ -1009,6 +1016,7 @@ pub const WindowsTty = struct {
         AsciiChar: windows.CHAR,
     };
 
+    // ziglint-ignore-start: Z032 -- Windows API names
     pub const KEY_EVENT_RECORD = extern struct {
         bKeyDown: windows.BOOL,
         wRepeatCount: windows.WORD,
@@ -1061,6 +1069,7 @@ pub const WindowsTty = struct {
     };
 
     pub const PINPUT_RECORD = *INPUT_RECORD;
+    // ziglint-ignore-end: Z032
 
     extern "kernel32" fn CreateEventW(
         ?*windows.SECURITY_ATTRIBUTES,
@@ -1100,6 +1109,7 @@ pub const WindowsTty = struct {
 
 pub const TestTty = switch (builtin.os.tag) {
     .linux => struct {
+        const Self = @This();
         const linux = std.os.linux;
         /// Used for API compat
         fd: posix.fd_t,
@@ -1113,7 +1123,7 @@ pub const TestTty = switch (builtin.os.tag) {
         };
 
         /// Initializes a TestTty.
-        pub fn init(_: std.Io, buffer: []u8) !@This() {
+        pub fn init(_: std.Io, buffer: []u8) !Self {
             _ = buffer;
 
             const list = try std.testing.allocator.create(std.Io.Writer.Allocating);
@@ -1132,23 +1142,23 @@ pub const TestTty = switch (builtin.os.tag) {
             };
         }
 
-        pub fn deinit(self: *@This()) void {
+        pub fn deinit(self: *Self) void {
             _ = linux.close(self.pipe_read);
             _ = linux.close(self.pipe_write);
             self.tty_writer.deinit();
             std.testing.allocator.destroy(self.tty_writer);
         }
 
-        pub fn writer(self: *@This()) *std.Io.Writer {
+        pub fn writer(self: *Self) *std.Io.Writer {
             return &self.tty_writer.writer;
         }
 
-        pub fn read(self: *const @This(), buf: []u8) !usize {
+        pub fn read(self: *const Self, buf: []u8) !usize {
             return posix.read(self.fd, buf);
         }
 
         /// Get the window size from the kernel
-        pub fn getWinsize(_: *@This()) !Winsize {
+        pub fn getWinsize(_: *Self) !Winsize {
             return .{
                 .rows = 40,
                 .cols = 80,
@@ -1158,7 +1168,7 @@ pub const TestTty = switch (builtin.os.tag) {
         }
 
         /// Implemented for the Windows API
-        pub fn nextEvent(_: *@This(), _: *Parser, _: ?std.mem.Allocator) !Event {
+        pub fn nextEvent(_: *Self, _: *Parser, _: ?std.mem.Allocator) !Event {
             return error.SkipZigTest;
         }
 
@@ -1167,6 +1177,7 @@ pub const TestTty = switch (builtin.os.tag) {
         }
     },
     else => struct {
+        const Self = @This();
         d: std.Io.Writer.Discarding,
 
         pub const SignalHandler = struct {
@@ -1174,19 +1185,19 @@ pub const TestTty = switch (builtin.os.tag) {
             callback: *const fn (context: *anyopaque) void,
         };
 
-        pub fn init(_: std.Io, buf: []u8) !@This() {
+        pub fn init(_: std.Io, buf: []u8) !Self {
             return .{
                 .d = .init(buf),
             };
         }
 
-        pub fn deinit(_: *const @This()) void {}
+        pub fn deinit(_: *const Self) void {}
 
-        pub fn writer(self: *@This()) *std.Io.Writer {
+        pub fn writer(self: *Self) *std.Io.Writer {
             return &self.d.writer;
         }
 
-        pub fn getWinsize(_: *@This()) !Winsize {
+        pub fn getWinsize(_: *Self) !Winsize {
             return .{
                 .rows = 40,
                 .cols = 80,
@@ -1196,7 +1207,7 @@ pub const TestTty = switch (builtin.os.tag) {
         }
 
         /// Implemented for the Windows API
-        pub fn nextEvent(_: *@This(), _: *Parser, _: ?std.mem.Allocator) !Event {
+        pub fn nextEvent(_: *Self, _: *Parser, _: ?std.mem.Allocator) !Event {
             return error.SkipZigTest;
         }
 
@@ -1240,18 +1251,23 @@ const WindowsInputTest = struct {
     },
     parser: Parser = .{},
 
-    fn expectSequence(self: *@This(), input: []const u16, expected: ?Event) !void {
+    fn expectSequence(self: *WindowsInputTest, input: []const u16, expected: ?Event) !void {
         try self.expectSequenceWith(input, expected, null);
     }
 
-    fn expectSequenceWith(self: *@This(), input: []const u16, expected: ?Event, alloc: ?std.mem.Allocator) !void {
+    fn expectSequenceWith(
+        self: *WindowsInputTest,
+        input: []const u16,
+        expected: ?Event,
+        alloc: ?std.mem.Allocator,
+    ) !void {
         for (input, 0..) |unit, i| {
             const event = try self.feed(unit, alloc);
             try std.testing.expectEqualDeep(if (i == input.len - 1) expected else null, event);
         }
     }
 
-    fn feed(self: *@This(), unit: u16, alloc: ?std.mem.Allocator) !?Event {
+    fn feed(self: *WindowsInputTest, unit: u16, alloc: ?std.mem.Allocator) !?Event {
         const record: WindowsTty.INPUT_RECORD = .{
             .EventType = 0x0001,
             .Event = .{ .KeyEvent = .{
@@ -1263,7 +1279,7 @@ const WindowsInputTest = struct {
                 .dwControlKeyState = 0,
             } },
         };
-        return try self.tty.eventFromRecord(&record, &self.tty.event_state, &self.parser, alloc);
+        return self.tty.eventFromRecord(&record, &self.tty.event_state, &self.parser, alloc);
     }
 };
 

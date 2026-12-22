@@ -5,6 +5,7 @@ const assert = std.debug.assert;
 
 const Allocator = std.mem.Allocator;
 
+const Text = @import("Text.zig");
 const vxfw = @import("vxfw.zig");
 
 const ScrollView = @This();
@@ -851,7 +852,6 @@ const SliceBuilder = struct {
 
 test ScrollView {
     // Create child widgets
-    const Text = @import("Text.zig");
     const abc: Text = .{ .text = "abc\n  def\n  ghi" };
     const def: Text = .{ .text = "def" };
     const ghi: Text = .{ .text = "ghi" };
@@ -1259,7 +1259,6 @@ test ScrollView {
 // Ghostty has high precision scrolling and sends a lot of wheel events for each tick
 test "ScrollView: uneven scroll" {
     // Create child widgets
-    const Text = @import("Text.zig");
     const zero: Text = .{ .text = "0" };
     const one: Text = .{ .text = "1" };
     const two: Text = .{ .text = "2" };
@@ -1355,13 +1354,14 @@ test "ScrollView: uneven scroll" {
 }
 
 test "ScrollView: demand" {
-    const Text = @import("Text.zig");
     const Rows = struct {
+        const Self = @This();
+
         text: Text = .{ .text = "x" },
         count: u32,
 
         fn build(ptr: *const anyopaque, idx: usize, _: usize) ?vxfw.Widget {
-            const self: *const @This() = @ptrCast(@alignCast(ptr));
+            const self: *const Self = @ptrCast(@alignCast(ptr));
             if (idx >= self.count) return null;
             return self.text.widget();
         }
@@ -1443,32 +1443,35 @@ test "ScrollView: row cache records drawn rows and estimates the rest" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     vxfw.DrawContext.init(.unicode);
-    const Text = @import("Text.zig");
 
     const Counted = struct {
+        const Self = @This();
+
         text: Text,
         measures: *u32,
 
-        fn widget(self: *const @This()) vxfw.Widget {
+        fn widget(self: *const Self) vxfw.Widget {
             return .{ .userdata = @constCast(self), .drawFn = drawText, .measureFn = measureText };
         }
 
         fn drawText(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
-            const self: *const @This() = @ptrCast(@alignCast(ptr));
+            const self: *const Self = @ptrCast(@alignCast(ptr));
             return self.text.draw(ctx);
         }
 
         fn measureText(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Size {
-            const self: *const @This() = @ptrCast(@alignCast(ptr));
+            const self: *const Self = @ptrCast(@alignCast(ptr));
             self.measures.* += 1;
             return self.text.measure(ctx);
         }
     };
     const Items = struct {
+        const Self = @This();
+
         items: std.ArrayList(Counted) = .empty,
 
         fn build(ptr: *const anyopaque, idx: usize, _: usize) ?vxfw.Widget {
-            const self: *const @This() = @ptrCast(@alignCast(ptr));
+            const self: *const Self = @ptrCast(@alignCast(ptr));
             if (idx >= self.items.items.len) return null;
             return self.items.items[idx].widget();
         }

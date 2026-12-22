@@ -103,7 +103,7 @@ pub fn init(gpa: std.mem.Allocator, w: u16, h: u16) !InternalScreen {
     errdefer gpa.destroy(arena);
     arena.* = .init(gpa);
     errdefer arena.deinit();
-    var screen = InternalScreen{
+    var screen: InternalScreen = .{
         .arena = arena,
         .buf = try arena.allocator().alloc(InternalCell, @as(usize, @intCast(w)) * h),
         .spare_row = try arena.allocator().alloc(InternalCell, w),
@@ -135,7 +135,8 @@ pub fn scrollRows(self: *InternalScreen, top: u16, bottom: u16, n: i32) void {
     const width: usize = self.width;
     const region = self.buf[top * width .. (@as(usize, bottom) + 1) * width];
     const rows = @as(usize, bottom) - top + 1;
-    assert(n != 0 and @abs(n) < rows);
+    assert(n != 0);
+    assert(@abs(n) < rows);
     const shift: usize = if (n > 0) @intCast(n) else rows - @abs(n);
     // Each cycle moves rows to the row `shift` above them, wrapping around.
     const spare = self.spare_row;
@@ -260,7 +261,7 @@ test "InternalScreen: out-of-bounds read/write are ignored" {
     const oob_cell: Cell = .{ .char = .{ .grapheme = "X", .width = 1 } };
     screen.writeCell(2, 0, oob_cell);
     const read_back = screen.readCell(0, 1) orelse return error.TestUnexpectedResult;
-    try std.testing.expect(std.mem.eql(u8, read_back.char.grapheme, "A"));
+    try std.testing.expectEqualStrings("A", read_back.char.grapheme);
     try std.testing.expect(screen.readCell(2, 0) == null);
 }
 

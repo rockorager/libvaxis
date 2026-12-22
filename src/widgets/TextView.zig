@@ -3,6 +3,8 @@ const vaxis = @import("../main.zig");
 const uucode = @import("uucode");
 const ScrollView = vaxis.widgets.ScrollView;
 
+const TextView = @This();
+
 /// Simple grapheme representation to replace Graphemes.Grapheme
 const Grapheme = struct {
     len: u16,
@@ -82,7 +84,7 @@ pub const Buffer = struct {
     // used when appending to a buffer
     last_cols: usize = 0,
 
-    pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+    pub fn deinit(self: *Buffer, allocator: std.mem.Allocator) void {
         self.style_map.deinit(allocator);
         self.style_list.deinit(allocator);
         self.grapheme.deinit(allocator);
@@ -91,20 +93,20 @@ pub const Buffer = struct {
     }
 
     /// Clears all buffer data.
-    pub fn clear(self: *@This(), allocator: std.mem.Allocator) void {
+    pub fn clear(self: *Buffer, allocator: std.mem.Allocator) void {
         self.deinit(allocator);
         self.* = .{};
     }
 
     /// Replaces contents of the buffer, all previous buffer data is lost.
-    pub fn update(self: *@This(), allocator: std.mem.Allocator, content: Content) Error!void {
+    pub fn update(self: *Buffer, allocator: std.mem.Allocator, content: Content) Error!void {
         self.clear(allocator);
         errdefer self.clear(allocator);
         try self.append(allocator, content);
     }
 
     /// Appends content to the buffer.
-    pub fn append(self: *@This(), allocator: std.mem.Allocator, content: Content) Error!void {
+    pub fn append(self: *Buffer, allocator: std.mem.Allocator, content: Content) Error!void {
         var cols: usize = self.last_cols;
         var iter = uucode.grapheme.utf8Iterator(content.bytes);
 
@@ -132,13 +134,13 @@ pub const Buffer = struct {
     }
 
     /// Clears all styling data.
-    pub fn clearStyle(self: *@This(), allocator: std.mem.Allocator) void {
+    pub fn clearStyle(self: *Buffer, allocator: std.mem.Allocator) void {
         self.style_list.deinit(allocator);
         self.style_map.deinit(allocator);
     }
 
     /// Update style for range of the buffer contents.
-    pub fn updateStyle(self: *@This(), allocator: std.mem.Allocator, style: Style) Error!void {
+    pub fn updateStyle(self: *Buffer, allocator: std.mem.Allocator, style: Style) Error!void {
         const style_index = blk: {
             for (self.style_list.items, 0..) |s, i| {
                 if (std.meta.eql(s, style.style)) {
@@ -153,18 +155,18 @@ pub const Buffer = struct {
         }
     }
 
-    pub fn writer(self: *@This(), gpa: std.mem.Allocator) BufferWriter {
+    pub fn writer(self: *Buffer, gpa: std.mem.Allocator) BufferWriter {
         return .init(gpa, self);
     }
 };
 
 scroll_view: ScrollView = .{},
 
-pub fn input(self: *@This(), key: vaxis.Key) void {
+pub fn input(self: *TextView, key: vaxis.Key) void {
     self.scroll_view.input(key);
 }
 
-pub fn draw(self: *@This(), win: vaxis.Window, buffer: Buffer) void {
+pub fn draw(self: *TextView, win: vaxis.Window, buffer: Buffer) void {
     self.scroll_view.draw(win, .{ .cols = buffer.cols, .rows = buffer.rows });
     const Pos = struct { x: usize = 0, y: usize = 0 };
     var pos: Pos = .{};

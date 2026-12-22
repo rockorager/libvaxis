@@ -4,6 +4,7 @@ const builtin = @import("builtin");
 const GraphemeCache = @import("GraphemeCache.zig");
 const Parser = @import("Parser.zig");
 const Queue = @import("queue.zig").Queue;
+const tty_mod = @import("tty.zig");
 const vaxis = @import("main.zig");
 const Tty = vaxis.Tty;
 const Vaxis = @import("Vaxis.zig");
@@ -142,6 +143,7 @@ pub fn Loop(comptime T: type) type {
             const winsize = self.tty.getWinsize() catch return;
             if (@hasField(Event, "winsize")) {
                 // Resize notifications may be coalesced when the queue is full.
+                // ziglint-ignore: Z026 -- a later resize replaces a lost one
                 _ = self.tryPostEvent(.{ .winsize = winsize }) catch {};
             }
         }
@@ -873,9 +875,11 @@ test "Windows reader recovers, resets retries, and reports failure after queued 
     const testing = std.testing;
     const Event = union(enum) { key_press: vaxis.Key };
     const Reader = struct {
+        const Self = @This();
+
         calls: usize = 0,
 
-        fn nextEvent(self: *@This(), _: *Parser, _: ?std.mem.Allocator) !vaxis.Event {
+        fn nextEvent(self: *Self, _: *Parser, _: ?std.mem.Allocator) !vaxis.Event {
             defer self.calls += 1;
             return switch (self.calls) {
                 0...7, 9 => error.InputInterrupted,
@@ -886,7 +890,7 @@ test "Windows reader recovers, resets retries, and reports failure after queued 
             };
         }
 
-        fn run(self: *@This(), loop: *Loop(Event)) void {
+        fn run(self: *Self, loop: *Loop(Event)) void {
             loop.runWindows(self) catch |err| loop.inputFailed(err);
         }
     };
@@ -920,16 +924,18 @@ test "stop interrupts a reader posting to a full queue" {
     const testing = std.testing;
     const Event = union(enum) { focus_in };
     const Reader = struct {
+        const Self = @This();
+
         ready: std.Io.Event = .unset,
         calls: usize = 0,
 
-        fn nextEvent(self: *@This(), _: *Parser, _: ?std.mem.Allocator) !vaxis.Event {
+        fn nextEvent(self: *Self, _: *Parser, _: ?std.mem.Allocator) !vaxis.Event {
             self.calls += 1;
             self.ready.set(testing.io);
             return .focus_in;
         }
 
-        fn run(self: *@This(), loop: *Loop(Event)) void {
+        fn run(self: *Self, loop: *Loop(Event)) void {
             loop.runWindows(self) catch |err| loop.inputFailed(err);
         }
     };
@@ -960,11 +966,13 @@ test "stop cancels an idle POSIX read without a terminal response" {
     var tty = try Tty.init(testing.io, &.{});
     defer tty.deinit();
     const Reader = struct {
-        tty: @import("tty.zig").PosixTty,
+        const Self = @This();
+
+        tty: tty_mod.PosixTty,
         ready: std.Io.Event = .unset,
         result: anyerror!usize = undefined,
 
-        fn run(self: *@This(), loop: *Loop(Event)) void {
+        fn run(self: *Self, loop: *Loop(Event)) void {
             var buf: [16]u8 = undefined;
             self.ready.set(testing.io);
             self.result = self.tty.read(&buf);

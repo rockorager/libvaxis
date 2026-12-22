@@ -970,7 +970,7 @@ fn expectChunks(
     while (it.next()) |seq| {
         if (seq.len == 0) break;
         try testing.expect(n < expected_keys.len);
-        try testing.expect(std.mem.startsWith(u8, seq, "\x1b_G"));
+        try testing.expectStringStartsWith(seq, "\x1b_G");
         const body = seq[3..];
         const semi = std.mem.findScalar(u8, body, ';');
         const keys = if (semi) |s| body[0..s] else body;
@@ -998,7 +998,7 @@ test "tmux passthrough" {
     const t: Command = .{ .op = .{ .transmit = .{} }, .image_id = 3, .tmux = true };
     try t.writeChunked(&w.writer, &payload);
     const head = "\x1bPtmux;\x1b\x1b_Gi=3,m=1;";
-    try testing.expect(std.mem.startsWith(u8, w.written(), head));
+    try testing.expectStringStartsWith(w.written(), head);
     try testing.expectEqualStrings(
         "\x1b\x1b\\\x1b\\\x1bPtmux;\x1b\x1b_Gm=0;A\x1b\x1b\\\x1b\\",
         w.written()[head.len + 4096 ..],

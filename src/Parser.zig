@@ -164,20 +164,6 @@ const mouse_bits = struct {
     const leave: u16 = 0b100000000;
 };
 
-// the state of the parser
-const State = enum {
-    ground,
-    escape,
-    csi,
-    osc,
-    dcs,
-    sos,
-    pm,
-    apc,
-    ss2,
-    ss3,
-};
-
 // a buffer to temporarily store text in. We need this to encode
 // text-as-codepoints
 buf: [128]u8 = undefined,
@@ -227,6 +213,7 @@ const ClipboardRead = struct {
             item.data.deinit(self.alloc);
         }
         self.items.deinit(self.alloc);
+        self.* = undefined;
     }
 };
 
@@ -247,6 +234,7 @@ pub fn deinit(self: *Parser) void {
     self.osc = null;
     if (self.clipboard_read) |*read| read.deinit();
     self.clipboard_read = null;
+    self.* = undefined;
 }
 
 /// Parse the first event from the input buffer. If a completion event is not
@@ -296,10 +284,10 @@ pub fn parse(self: *Parser, input: []const u8, paste_allocator: ?std.mem.Allocat
             },
             0x4F => return parseSs3(input),
             0x50 => return parseDcs(input), // DCS
-            0x58 => return skipUntilST(input), // SOS
+            0x58 => return skipUntilSt(input), // SOS
             0x5B => return parseCsi(input, &self.buf, self.cursor_position_requests), // CSI
             0x5D => return self.parseOscStart(input, paste_allocator),
-            0x5E => return skipUntilST(input), // PM
+            0x5E => return skipUntilSt(input), // PM
             0x5F => return parseApc(input),
             // Alt with a multi-byte character is the whole character, once
             // it has all arrived, not its lead byte.
@@ -845,7 +833,7 @@ inline fn parseDcs(input: []const u8) Result {
 }
 
 /// Skips sequences until we see an ST (String Terminator, ESC \)
-inline fn skipUntilST(input: []const u8) Result {
+inline fn skipUntilSt(input: []const u8) Result {
     if (input.len < 3) {
         return .{
             .event = null,
@@ -1418,7 +1406,7 @@ inline fn parseMouse(input: []const u8, full_input: []const u8) Result {
     const alt = button_mask & mouse_bits.alt > 0;
     const ctrl = button_mask & mouse_bits.ctrl > 0;
 
-    const mouse = Mouse{
+    const mouse: Mouse = .{
         .button = button,
         .mods = .{
             .shift = shift,
