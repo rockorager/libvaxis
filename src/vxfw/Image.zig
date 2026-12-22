@@ -3,9 +3,8 @@
 //!
 //! If DrawContext.image_placeholders is set, the image draws with Unicode
 //! placeholders, which clip and scroll as text does. Otherwise each row shows
-//! a slice of the image, stretched to whole cells and anchored in the row's
-//! first column. A row disappears when that cell is hidden, and otherwise
-//! shows in full.
+//! a slice of the image, stretched to whole cells. Surface.render clips the
+//! slices to the window and to the surfaces above them.
 
 const std = @import("std");
 const vaxis = @import("../main.zig");
