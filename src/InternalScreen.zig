@@ -86,6 +86,9 @@ row_hashes: []u64,
 next_row_hashes: []u64,
 row_hashes_known: bool = false,
 
+/// Whether a cell can have `skip` set
+has_skips: bool = false,
+
 /// Keys of the virtual placements sent on the alternate screen
 virtuals: std.ArrayList(u64) = .empty,
 
