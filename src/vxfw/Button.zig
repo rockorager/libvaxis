@@ -35,6 +35,7 @@ pub fn widget(self: *Button) vxfw.Widget {
         .userdata = self,
         .eventHandler = typeErasedEventHandler,
         .drawFn = typeErasedDrawFn,
+        .mouse_shape = .pointer,
     };
 }
 
@@ -62,16 +63,13 @@ pub fn handleEvent(self: *Button, ctx: *vxfw.EventContext, event: vxfw.Event) an
             return ctx.consumeEvent();
         },
         .mouse_enter => {
-            // implicit redraw
             self.has_mouse = true;
-            try ctx.setMouseShape(.pointer);
             return ctx.consumeAndRedraw();
         },
         .mouse_leave => {
             self.has_mouse = false;
             self.mouse_down = false;
-            // implicit redraw
-            try ctx.setMouseShape(.default);
+            ctx.redraw = true;
         },
         .focus_in => {
             self.focused = true;
@@ -148,6 +146,9 @@ test Button {
 
     // Get the widget interface
     const b_widget = button.widget();
+
+    // The mouse is a pointer over the button
+    try std.testing.expectEqual(.pointer, b_widget.mouse_shape);
 
     // Create a synthetic mouse event
     var mouse_event: vaxis.Mouse = .{
