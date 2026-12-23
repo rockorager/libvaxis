@@ -193,6 +193,8 @@ pub fn init(io: std.Io, alloc: std.mem.Allocator, env_map: *std.process.Environ.
 /// application will be exiting anyways
 pub fn deinit(self: *Vaxis, alloc: ?std.mem.Allocator, tty: *std.Io.Writer) void {
     // ziglint-ignore: Z026 -- best effort while the app exits
+    self.freeReleasedImages(tty) catch {};
+    // ziglint-ignore: Z026 -- best effort while the app exits
     self.resetState(tty) catch {};
     self.clearPendingCopy();
 
@@ -663,6 +665,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
     }
     assert(self.screen.buf.len == @as(usize, @intCast(self.screen.width)) * self.screen.height); // correct size
     assert(self.screen.buf.len == self.screen_last.buf.len); // same size
+    try self.freeReleasedImages(tty);
 
     var started: bool = false;
     var sync_active: bool = false;
@@ -1486,10 +1489,17 @@ pub fn reserveImageId(self: *Vaxis, alloc: std.mem.Allocator) std.mem.Allocator.
     return id;
 }
 
-/// Stops tracking an id from `reserveImageId`. Call it once the app is done
-/// with the image. Doesn't free the image in the terminal.
+/// Gives up an id from `reserveImageId` without writing anything. The next
+/// render frees the image in the terminal.
 pub fn releaseImageId(self: *Vaxis, id: u32) void {
-    self.image_tracker.remove(id);
+    self.image_tracker.release(id);
+}
+
+fn freeReleasedImages(self: *Vaxis, tty: *std.Io.Writer) std.Io.Writer.Error!void {
+    while (self.image_tracker.nextReleased()) |id| {
+        try self.deleteImages(tty, .{ .image = .{ .id = id } }, .{ .free = true, .batch = true });
+        self.image_tracker.remove(id);
+    }
 }
 
 /// Reserved ids on screen with images missing from the terminal, each once.
@@ -4992,6 +5002,55 @@ test "handleGraphicsReply: an evicted image is sent and placed again" {
     writer.clearRetainingCapacity();
     try vx.render(&writer.writer);
     try expectGraphics(&writer, &.{"a=p,i=16777473,p=1,C=1,q=1"});
+}
+
+test "releaseImageId: the next render frees the image" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    const tty = &out.writer;
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
+    var open = true;
+    defer if (open) vx.deinit(alloc, tty);
+    vx.caps.kitty_graphics = true;
+    try vx.resize(alloc, tty, .{ .rows = 1, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    try vx.render(tty);
+
+    const opts: TransmitOptions = .{ .format = .rgb, .width = 1, .height = 1 };
+    var ids: [5]u32 = undefined;
+    for (&ids) |*id| id.* = try vx.reserveImageId(alloc);
+    const sent, const evicted, const freed, const unsent, const last = ids;
+    for ([_]u32{ sent, evicted, freed, last }) |id| {
+        var with_id = opts;
+        with_id.id = id;
+        _ = try vx.transmit(alloc, tty, .{ .bytes = &.{ 1, 2, 3 } }, with_id);
+    }
+    vx.markImagesMissing();
+    vx.freeImage(tty, freed);
+    out.clearRetainingCapacity();
+    for ([_]u32{ sent, evicted, freed, unsent }) |id| vx.releaseImageId(id);
+    try std.testing.expectEqualStrings("", out.written());
+    try vx.screen.addImage(.{ .img_id = sent, .col = 0 });
+    try std.testing.expectEqual(0, vx.missingImages().len);
+    vx.screen.clear();
+
+    try vx.render(tty);
+    try std.testing.expectStringStartsWith(out.written(), ctlseqs.sync_set);
+    for (ids, [_]usize{ 1, 1, 0, 0, 0 }) |id, count| {
+        const command = try alloc.print("a=d,d=I,i={d},", .{id});
+        defer alloc.free(command);
+        try std.testing.expectEqual(count, std.mem.count(u8, out.written(), command));
+    }
+    out.clearRetainingCapacity();
+    try vx.render(tty);
+    try std.testing.expectEqualStrings("", out.written());
+
+    vx.releaseImageId(last);
+    open = false;
+    vx.deinit(alloc, tty);
+    try std.testing.expect(std.mem.find(u8, out.written(), "a=d,d=I") != null);
 }
 
 test "batch: images change inside the next render's synchronized update" {

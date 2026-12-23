@@ -15,6 +15,10 @@ const max_resends = 3;
 
 const Entry = struct {
     sent: bool = false,
+    /// The terminal may have the image, even if it counts as missing
+    in_terminal: bool = false,
+    /// Kept only to free the image
+    released: bool = false,
     /// Resends since a frame last left the image out
     resends: u8 = 0,
     /// Evicted after the last allowed resend
@@ -30,6 +34,19 @@ pub fn deinit(self: *ImageTracker, alloc: Allocator) void {
     self.entries.deinit(alloc);
     self.missing_ids.deinit(alloc);
     self.* = undefined;
+}
+
+/// Stops listing an image. `nextReleased` returns it if the terminal may have it.
+pub fn release(self: *ImageTracker, id: u32) void {
+    const entry = self.entries.getPtr(id) orelse return;
+    if (!entry.in_terminal) return self.remove(id);
+    entry.released = true;
+}
+
+/// A released image to free and `remove`
+pub fn nextReleased(self: *const ImageTracker) ?u32 {
+    for (self.entries.keys(), self.entries.values()) |id, entry| if (entry.released) return id;
+    return null;
 }
 
 /// Makes room for one `add`
@@ -54,6 +71,7 @@ pub fn has(self: *const ImageTracker, id: u32) bool {
 pub fn markSent(self: *ImageTracker, id: u32) void {
     if (self.entries.getPtr(id)) |entry| {
         entry.sent = true;
+        entry.in_terminal = true;
         entry.gave_up = false;
     }
 }
@@ -62,12 +80,16 @@ pub fn markFreed(self: *ImageTracker, first: u32, last: u32) void {
     for (self.entries.keys(), self.entries.values()) |id, *entry| {
         if (id < first or id > last) continue;
         entry.sent = false;
+        entry.in_terminal = false;
         entry.gave_up = false;
     }
 }
 
 pub fn markAllMissing(self: *ImageTracker) void {
-    for (self.entries.values()) |*entry| entry.* = .{};
+    for (self.entries.values()) |*entry| entry.* = .{
+        .in_terminal = entry.in_terminal,
+        .released = entry.released,
+    };
 }
 
 /// Tracked images visible on a screen with `cells` and missing from the terminal, each once
@@ -88,7 +110,7 @@ pub fn missing(self: *ImageTracker, images: *const ImageList, cells: []const Cel
 
 fn show(self: *ImageTracker, id: u32) void {
     const entry = self.entries.getPtr(id) orelse return;
-    if (entry.shown) return;
+    if (entry.shown or entry.released) return;
     entry.shown = true;
     if (!entry.sent and !entry.gave_up) self.missing_ids.appendAssumeCapacity(id);
 }
@@ -97,7 +119,7 @@ fn show(self: *ImageTracker, id: u32) void {
 pub fn handleReply(self: *ImageTracker, reply: kitty.Status) bool {
     if (reply.err != .not_found) return false;
     const entry = self.entries.getPtr(reply.image_id) orelse return false;
-    if (!entry.sent) return false;
+    if (!entry.sent or entry.released) return false;
     entry.sent = false;
     entry.gave_up = entry.resends == max_resends;
     if (!entry.gave_up) entry.resends += 1;
