@@ -294,6 +294,50 @@ pub fn main(init: std.process.Init) !void {
         });
     }
 
+    {
+        // Three tall images under text and overlapping boxes that move each frame, so most images are
+        // split and many of the pieces change.
+        vx.caps.kitty_graphics = true;
+        const win = vx.window();
+        var buf: [4096]u8 = undefined;
+        var image_writer: std.Io.Writer.Discarding = .init(&buf);
+        var placed: usize = 0;
+        var timer: std.Io.Timestamp = .now(io, .real);
+        var i: usize = 0;
+        while (i < iterations) : (i += 1) {
+            win.clear();
+            for (0..3) |n| {
+                const image: vaxis.Image = .init(@intCast(n + 1), 500, 800);
+                try win.addImage(image.entry(@intCast(n * 52), 2, 50, 40));
+            }
+            for (0..40) |n| {
+                const box = win.child(.{
+                    .x_off = @intCast(n % 10 * 15 + i % 8),
+                    .y_off = @intCast(n / 10 * 11),
+                    .width = 8,
+                    .height = 3,
+                });
+                box.clear();
+                const icon: vaxis.Image = .init(@intCast(n + 10), 20, 20);
+                try box.addImage(icon.entry(1, 1, 2, 1));
+            }
+            try vx.render(&image_writer.writer);
+            placed += vx.screen_last.placements.items.len;
+        }
+        const image_ns = timer.untilNow(io, .real);
+        const format = "placements/frame={d} bytes/frame={d}";
+        const counts = .{ placed / iterations, image_writer.fullCount() / iterations };
+        try printResults(stdout, "image frame", iterations, image_ns, format, counts);
+
+        // The same images on each frame
+        image_writer.count = 0;
+        timer = .now(io, .real);
+        i = 0;
+        while (i < iterations) : (i += 1) try vx.render(&image_writer.writer);
+        const idle_ns = timer.untilNow(io, .real);
+        try printRenderResults(stdout, "image idle", iterations, idle_ns, image_writer.fullCount());
+    }
+
     try stdout.flush();
 }
 

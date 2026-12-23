@@ -5,7 +5,7 @@ const Allocator = std.mem.Allocator;
 
 const Cell = @import("Cell.zig");
 const kitty = @import("graphics/kitty.zig");
-const StackedImages = @import("StackedImages.zig");
+const ImageList = @import("ImageList.zig");
 
 const ImageTracker = @This();
 
@@ -70,16 +70,14 @@ pub fn markAllMissing(self: *ImageTracker) void {
     for (self.entries.values()) |*entry| entry.* = .{};
 }
 
-/// Tracked images in `cells` and `stacked` missing from the terminal, each once
-pub fn missing(self: *ImageTracker, cells: []const Cell, stacked: []const StackedImages.Entry) []const u32 {
+/// Tracked images visible on a screen with `cells` and missing from the terminal, each once
+pub fn missing(self: *ImageTracker, images: *const ImageList, cells: []const Cell, width: usize) []const u32 {
     self.missing_ids.clearRetainingCapacity();
     if (self.entries.count() == 0) return &.{};
     for (self.entries.values()) |*entry| entry.shown = false;
-    for (cells) |cell| {
-        const placement = cell.image orelse continue;
-        self.show(placement.img_id);
+    for (images.entries.items, 0..) |entry, i| {
+        if (images.isVisible(i, cells, width)) self.show(entry.img_id);
     }
-    for (stacked) |entry| self.show(entry.placement.img_id);
     for (self.entries.values()) |*entry| {
         if (entry.shown) continue;
         entry.resends = 0;
@@ -108,8 +106,13 @@ pub fn handleReply(self: *ImageTracker, reply: kitty.Status) bool {
 
 const testing = std.testing;
 
-fn imageCell(id: u32) Cell {
-    return .{ .image = .{ .img_id = id, .options = .{} } };
+/// The missing images of a screen that shows `ids`
+fn missingOf(tracker: *ImageTracker, ids: []const u32) ![]const u32 {
+    const cells: [4]Cell = @splat(.{});
+    var images: ImageList = .{ .alloc = testing.allocator };
+    defer images.deinit();
+    for (ids, 0..) |id, col| try images.add(cells.len, .{ .img_id = id, .col = @intCast(col) });
+    return tracker.missing(&images, &cells, cells.len);
 }
 
 const evicted: kitty.Status = .{ .image_id = 1, .err = .not_found };
@@ -137,35 +140,33 @@ test "evictions: resends stop until a frame leaves the image out" {
     defer tracker.deinit(testing.allocator);
     try tracker.ensureUnusedCapacity(testing.allocator);
     tracker.add(1);
-    const cells = [_]Cell{ imageCell(1), .{} };
 
     for (0..2) |_| {
         tracker.markSent(1);
         for (0..max_resends) |_| {
             try testing.expect(tracker.handleReply(evicted));
-            try testing.expectEqualSlices(u32, &.{1}, tracker.missing(&cells, &.{}));
+            try testing.expectEqualSlices(u32, &.{1}, try missingOf(&tracker, &.{1}));
             tracker.markSent(1);
         }
         try testing.expect(!tracker.handleReply(evicted));
         try testing.expect(!tracker.has(1));
-        try testing.expectEqualSlices(u32, &.{}, tracker.missing(&cells, &.{}));
+        try testing.expectEqualSlices(u32, &.{}, try missingOf(&tracker, &.{1}));
         tracker.markFreed(1, 1);
-        try testing.expectEqualSlices(u32, &.{1}, tracker.missing(&cells, &.{}));
-        try testing.expectEqualSlices(u32, &.{}, tracker.missing(cells[1..], &.{}));
-        try testing.expectEqualSlices(u32, &.{1}, tracker.missing(&cells, &.{}));
+        try testing.expectEqualSlices(u32, &.{1}, try missingOf(&tracker, &.{1}));
+        try testing.expectEqualSlices(u32, &.{}, try missingOf(&tracker, &.{}));
+        try testing.expectEqualSlices(u32, &.{1}, try missingOf(&tracker, &.{1}));
     }
 }
 
 test "markAllMissing: every image is missing again" {
     var tracker: ImageTracker = .{};
     defer tracker.deinit(testing.allocator);
-    const cells = [_]Cell{ imageCell(1), imageCell(2) };
     for (1..3) |id| {
         try tracker.ensureUnusedCapacity(testing.allocator);
         tracker.add(@intCast(id));
         tracker.markSent(@intCast(id));
     }
-    try testing.expectEqualSlices(u32, &.{}, tracker.missing(&cells, &.{}));
+    try testing.expectEqualSlices(u32, &.{}, try missingOf(&tracker, &.{ 1, 2 }));
     tracker.markAllMissing();
-    try testing.expectEqualSlices(u32, &.{ 1, 2 }, tracker.missing(&cells, &.{}));
+    try testing.expectEqualSlices(u32, &.{ 1, 2 }, try missingOf(&tracker, &.{ 1, 2 }));
 }

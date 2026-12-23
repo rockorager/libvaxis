@@ -4,9 +4,8 @@ const assert = std.debug.assert;
 const Cell = @import("Cell.zig");
 const CursorShape = Cell.CursorShape;
 const Style = @import("Cell.zig").Style;
-const Image = @import("Image.zig");
+const ImageList = @import("ImageList.zig");
 const MouseShape = @import("Mouse.zig").Shape;
-const StackedImages = @import("StackedImages.zig");
 
 const log = std.log.scoped(.vaxis);
 
@@ -27,10 +26,9 @@ pub const InternalCell = struct {
 
     scale: Cell.Scale = .{},
 
-    /// The placed image's id, or 0 for none
+    /// The id of the image shown by a Unicode placeholder cell, or 0 for none
     image_id: u32 = 0,
-    image_options: u64 = 0,
-    /// The terminal may have deleted this cell's placement
+    /// The terminal may have deleted this cell's virtual placement
     image_stale: bool = false,
     /// The virtual placement behind a Unicode placeholder cell, or 0 for none
     virtual_id: u32 = 0,
@@ -42,10 +40,6 @@ pub const InternalCell = struct {
     }
 
     pub fn eql(self: *const InternalCell, cell: *const Cell) bool {
-        const image_id = if (cell.image) |img| img.img_id else 0;
-        if (self.image_id != image_id or self.image_stale) return false;
-        if (image_id != 0 and self.image_options != optionsHash(cell.image.?)) return false;
-
         // fastpath when both cells are default
         if (self.default and cell.default) return true;
 
@@ -56,12 +50,14 @@ pub const InternalCell = struct {
     }
 };
 
-fn optionsHash(img: Image.Placement) u64 {
-    var hasher: std.hash.Wyhash = .init(0);
-    std.hash.autoHash(&hasher, img.options);
-    std.hash.autoHash(&hasher, img.placeholder);
-    return hasher.final();
-}
+pub const Placed = struct {
+    piece: ImageList.Piece,
+    placement_id: u32,
+    /// The terminal may have deleted it
+    stale: bool = false,
+    /// Whether the next frame keeps it
+    kept: bool = false,
+};
 
 /// Render compares every cell on every frame. Most graphemes are one byte, and most cells have no
 /// link, so those cases skip the call to `std.mem.eql`.
@@ -88,8 +84,11 @@ row_hashes: []u64,
 next_row_hashes: []u64,
 row_hashes_known: bool = false,
 
-/// The images last drawn over other images
-stacked: StackedImages = .{},
+/// The image placements on screen
+placements: std.ArrayList(Placed) = .empty,
+/// Scratch for the placements of the next frame
+next_placements: std.ArrayList(Placed) = .empty,
+last_placement_id: u32 = 0,
 
 /// Whether a cell can have `skip` set
 has_skips: bool = false,
@@ -170,10 +169,15 @@ pub fn scrollRows(self: *InternalScreen, top: u16, bottom: u16, n: i32) void {
         cell.skip = false;
         cell.scale = .{};
         cell.image_id = 0;
-        cell.image_options = 0;
         cell.image_stale = false;
         cell.virtual_id = 0;
     }
+}
+
+/// Returns an id for a new placement. It stays below the ids of virtual placements.
+pub fn nextPlacementId(self: *InternalScreen) u32 {
+    self.last_placement_id = self.last_placement_id % ((1 << 23) - 1) + 1;
+    return self.last_placement_id;
 }
 
 /// Adds a virtual placement's key, unless `virtuals` has it already.
@@ -212,13 +216,9 @@ pub fn writeCell(
     };
     self.buf[i].style = cell.style;
     self.buf[i].default = cell.default;
-    self.buf[i].image_id = if (cell.image) |img| img.img_id else 0;
-    self.buf[i].image_options = if (cell.image) |img| optionsHash(img) else 0;
+    self.buf[i].image_id = 0;
     self.buf[i].image_stale = false;
-    self.buf[i].virtual_id = if (cell.image) |img|
-        if (img.placeholder != null) img.virtualId() else 0
-    else
-        0;
+    self.buf[i].virtual_id = 0;
 }
 
 /// Replaces a cached cell string. The list grows to a power of two, not by

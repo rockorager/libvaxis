@@ -455,13 +455,24 @@ _ = try decoder.decodeFrame(dst, work) orelse return error.NoFrames;
 const img = try vx.transmitImage(alloc, tty.writer(), pixels, @intCast(config.width), @intCast(config.height), .rgba);
 ```
 
+Text drawn after an image hides the part below it. Text drawn before it stays
+below:
+
+```zig
+try img.draw(win, .{ .scale = .contain });
+popup.clear(); // Hides the part of the image below the popup
+```
+
+A cell with `transparent = true` draws nothing, so the text and images below it
+stay visible.
+
 Terminals evict images when their storage is full. To send images when they
 first show, and again after an eviction, reserve an id for each one:
 
 ```zig
 const id = try vx.reserveImageId(alloc);
 
-// After drawing cells that show the image
+// After drawing the images
 for (vx.missingImages()) |missing| {
     const png = pngs.get(missing) orelse continue;
     _ = try vx.transmit(alloc, tty.writer(), .{ .bytes = png.bytes }, .{
@@ -484,8 +495,8 @@ vx.freeImage(tty.writer(), id);
 vx.releaseImageId(id);
 ```
 
-The terminal reports an eviction only when a render places the image. Images in
-unchanged cells aren't placed again until `queueRefresh`.
+The terminal reports an eviction only when a render places the image. Unchanged
+images aren't placed again until `queueRefresh`.
 
 ## C library
 

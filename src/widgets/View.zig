@@ -10,6 +10,8 @@ const Window = @import("../Window.zig");
 
 const View = @This();
 
+const log = std.log.scoped(.vaxis);
+
 /// View Allocator
 alloc: mem.Allocator,
 
@@ -74,12 +76,15 @@ pub fn draw(self: *View, win: Window, opts: DrawOptions) void {
         @memcpy(win.screen.buf[dst_start..dst_end], self.screen.buf[src_start..src_end]);
     }
     if (win.y_off < 0 or win.x_off < 0) return;
-    win.screen.stacked.copy(@intCast(win.y_off), @intCast(win.x_off), self.screen.stacked, .{
-        .row = opts.y_off,
-        .col = opts.x_off,
-        .rows = height,
-        .cols = width,
-    });
+    win.screen.images.copy(
+        win.screen.buf.len,
+        win.screen.width,
+        @intCast(win.y_off),
+        @intCast(win.x_off),
+        &self.screen.images,
+        self.screen.width,
+        .{ .row = opts.y_off, .col = opts.x_off, .rows = height, .cols = width },
+    ) catch |err| log.warn("couldn't draw images: {t}", .{err});
 }
 
 /// Render Config for `toWin()`
@@ -148,8 +153,9 @@ pub fn gwidth(self: View, str: []const u8) u16 {
 
 /// Fills the View with the provided cell
 pub fn fill(self: *View, cell: Cell) void {
+    if (cell.transparent) return;
     @memset(self.screen.buf, cell);
-    self.screen.stacked = .{};
+    self.screen.images.clear();
 }
 
 /// Prints segments to the View. Returns true if the text overflowed with the
@@ -163,7 +169,7 @@ pub fn printSegment(self: *View, segment: Cell.Segment, opts: Window.PrintOption
     return self.print(&.{segment}, opts);
 }
 
-test "draw: replaces the window's stacked images with the view's" {
+test "draw: replaces the window's images with the view's" {
     const alloc = std.testing.allocator;
     var screen: Screen = try .init(alloc, .{ .rows = 2, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(alloc);
@@ -178,18 +184,29 @@ test "draw: replaces the window's stacked images with the view's" {
         .height = 1,
         .screen = &screen,
     };
-    try std.testing.expect(screen.stacked.add(0, 1, .{ .img_id = 1, .options = .{} }));
-    try std.testing.expect(view.screen.stacked.add(1, 2, .{ .img_id = 2, .options = .{} }));
+    try screen.addImage(.{ .img_id = 1, .row = 0, .col = 1 });
+    try view.window().addImage(.{ .img_id = 2, .row = 1, .col = 2 });
     view.draw(win, .{ .y_off = 1 });
-    try std.testing.expectEqual(1, screen.stacked.items().len);
-    try std.testing.expectEqual(2, screen.stacked.get(0, 2).?.img_id);
+    const pieces = (try screen.images.frame(screen.buf, screen.width, false)).pieces;
+    try std.testing.expectEqual(1, pieces.len);
+    try std.testing.expectEqual(2, pieces[0].img_id);
+    try std.testing.expectEqual(0, pieces[0].row);
 
     view.clear();
     view.draw(win, .{ .y_off = 1 });
-    try std.testing.expectEqual(0, screen.stacked.items().len);
+    try std.testing.expectEqual(0, (try screen.images.frame(screen.buf, screen.width, false)).pieces.len);
 
     var above = win;
     above.y_off = -1;
     above.height = 0;
     view.draw(above, .{});
+}
+
+test "fill: a transparent cell changes nothing" {
+    const alloc = std.testing.allocator;
+    var view: View = try .init(alloc, .{ .width = 1, .height = 1 });
+    defer view.deinit();
+    view.fill(.{ .char = .{ .grapheme = "a" } });
+    view.fill(.{ .transparent = true });
+    try std.testing.expectEqualStrings("a", view.screen.buf[0].char.grapheme);
 }

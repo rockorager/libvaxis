@@ -1,9 +1,9 @@
 const std = @import("std");
-const fmt = std.fmt;
 const math = std.math;
 
 const Cell = @import("Cell.zig");
 const kitty = @import("graphics/kitty.zig");
+const ImageList = @import("ImageList.zig");
 const Window = @import("Window.zig");
 
 const Image = @This();
@@ -25,62 +25,6 @@ pub const TransmitMedium = enum {
     shared_mem,
 };
 
-pub const Placement = struct {
-    img_id: u32,
-    options: Image.DrawOptions,
-    /// Set in each cell of an image drawn with Unicode placeholders
-    placeholder: ?struct { row: u16, col: u16 } = null,
-
-    /// The placement id of the virtual placement behind placeholder cells
-    pub fn virtualId(self: Placement) u32 {
-        const size = self.options.size orelse return placeholderId(0, 0);
-        return placeholderId(size.rows orelse 0, size.cols orelse 0);
-    }
-
-    /// The columns from `start` to `end` of a placement with a size, or null if they can't be drawn
-    /// alone
-    pub fn columns(self: Placement, start: usize, end: usize) ?Placement {
-        var out = self;
-        if (out.options.clip_region) |*clip| {
-            const cols: usize = out.options.size.?.cols.?;
-            const width: usize = clip.width orelse return null;
-            const left = start * width / cols;
-            const right = end * width / cols;
-            if (left == right) return null;
-            clip.x = @intCast((clip.x orelse 0) + left);
-            clip.width = @intCast(right - left);
-        } else if (out.options.scale != .fill) return null;
-        out.options.size.?.cols = @intCast(end - start);
-        return out;
-    }
-
-    /// The rows from `start` to `end` of a placement with a size, or null if they can't be drawn alone
-    fn rowRange(self: Placement, start: usize, end: usize) ?Placement {
-        var out = self;
-        if (out.options.clip_region) |*clip| {
-            const rows: usize = out.options.size.?.rows.?;
-            const height: usize = clip.height orelse return null;
-            const top = start * height / rows;
-            const bottom = end * height / rows;
-            if (top == bottom) return null;
-            clip.y = @intCast((clip.y orelse 0) + top);
-            clip.height = @intCast(bottom - top);
-        } else if (out.options.scale != .fill) return null;
-        out.options.size.?.rows = @intCast(end - start);
-        return out;
-    }
-
-    /// The part of a placement with a size that covers `rows` rows and `cols` columns, starting
-    /// `row` and `col` cells from its top left. Returns null if the part can't be drawn alone.
-    pub fn crop(self: Placement, row: usize, col: usize, rows: usize, cols: usize) ?Placement {
-        const size = self.options.size orelse return null;
-        var out = self;
-        if (rows != size.rows orelse 1) out = out.rowRange(row, row + rows) orelse return null;
-        if (cols != size.cols orelse 1) out = out.columns(col, col + cols) orelse return null;
-        return out;
-    }
-};
-
 pub const CellSize = struct {
     rows: u16,
     cols: u16,
@@ -94,7 +38,8 @@ pub const DrawOptions = struct {
         x: u16,
         y: u16,
     } = null,
-    /// the vertical stacking order
+    /// the vertical stacking order. Images with the same z-index are drawn in
+    /// the order of the calls.
     /// < 0: Drawn beneath text
     /// < -1_073_741_824: Drawn beneath "default" background cells
     z_index: ?i32 = null,
@@ -242,34 +187,91 @@ pub fn draw(self: Image, win: Window, opts: DrawOptions) !void {
             }
         },
     }
-    if (opts.placeholder or win.screen.image_placeholders) return self.drawPlaceholder(win, p_opts);
-    const p: Placement = .{
+    const placeholder = opts.placeholder or win.screen.image_placeholders;
+    const size: CellSize = if (placeholder)
+        try self.placeholderSize(win, p_opts)
+    else
+        self.drawnSize(win, p_opts);
+    const want = p_opts.size orelse @as(@TypeOf(p_opts.size.?), .{});
+    const clip = p_opts.clip_region orelse @as(@TypeOf(p_opts.clip_region.?), .{});
+    const x = clip.x orelse 0;
+    const y = clip.y orelse 0;
+    try win.addImage(.{
         .img_id = self.id,
-        .options = p_opts,
-    };
-    win.writeCell(0, 0, .{ .image = p });
+        .rows = size.rows,
+        .cols = size.cols,
+        .source = .{
+            .x = x,
+            .y = y,
+            .width = clip.width orelse self.width -| x,
+            .height = clip.height orelse self.height -| y,
+        },
+        .whole = p_opts.clip_region == null,
+        .sizing = if (placeholder or want.rows != null and want.cols != null)
+            .cells
+        else if (want.rows != null)
+            .rows
+        else if (want.cols != null)
+            .cols
+        else
+            .natural,
+        .cell_size = .{
+            .width = if (win.screen.width == 0) 0 else win.screen.width_pix / win.screen.width,
+            .height = if (win.screen.height == 0) 0 else win.screen.height_pix / win.screen.height,
+        },
+        .offset = if (p_opts.pixel_offset) |o| .{ .x = o.x, .y = o.y } else .{},
+        .z_index = p_opts.z_index orelse 0,
+        .placeholder = placeholder,
+    });
 }
 
-fn drawPlaceholder(self: Image, win: Window, opts: DrawOptions) !void {
-    const size = try self.placeholderSize(win, opts);
-    var p_opts = opts;
-    p_opts.size = .{ .rows = size.rows, .cols = size.cols };
-    const anchor: Placement = .{ .img_id = self.id, .options = p_opts };
-    const style: Cell.Style = .{
-        .fg = rgb(self.id),
-        .ul = rgb(anchor.virtualId()),
+/// An entry that stretches the whole image over `cols` columns and `rows` rows
+pub fn entry(self: Image, col: i32, row: i32, cols: u16, rows: u16) ImageList.Entry {
+    return .{
+        .img_id = self.id,
+        .row = row,
+        .col = col,
+        .rows = rows,
+        .cols = cols,
+        .source = .{ .width = self.width, .height = self.height },
+        .whole = true,
     };
-    for (0..size.rows) |row| {
-        for (0..size.cols) |col| {
-            var p = anchor;
-            p.placeholder = .{ .row = @intCast(row), .col = @intCast(col) };
-            win.writeCell(@intCast(col), @intCast(row), .{
-                .char = .{ .grapheme = placeholder_char, .width = 1 },
-                .style = style,
-                .image = p,
-            });
-        }
-    }
+}
+
+/// The cells covered by the image. Without the terminal's size in pixels, a side that `opts.size`
+/// leaves out is one cell.
+fn drawnSize(self: Image, win: Window, opts: DrawOptions) CellSize {
+    const want = opts.size orelse @as(@TypeOf(opts.size.?), .{});
+    if (want.rows != null and want.cols != null) return .{ .rows = want.rows.?, .cols = want.cols.? };
+    const unknown: CellSize = .{ .rows = want.rows orelse 1, .cols = want.cols orelse 1 };
+    if (win.screen.width == 0 or win.screen.height == 0) return unknown;
+    const cell_width: u64 = win.screen.width_pix / win.screen.width;
+    const cell_height: u64 = win.screen.height_pix / win.screen.height;
+    const clip = opts.clip_region orelse @as(@TypeOf(opts.clip_region.?), .{});
+    const width: u64 = clip.width orelse self.width -| (clip.x orelse 0);
+    const height: u64 = clip.height orelse self.height -| (clip.y orelse 0);
+    if (cell_width == 0 or cell_height == 0 or width == 0 or height == 0) return unknown;
+    const offset = opts.pixel_offset orelse @as(@TypeOf(opts.pixel_offset.?), .{ .x = 0, .y = 0 });
+    if (want.rows) |rows| return .{ .rows = rows, .cols = cellsFor(width * rows * cell_height, height * cell_width) };
+    if (want.cols) |cols| return .{ .rows = cellsFor(height * cols * cell_width, width * cell_height), .cols = cols };
+    return .{
+        .rows = cellsFor(height + offset.y, cell_height),
+        .cols = cellsFor(width + offset.x, cell_width),
+    };
+}
+
+fn cellsFor(pixels: u64, cell: u64) u16 {
+    return @intCast(@min(math.maxInt(u16), math.divCeil(u64, pixels, cell) catch unreachable));
+}
+
+/// The cell for a Unicode placeholder at `row` and `col` of an image. The text is in `buf`.
+pub fn placeholderCell(shown: *const ImageList.Entry, row: u16, col: u16, buf: *[16]u8) Cell {
+    var w: std.Io.Writer = .fixed(buf);
+    kitty.writePlaceholder(&w, row, col, shown.img_id) catch unreachable;
+    return .{
+        .char = .{ .grapheme = w.buffered(), .width = 1 },
+        .style = .{ .fg = rgb(shown.img_id), .ul = rgb(placeholderId(shown.rows, shown.cols)) },
+    };
 }
 
 /// The placement id of an image drawn with Unicode placeholders at this
@@ -279,8 +281,6 @@ fn drawPlaceholder(self: Image, win: Window, opts: DrawOptions) !void {
 pub fn placeholderId(rows: u16, cols: u16) u32 {
     return 1 << 23 | (@as(u32, rows) & 0x3fff) << 9 | (cols & 0x1ff);
 }
-
-const placeholder_char = fmt.comptimePrint("{u}", .{kitty.placeholder});
 
 fn rgb(value: u32) Cell.Color {
     return .{ .rgb = .{ @truncate(value >> 16), @truncate(value >> 8), @truncate(value) } };

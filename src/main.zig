@@ -12,6 +12,7 @@ pub const GraphemeCache = @import("GraphemeCache.zig");
 pub const graphics = @import("graphics.zig");
 pub const gwidth = @import("gwidth.zig");
 pub const Image = @import("Image.zig");
+pub const ImageList = @import("ImageList.zig");
 pub const AllocatingScreen = @import("InternalScreen.zig");
 pub const Key = @import("Key.zig");
 pub const loop = @import("loop.zig");
