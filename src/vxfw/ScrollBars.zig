@@ -115,9 +115,9 @@ pub const Inset = struct {
     bottom: u16 = 0,
 };
 
-pub fn widget(self: *const ScrollBars) vxfw.Widget {
+pub fn widget(self: *ScrollBars) vxfw.Widget {
     return .{
-        .userdata = @constCast(self),
+        .userdata = self,
         .eventHandler = typeErasedEventHandler,
         .captureHandler = typeErasedCaptureHandler,
         .drawFn = typeErasedDrawFn,

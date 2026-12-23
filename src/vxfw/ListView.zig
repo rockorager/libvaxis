@@ -61,9 +61,9 @@ item_count: ?u32 = null,
 /// scroll position
 scroll: Scroll = .{},
 
-pub fn widget(self: *const ListView) vxfw.Widget {
+pub fn widget(self: *ListView) vxfw.Widget {
     return .{
-        .userdata = @constCast(self),
+        .userdata = self,
         .eventHandler = typeErasedEventHandler,
         .drawFn = typeErasedDrawFn,
     };
@@ -558,7 +558,7 @@ test ListView {
     // 6     mno
 
     // Create the list view
-    const list_view: ListView = .{
+    var list_view: ListView = .{
         .wheel_scroll = .{ .amount = 1 }, // Set wheel scroll to one
         .children = .{ .slice = &.{
             abc.widget(),
@@ -912,7 +912,7 @@ test "ListView: uneven scroll" {
     // 6
 
     // Create the list view
-    const list_view: ListView = .{
+    var list_view: ListView = .{
         .wheel_scroll = .{ .amount = 1 }, // Set wheel scroll to one
         .children = .{ .slice = &.{
             zero.widget(),
