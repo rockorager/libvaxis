@@ -13,6 +13,7 @@ pub const Animated = @import("Animated.zig");
 pub const Border = @import("Border.zig");
 pub const Button = @import("Button.zig");
 pub const Center = @import("Center.zig");
+pub const Fade = @import("Fade.zig");
 pub const FlexColumn = @import("FlexColumn.zig");
 pub const FlexRow = @import("FlexRow.zig");
 pub const Image = @import("Image.zig");
