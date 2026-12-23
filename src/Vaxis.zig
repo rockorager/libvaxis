@@ -435,6 +435,14 @@ pub fn addGraphicsFeatures(vx: *Vaxis, features: kitty.Features) void {
     vx.state.graphics_features_answered = true;
 }
 
+/// Whether the terminal replied that it plays animations. False if vaxis only
+/// guessed it.
+pub fn animationConfirmed(vx: *Vaxis) bool {
+    vx.query_mutex.lockUncancelable(vx.io);
+    defer vx.query_mutex.unlock(vx.io);
+    return vx.caps.kitty_graphics_features.animation and !vx.caps.kitty_graphics_features_guessed;
+}
+
 /// Both probes move the cursor home first, so only the reported column
 /// matters. A terminal without OSC 66 swallows the payload and reports
 /// column 0.

@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
+pub const AnimatedImage = @import("AnimatedImage.zig");
 pub const animation = @import("animation.zig");
 pub const Cell = @import("Cell.zig");
 pub const Color = Cell.Color;
