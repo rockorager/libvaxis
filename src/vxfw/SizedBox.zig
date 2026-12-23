@@ -1,3 +1,5 @@
+//! Draws its child at a fixed size, limited to the space available.
+
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
@@ -6,7 +8,8 @@ const vxfw = @import("vxfw.zig");
 const SizedBox = @This();
 
 child: vxfw.Widget,
-size: vxfw.Size,
+/// Width and height. A null side is left to the child.
+size: vxfw.MaxSize,
 
 pub fn widget(self: *const SizedBox) vxfw.Widget {
     return .{
@@ -27,14 +30,16 @@ fn typeErasedMeasureFn(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!v
 }
 
 fn childContext(self: *const SizedBox, ctx: vxfw.DrawContext) vxfw.DrawContext {
-    const max: vxfw.MaxSize = .{
-        .width = if (ctx.max.width) |max_w| max_w else self.size.width,
-        .height = if (ctx.max.height) |max_h| max_h else self.size.height,
-    };
-    const min: vxfw.Size = .{
-        .width = @min(@max(ctx.min.width, self.size.width), max.width.?),
-        .height = @min(@max(ctx.min.height, self.size.height), max.height.?),
-    };
+    var min = ctx.min;
+    var max = ctx.max;
+    if (self.size.width) |width| {
+        min.width = @min(@max(width, ctx.min.width), ctx.max.width orelse std.math.maxInt(u16));
+        max.width = min.width;
+    }
+    if (self.size.height) |height| {
+        min.height = @min(@max(height, ctx.min.height), ctx.max.height orelse std.math.maxInt(u16));
+        max.height = min.height;
+    }
     return ctx.withConstraints(min, max);
 }
 
@@ -92,7 +97,9 @@ test SizedBox {
     {
         const result = try box_widget.draw(draw_ctx);
         // The sized box is smaller than the constraints, so we should be the desired size
-        try std.testing.expectEqual(sized_box.size, result.size);
+        try std.testing.expectEqual(@as(vxfw.Size, .{ .width = 10, .height = 10 }), result.size);
+        // The child can't grow past the box
+        try std.testing.expectEqual(@as(vxfw.Size, .{ .width = 10, .height = 10 }), test_widget.max.size());
     }
 
     {
@@ -107,6 +114,70 @@ test SizedBox {
     // The sized box is smaller than the constraints, so we should be that size
     try std.testing.expectEqual(@as(vxfw.Size, .{ .width = 8, .height = 8 }), test_widget.min);
     try std.testing.expectEqual(@as(vxfw.Size, .{ .width = 8, .height = 8 }), test_widget.max.size());
+}
+
+test "SizedBox: constraints from the parent" {
+    const Probe = struct {
+        fn draw(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
+            const seen: *vxfw.DrawContext = @ptrCast(@alignCast(ptr));
+            seen.* = ctx;
+            return .empty(.{ .userdata = ptr, .drawFn = draw });
+        }
+    };
+    const Case = struct {
+        size: vxfw.MaxSize,
+        min: vxfw.Size = .{},
+        max: vxfw.MaxSize = .{ .width = 16, .height = 16 },
+        child_min: vxfw.Size,
+        child_max: vxfw.MaxSize,
+    };
+    const cases = [_]Case{
+        // A null side keeps the parent's constraints
+        .{
+            .size = .{ .height = 3 },
+            .min = .{ .width = 2 },
+            .child_min = .{ .width = 2, .height = 3 },
+            .child_max = .{ .width = 16, .height = 3 },
+        },
+        // No maximum from the parent
+        .{
+            .size = .{ .width = 10, .height = 3 },
+            .max = .{},
+            .child_min = .{ .width = 10, .height = 3 },
+            .child_max = .{ .width = 10, .height = 3 },
+        },
+        // The parent's minimum is larger than the box
+        .{
+            .size = .{ .width = 10, .height = 3 },
+            .min = .{ .width = 12 },
+            .child_min = .{ .width = 12, .height = 3 },
+            .child_max = .{ .width = 12, .height = 3 },
+        },
+        // No space
+        .{
+            .size = .{ .width = 10, .height = 3 },
+            .max = .{ .width = 0, .height = 0 },
+            .child_min = .{},
+            .child_max = .{ .width = 0, .height = 0 },
+        },
+    };
+    for (cases) |case| {
+        const ctx: vxfw.DrawContext = .{
+            .arena = std.testing.allocator,
+            .min = case.min,
+            .max = case.max,
+            .now = .zero,
+            .cell_size = .{ .width = 10, .height = 20 },
+        };
+        var seen: vxfw.DrawContext = ctx;
+        const box: SizedBox = .{
+            .child = .{ .userdata = &seen, .drawFn = Probe.draw },
+            .size = case.size,
+        };
+        _ = try box.widget().draw(ctx);
+        try std.testing.expectEqual(case.child_min, seen.min);
+        try std.testing.expectEqual(case.child_max, seen.max);
+    }
 }
 
 test "refAllDecls" {
