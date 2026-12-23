@@ -32,11 +32,15 @@ Unix-likes.
 - Color Mode Updates (Mode 2031)
 - [In-Band Resize Reports](https://gist.github.com/rockorager/e695fb2924d36b2bcf1fff4a3704bd83) (Mode 2048)
 - Images ([kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/))
-- [Explicit Width](https://github.com/kovidgoyal/kitty/blob/master/docs/text-sizing-protocol.rst) (width modifiers only)
+- [Text Sizing](https://github.com/kovidgoyal/kitty/blob/master/docs/text-sizing-protocol.rst) (explicit width and scaled text, OSC 66)
+- [Multiple Cursors](https://sw.kovidgoyal.net/kitty/multiple-cursors-protocol/)
+- [`NO_COLOR`](https://no-color.org)
 
 ## Usage
 
 [Documentation](https://rockorager.github.io/libvaxis/#vaxis.Vaxis)
+
+[USAGE.md](USAGE.md) describes cursor position queries and custom event loops.
 
 The library provides both a low level API suitable for making applications of
 any sort as well as a higher level framework. The low level API is suitable for
@@ -279,6 +283,44 @@ pub fn main(init: std.process.Init) !void {
 }
 ```
 
+#### Widgets
+
+| Widget | Use |
+| --- | --- |
+| `Text`, `RichText` | Text in one style or several styles |
+| `Button`, `TextField` | Clicks and text input |
+| `ListView` | A list with a cursor |
+| `ScrollView`, `ScrollBars` | Content that scrolls in both directions |
+| `SplitView` | Two resizable sides |
+| `FlexRow`, `FlexColumn` | Children in a row or a column |
+| `Border`, `Center`, `Padding`, `SizedBox` | Layout for one child |
+| `Image`, `AnimatedImage` | Images |
+| `Spinner`, `Fade`, `Animated` | Animations |
+
+See [list_view.zig](examples/list_view.zig), [scroll.zig](examples/scroll.zig),
+[split_view.zig](examples/split_view.zig) and [fuzzy.zig](examples/fuzzy.zig),
+which uses a `TextField`.
+
+Keep widgets that store state, such as `Button`, `TextField` and `ScrollView`,
+between frames. Create the others in the draw function.
+
+#### Clipboard and paste
+
+`App` turns on bracketed paste. The focused widget gets these events:
+
+```zig
+// In an event handler
+switch (event) {
+    .key_press => |key| {
+        if (key.matches('y', .{})) try ctx.copyToClipboard("some text");
+    },
+    .paste => |text| try self.insert(text),
+    else => {},
+}
+```
+
+The text is valid only while the event is handled, so copy it to keep it.
+
 #### Animations
 
 These widgets redraw themselves for as long as they are on screen:
@@ -321,7 +363,7 @@ Vaxis requires three basic primitives to operate:
 2. An instance of Vaxis
 3. An event loop
 
-The library provides a general purpose posix TTY implementation, as well as a
+The library provides a TTY implementation for POSIX and Windows, as well as a
 multi-threaded event loop implementation. Users of the library are encouraged to
 use the event loop of their choice. The event loop is responsible for reading
 the TTY, passing the read bytes to the vaxis parser, and handling events.
@@ -329,15 +371,14 @@ the TTY, passing the read bytes to the vaxis parser, and handling events.
 A core feature of Vaxis is its ability to detect features via terminal queries
 instead of relying on a terminfo database. This requires that the event loop
 also handle these query responses and update the Vaxis.caps struct accordingly.
-See the `Loop` implementation to see how this is done if writing your own event
-loop.
+`vaxis.Loop` does this for you. To write your own event loop, see
+[Custom Event Loops](USAGE.md#custom-event-loops).
 
 ```zig
 const std = @import("std");
 const vaxis = @import("vaxis");
 const Cell = vaxis.Cell;
 const TextInput = vaxis.widgets.TextInput;
-const border = vaxis.widgets.border;
 
 // This can contain internal events as well as Vaxis events.
 // Internal events can be posted into the same queue as vaxis events to allow
@@ -365,15 +406,12 @@ pub fn main(init: std.process.Init) !void {
     defer vx.deinit(alloc, tty.writer());
 
 
-    // The event loop requires an intrusive init. We create an instance with
-    // stable pointers to Vaxis and our TTY, then init the instance. Doing so
-    // installs a signal handler for SIGWINCH on posix TTYs
+    // The event loop needs stable pointers to Vaxis and our TTY.
     //
     // This event loop is thread safe. It reads the tty in a separate thread
     var loop: vaxis.Loop(Event) = .init(io, &tty, &vx);
 
-    // Start the read loop. This puts the terminal in raw mode and begins
-    // reading user input
+    // Start the read loop, which reads user input
     try loop.start();
     defer loop.stop();
 
@@ -391,6 +429,10 @@ pub fn main(init: std.process.Init) !void {
     // Sends queries to terminal to detect certain features. This should always
     // be called after entering the alt screen, if you are using the alt screen
     try vx.queryTerminal(tty.writer(), .fromSeconds(1));
+
+    // Reports resizes on terminals without in-band resize reports
+    try loop.installResizeHandler();
+    defer loop.uninstallResizeHandler();
 
     while (true) {
         // nextEvent blocks until an event is in the queue
@@ -417,15 +459,8 @@ pub fn main(init: std.process.Init) !void {
             // locks on the screen. All applications must handle this event
             // unless they aren't using a screen (IE only detecting features)
             //
-            // The allocations are because we keep a copy of each cell to
-            // optimize renders. When resize is called, we allocated two slices:
-            // one for the screen, and one for our buffered screen. Each cell in
-            // the buffered screen contains an ArrayList(u8) to be able to store
-            // the grapheme for that cell. Each cell is initialized with a size
-            // of 1, which is sufficient for all of ASCII. Anything requiring
-            // more than one byte will incur an allocation on the first render
-            // after it is drawn. Thereafter, it will not allocate unless the
-            // screen is resized
+            // Vaxis allocates two copies of the screen here, and compares them
+            // on each render to write only the cells that changed.
             .winsize => |ws| try vx.resize(alloc, tty.writer(), ws),
             else => {},
         }
@@ -447,10 +482,10 @@ pub fn main(init: std.process.Init) !void {
 
         // Create a bordered child window
         const child = win.child(.{
-            .x_off = win.width / 2 - 20,
-            .y_off = win.height / 2 - 3,
-            .width = 40 ,
-            .height = 3 ,
+            .x_off = win.width / 2 -| 20,
+            .y_off = win.height / 2 -| 3,
+            .width = 40,
+            .height = 3,
             .border = .{
                 .where = .all,
                 .style = style,
@@ -460,18 +495,59 @@ pub fn main(init: std.process.Init) !void {
         // Draw the text_input in the child window
         text_input.draw(child);
 
-        // Render the screen. Using a buffered writer will offer much better
-	// performance, but is not required
+        // Render the screen
         try vx.render(tty.writer());
     }
 }
 ```
 
+### Clipboard and paste
+
+Pasted text and clipboard contents need an allocator:
+
+```zig
+vx.setPasteAllocator(alloc);
+try vx.setBracketedPaste(tty.writer(), true);
+```
+
+Add the events to your `Event` type. The app owns their contents:
+
+```zig
+const Event = union(enum) {
+    key_press: vaxis.Key,
+    winsize: vaxis.Winsize,
+    paste: []const u8,
+    clipboard: vaxis.clipboard.Contents,
+};
+
+// In the event loop
+.paste => |text| {
+    defer alloc.free(text);
+    try text_input.insertSliceAtCursor(text);
+},
+.clipboard => |contents| {
+    defer contents.deinit(alloc);
+    if (contents.get("text/plain")) |text| try text_input.insertSliceAtCursor(text);
+},
+```
+
+Write and read the clipboard:
+
+```zig
+try vx.copyToSystemClipboard(tty.writer(), null, .{ .text = "some text" });
+try vx.requestSystemClipboard(tty.writer(), .text);
+```
+
+Many terminals ask the user before a read, or refuse it. To use other MIME types,
+pass `.mime`. If you pass an allocator to `copyToSystemClipboard`, vaxis sends
+plain text when the terminal refuses the write. For that, pass `clipboard_write` events to
+`handleClipboardWrite`.
+
 ### Images
 
 Vaxis does not decode images; the terminal does. `loadImage` sends a PNG as
-it is, and `transmitImage` sends raw RGB or RGBA pixels. For any other format,
-decode it with an image library and transmit the pixels. We recommend
+it is, and `transmit` sends raw RGB or RGBA pixels. For any other format, decode
+it with an image library and transmit the pixels. We recommend
 [baskingspot/image](https://github.com/baskingspot/image): it reads PNG, JPEG,
 GIF, WebP, TIFF, JPEG XL, and more, in pure Zig.
 
@@ -486,7 +562,11 @@ defer alloc.free(work);
 const dst = try image.PixelBuffer.init(pixels, .rgba8, config.width, config.height);
 _ = try decoder.decodeFrame(dst, work) orelse return error.NoFrames;
 
-const img = try vx.transmitImage(alloc, tty.writer(), pixels, @intCast(config.width), @intCast(config.height), .rgba);
+const img = try vx.transmit(alloc, tty.writer(), .{ .bytes = pixels }, .{
+    .format = .rgba,
+    .width = @intCast(config.width),
+    .height = @intCast(config.height),
+});
 ```
 
 Text drawn after an image hides the part below it. Text drawn before it stays
@@ -546,9 +626,9 @@ try app.run(model.widget(), .{ .image_loader = .{ .userdata = model, .sendFn = s
 
 ## C library
 
-libvaxis can be built as a C library exposing the terminal input parser:
-feed it bytes read from a tty and it produces key, mouse, paste, focus, and
-terminal-capability events.
+libvaxis can be built as a C library. It has a terminal runtime with a TTY,
+events, windows, rendering and images. It also has the input parser on its own,
+for programs that read the terminal themselves.
 
 ```sh
 zig build lib
@@ -556,8 +636,11 @@ zig build lib
 
 This installs `libvaxis.a`, `libvaxis.so`, and the `vaxis.h` header into
 `zig-out`. The full interface is documented in
-[include/vaxis.h](include/vaxis.h); a complete example lives at
-[examples/c/parse.c](examples/c/parse.c).
+[include/vaxis.h](include/vaxis.h). These examples show each part:
+
+- [examples/c/tty.c](examples/c/tty.c): open a terminal and handle resizes
+- [examples/c/runtime.c](examples/c/runtime.c): draw to a screen
+- [examples/c/parse.c](examples/c/parse.c): parse input
 
 When only one linkage is needed, use `zig build lib-static` or
 `zig build lib-shared`. The combined `lib` step compiles the C API once and
@@ -566,6 +649,8 @@ reuses that object code for both library formats.
 Events are opaque handles read through accessor functions, so event
 payloads can grow without breaking the ABI. Event data is owned by the
 parser and valid until the next parse call; nothing is freed by the caller.
+
+To parse input without the runtime:
 
 ```c
 #include <vaxis.h>
