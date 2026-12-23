@@ -279,6 +279,40 @@ pub fn main(init: std.process.Init) !void {
 }
 ```
 
+#### Animations
+
+These widgets redraw themselves for as long as they are on screen:
+
+- `vxfw.Spinner` cycles through frames.
+- `vxfw.Fade` fades a child in and out with `show` and `hide`.
+- `vxfw.AnimatedImage` plays an image. The terminal plays it if it can.
+- `vxfw.Animated` calls your draw function with a value from 0 to 1.
+
+To move a value to a new target, such as a progress bar's length, use
+`vaxis.animation.Transition`:
+
+```zig
+// In an event handler
+self.progress.set(0.6, ctx.now());
+ctx.redraw = true;
+
+// In a draw function
+const filled = self.progress.value(ctx.now);
+surface.redrawAfter(self.progress.nextStep(ctx.now));
+```
+
+Without `redrawAfter`, the value changes only when something else causes a
+redraw.
+
+Free a widget only after a frame is drawn without it. `Fade` calls `onHidden`
+after that frame, so the app can free the fade there. Call `stop` before you
+free a `Fade` or `Animated` that may still run.
+
+See [examples/animation.zig](examples/animation.zig).
+
+An app with a custom event loop sets `DrawContext.now` to the awake clock's time
+for each frame. It draws the next frame after `Surface.nextRedraw` milliseconds.
+
 ### Low level API
 
 Vaxis requires three basic primitives to operate:
