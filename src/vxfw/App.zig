@@ -68,6 +68,7 @@ pub fn run(self: *App, widget: Widget, opts: Options) anyerror!void {
 
     try vx.enterAltScreen(tty.writer());
     try vx.queryTerminal(tty.writer(), .fromSeconds(1));
+    try self.queryPalette(tty.writer());
     vx.setPasteAllocator(self.allocator);
     try vx.setBracketedPaste(tty.writer(), true);
     try vx.subscribeToColorSchemeUpdates(tty.writer());
@@ -168,6 +169,16 @@ pub fn run(self: *App, widget: Widget, opts: Options) anyerror!void {
     }
 }
 
+/// Asks for the default and ANSI colors, which arrive as color reports
+fn queryPalette(self: *const App, writer: *std.Io.Writer) !void {
+    if (!self.vx.canShowRgb()) return;
+    var kinds: [18]vaxis.Color.Kind = undefined;
+    kinds[0] = .fg;
+    kinds[1] = .bg;
+    for (kinds[2..], 0..) |*kind, index| kind.* = .{ .index = @intCast(index) };
+    try self.vx.queryColors(writer, &kinds);
+}
+
 fn updateFocus(self: *App, ctx: *vxfw.EventContext, handler: *FocusHandler) anyerror!void {
     while (self.wants_focus) |widget| {
         self.wants_focus = null;
@@ -225,6 +236,16 @@ fn dispatchEvents(
                 try self.vx.resize(self.allocator, self.tty.writer(), ws);
                 ctx.redraw = true;
             },
+            .color_report => |report| {
+                if (self.vx.recordColor(report)) ctx.redraw = true;
+                try focus_handler.handleEvent(ctx, event);
+                try self.handleCommand(&ctx.cmds);
+            },
+            .color_scheme => {
+                try self.queryPalette(self.tty.writer());
+                try focus_handler.handleEvent(ctx, event);
+                try self.handleCommand(&ctx.cmds);
+            },
             .clipboard_write => |status| {
                 self.vx.handleClipboardWrite(self.tty.writer(), status) catch |err| {
                     std.log.err("copy error: {}", .{err});
@@ -274,6 +295,7 @@ fn doLayout(
         },
         .image_placeholders = vx.screen.image_placeholders,
         .now = now,
+        .palette = &vx.screen.palette,
     };
     const surface = try widget.draw(draw_context);
     self.redraw_at = if (surface.nextRedraw()) |ms| now.addDuration(.fromMilliseconds(ms)) else null;
@@ -1137,6 +1159,55 @@ test "App redraws when the last layout next changes" {
         try app.checkTimers(&ctx);
         try testing.expect(!ctx.redraw);
     }
+}
+
+test "App keeps the terminal's colors and asks for them again when the color scheme changes" {
+    const testing = std.testing;
+    const Probe = struct {
+        fn handle(_: *anyopaque, _: *vxfw.EventContext, _: vxfw.Event) anyerror!void {}
+
+        fn draw(_: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
+            testing.expectEqual([3]u8{ 1, 2, 3 }, ctx.palette.bg.?) catch unreachable;
+            return .empty(.{ .userdata = undefined, .drawFn = draw });
+        }
+    };
+    var env = try testing.environ.createMap(testing.allocator);
+    defer env.deinit();
+    var app: App = try .init(testing.io, testing.allocator, &env, &.{});
+    defer app.deinit();
+    app.vx.caps.rgb = true;
+
+    var userdata: u8 = 0;
+    const widget: Widget = .{ .userdata = &userdata, .eventHandler = Probe.handle, .drawFn = Probe.draw };
+    var loop: EventLoop = .init(testing.io, &app.tty, &app.vx);
+    var mouse: vxfw.MouseHandler = .init(widget);
+    defer mouse.deinit(testing.allocator);
+    var focus: FocusHandler = .init(testing.allocator, widget);
+    defer focus.deinit(testing.allocator);
+    try focus.path_to_focused.append(testing.allocator, widget);
+    var ctx: vxfw.EventContext = .{ .io = testing.io, .alloc = testing.allocator, .cmds = .empty, .redraw = false };
+    defer ctx.cmds.deinit(testing.allocator);
+
+    const report: vxfw.Event = .{ .color_report = .{ .kind = .bg, .value = .{ 1, 2, 3 } } };
+    for ([_]bool{ true, false }) |redraw| {
+        ctx.redraw = false;
+        try loop.postEvent(report);
+        try app.dispatchEvents(&loop, &ctx, &mouse, &focus);
+        try testing.expectEqual(redraw, ctx.redraw);
+    }
+    try app.vx.resize(testing.allocator, app.tty.writer(), .{ .cols = 4, .rows = 2, .x_pixel = 0, .y_pixel = 0 });
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    _ = try app.doLayout(widget, &arena);
+
+    var sink: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer sink.deinit();
+    try app.queryPalette(&sink.writer);
+    try testing.expectEqual(18, std.mem.count(u8, sink.written(), "?"));
+    app.vx.caps.no_color = true;
+    sink.clearRetainingCapacity();
+    try app.queryPalette(&sink.writer);
+    try testing.expectEqual(0, sink.written().len);
 }
 
 test {

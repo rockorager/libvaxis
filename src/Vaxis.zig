@@ -311,6 +311,7 @@ pub fn resize(
         errdefer screen.deinit(alloc);
         screen.width_method = self.caps.unicode;
         screen.image_placeholders = self.tmux;
+        screen.palette = self.screen.palette;
         var screen_last: InternalScreen = try .init(alloc, winsize.cols, winsize.rows);
         errdefer screen_last.deinit(alloc);
         try screen_last.virtuals.appendSlice(screen_last.arena.allocator(), self.screen_last.virtuals.items);
@@ -2657,6 +2658,21 @@ pub fn queryColor(_: *const Vaxis, tty: *std.Io.Writer, kind: Cell.Color.Kind) !
 pub fn queryColors(_: *const Vaxis, tty: *std.Io.Writer, kinds: []const Cell.Color.Kind) !void {
     for (kinds) |kind| try writeColorQuery(tty, kind);
     try tty.flush();
+}
+
+/// Whether cells can have blended colors
+pub fn canShowRgb(self: *const Vaxis) bool {
+    return self.caps.rgb and !self.caps.no_color;
+}
+
+/// Keeps a reported color in the screen's palette. Call it on the thread that
+/// draws. Does nothing if the terminal can't show RGB colors. Returns whether
+/// the palette changed.
+pub fn recordColor(self: *Vaxis, report: Cell.Color.Report) bool {
+    if (!self.canShowRgb()) return false;
+    const before = self.screen.palette;
+    self.screen.palette.record(report);
+    return !std.meta.eql(before, self.screen.palette);
 }
 
 fn writeColorQuery(tty: *std.Io.Writer, kind: Cell.Color.Kind) !void {
