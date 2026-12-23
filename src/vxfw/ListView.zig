@@ -1,3 +1,6 @@
+//! A vertical list with a cursor. Items can have different heights. Use `ScrollView` for content that
+//! also scrolls sideways, has scroll bars or loads in pages.
+
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -26,22 +29,22 @@ const Scroll = struct {
     /// Index of the first fully-in-view widget
     top: u32 = 0,
     /// Line offset within the top widget.
-    offset: i17 = 0,
+    vertical_offset: i17 = 0,
     /// Pending scroll amount
     pending_lines: i17 = 0,
     /// If there is more room to scroll down
-    has_more: bool = true,
+    has_more_vertical: bool = true,
     /// The cursor must be in the viewport
     wants_cursor: bool = false,
 
     fn linesDown(self: *Scroll, n: u8) bool {
-        if (!self.has_more) return false;
+        if (!self.has_more_vertical) return false;
         self.pending_lines += n;
         return true;
     }
 
     fn linesUp(self: *Scroll, n: u8) bool {
-        if (self.top == 0 and self.offset == 0) return false;
+        if (self.top == 0 and self.vertical_offset == 0) return false;
         self.pending_lines -= @intCast(n);
         return true;
     }
@@ -205,7 +208,7 @@ pub fn prevItem(self: *ListView, ctx: *vxfw.EventContext) void {
 pub fn ensureScroll(self: *ListView) void {
     if (self.cursor <= self.scroll.top) {
         self.scroll.top = @intCast(self.cursor);
-        self.scroll.offset = 0;
+        self.scroll.vertical_offset = 0;
     } else {
         self.scroll.wants_cursor = true;
     }
@@ -288,11 +291,11 @@ fn insertChildren(
     }
 
     // Our new offset is the "upheight"
-    self.scroll.offset = upheight;
+    self.scroll.vertical_offset = upheight;
 
     // Reset origins if we overshot and put the top item too low
     if (self.scroll.top == 0 and upheight > 0) {
-        self.scroll.offset = 0;
+        self.scroll.vertical_offset = 0;
         var row: i17 = 0;
         for (child_list.items) |*child| {
             child.origin.row = row;
@@ -300,7 +303,7 @@ fn insertChildren(
         }
     }
     // Our new offset is the "upheight"
-    self.scroll.offset = upheight;
+    self.scroll.vertical_offset = upheight;
 }
 
 fn totalHeight(list: *const std.ArrayList(vxfw.SubSurface)) usize {
@@ -332,13 +335,13 @@ fn drawBuilder(self: *ListView, ctx: vxfw.DrawContext, builder: Builder) Allocat
     // Set state
     {
         // Assume we have more. We only know we don't after drawing
-        self.scroll.has_more = true;
+        self.scroll.has_more_vertical = true;
     }
 
     var child_list: std.ArrayList(vxfw.SubSurface) = .empty;
 
     // Accumulated height tracks how much height we have drawn. It's initial state is
-    // (scroll.offset + scroll.pending_lines) lines _above_ the surface top edge.
+    // (scroll.vertical_offset + scroll.pending_lines) lines _above_ the surface top edge.
     // Example:
     // 1. Scroll up 3 lines:
     //      pending_lines = -3
@@ -356,7 +359,7 @@ fn drawBuilder(self: *ListView, ctx: vxfw.DrawContext, builder: Builder) Allocat
     //      accumulated_height = -(0 + 3) = -3;
     //      Our first widget is placed at row -3. It's possible it consumes the entire widget. We
     //      will check for this at the end and only include visible children
-    var accumulated_height: i17 = -(self.scroll.offset + self.scroll.pending_lines);
+    var accumulated_height: i17 = -(self.scroll.vertical_offset + self.scroll.pending_lines);
 
     // We handled the pending scroll by assigning accumulated_height. Reset it's state
     self.scroll.pending_lines = 0;
@@ -369,7 +372,7 @@ fn drawBuilder(self: *ListView, ctx: vxfw.DrawContext, builder: Builder) Allocat
     // accumulated_height > 0, we reset state here. We can't scroll up anymore so we set
     // accumulated_height to 0.
     if (accumulated_height > 0 and self.scroll.top == 0) {
-        self.scroll.offset = 0;
+        self.scroll.vertical_offset = 0;
         accumulated_height = 0;
     }
 
@@ -411,14 +414,14 @@ fn drawBuilder(self: *ListView, ctx: vxfw.DrawContext, builder: Builder) Allocat
             break; // Break if we drew enough
     } else {
         // This branch runs if we ran out of items. Set our state accordingly
-        self.scroll.has_more = false;
+        self.scroll.has_more_vertical = false;
     }
 
     var total_height: usize = totalHeight(&child_list);
 
     // If we reached the bottom, don't have enough height to fill the screen, and have room to add
     // more, then we add more until out of items or filled the space. This can happen on a resize
-    if (!self.scroll.has_more and total_height < max_size.height and self.scroll.top > 0) {
+    if (!self.scroll.has_more_vertical and total_height < max_size.height and self.scroll.top > 0) {
         try self.insertChildren(ctx, builder, &child_list, @intCast(max_size.height - total_height));
         // Set the new total height
         total_height = totalHeight(&child_list);
@@ -477,7 +480,7 @@ fn drawBuilder(self: *ListView, ctx: vxfw.DrawContext, builder: Builder) Allocat
             // We need to change the max constraint to be optional sizes so that we can support
             // unbounded drawing in scrollable areas
             self.scroll.top = self.cursor;
-            self.scroll.offset = 0;
+            self.scroll.vertical_offset = 0;
             child_list.clearRetainingCapacity();
             try child_list.append(ctx.arena, .{
                 .origin = .{ .col = 0, .row = 0 },
@@ -485,16 +488,16 @@ fn drawBuilder(self: *ListView, ctx: vxfw.DrawContext, builder: Builder) Allocat
                 .z_index = 0,
             });
             total_height = sub.surface.size.height;
-            self.scroll.has_more = total_height > max_size.height or
+            self.scroll.has_more_vertical = total_height > max_size.height or
                 builder.itemAtIdx(@as(usize, self.cursor) + 1, self.cursor) != null;
         }
     }
 
     // If we reached the bottom, we need to reset origins
-    if (!self.scroll.has_more and total_height < max_size.height) {
+    if (!self.scroll.has_more_vertical and total_height < max_size.height) {
         // anchor top
         assert(self.scroll.top == 0);
-        self.scroll.offset = 0;
+        self.scroll.vertical_offset = 0;
         var origin: i17 = 0;
         for (0..child_list.items.len) |idx| {
             var child = child_list.items[idx];
@@ -502,7 +505,7 @@ fn drawBuilder(self: *ListView, ctx: vxfw.DrawContext, builder: Builder) Allocat
             origin += child.surface.size.height;
             child_list.items[idx] = child;
         }
-    } else if (!self.scroll.has_more) {
+    } else if (!self.scroll.has_more_vertical) {
         // anchor bottom
         var origin: i17 = max_size.height;
         var idx: usize = child_list.items.len;
@@ -520,7 +523,7 @@ fn drawBuilder(self: *ListView, ctx: vxfw.DrawContext, builder: Builder) Allocat
     for (child_list.items, 0..) |child, idx| {
         if (child.origin.row <= 0 and child.origin.row + child.surface.size.height > 0) {
             start = idx;
-            self.scroll.offset = -child.origin.row;
+            self.scroll.vertical_offset = -child.origin.row;
             self.scroll.top += @intCast(idx);
         }
         if (child.origin.row > max_size.height) {
@@ -607,7 +610,7 @@ test ListView {
     try list_widget.handleEvent(&ctx, .{ .mouse = mouse_event });
     // Wheel up doesn't adjust the scroll
     try std.testing.expectEqual(0, list_view.scroll.top);
-    try std.testing.expectEqual(0, list_view.scroll.offset);
+    try std.testing.expectEqual(0, list_view.scroll.vertical_offset);
 
     // Send a wheel down
     mouse_event.button = .wheel_down;
@@ -623,7 +626,7 @@ test ListView {
     // 6     mno
     // We should have gone down 1 line, and not changed our top widget
     try std.testing.expectEqual(0, list_view.scroll.top);
-    try std.testing.expectEqual(1, list_view.scroll.offset);
+    try std.testing.expectEqual(1, list_view.scroll.vertical_offset);
     // One more widget has scrolled into view
     try std.testing.expectEqual(3, surface.children.len);
 
@@ -640,14 +643,14 @@ test ListView {
     // 6 |   mno
     // We should have gone down 2 lines, which scrolls our top widget out of view
     try std.testing.expectEqual(1, list_view.scroll.top);
-    try std.testing.expectEqual(0, list_view.scroll.offset);
+    try std.testing.expectEqual(0, list_view.scroll.vertical_offset);
     try std.testing.expectEqual(3, surface.children.len);
 
     // Scroll down again. We shouldn't advance anymore since we are at the bottom
     try list_widget.handleEvent(&ctx, .{ .mouse = mouse_event });
     surface = try list_widget.draw(draw_ctx);
     try std.testing.expectEqual(1, list_view.scroll.top);
-    try std.testing.expectEqual(0, list_view.scroll.offset);
+    try std.testing.expectEqual(0, list_view.scroll.vertical_offset);
     try std.testing.expectEqual(3, surface.children.len);
 
     // Mouse wheel events don't change the cursor position. Let's press "escape" to reset the
@@ -655,7 +658,7 @@ test ListView {
     try list_widget.handleEvent(&ctx, .{ .key_press = .{ .codepoint = vaxis.Key.escape } });
     surface = try list_widget.draw(draw_ctx);
     try std.testing.expectEqual(0, list_view.scroll.top);
-    try std.testing.expectEqual(0, list_view.scroll.offset);
+    try std.testing.expectEqual(0, list_view.scroll.vertical_offset);
     try std.testing.expectEqual(2, surface.children.len);
 
     // Cursor down
@@ -670,7 +673,7 @@ test ListView {
     // 6     mno
     // Scroll doesn't change
     try std.testing.expectEqual(0, list_view.scroll.top);
-    try std.testing.expectEqual(0, list_view.scroll.offset);
+    try std.testing.expectEqual(0, list_view.scroll.vertical_offset);
     try std.testing.expectEqual(2, surface.children.len);
     try std.testing.expectEqual(1, list_view.cursor);
 
@@ -686,7 +689,7 @@ test ListView {
     // 6     mno
     // Scroll advances one row
     try std.testing.expectEqual(0, list_view.scroll.top);
-    try std.testing.expectEqual(1, list_view.scroll.offset);
+    try std.testing.expectEqual(1, list_view.scroll.vertical_offset);
     try std.testing.expectEqual(3, surface.children.len);
     try std.testing.expectEqual(2, list_view.cursor);
 
@@ -703,7 +706,7 @@ test ListView {
     // We are cursored onto the last item. The entire last item comes into view, effectively
     // advancing the scroll by 2
     try std.testing.expectEqual(1, list_view.scroll.top);
-    try std.testing.expectEqual(0, list_view.scroll.offset);
+    try std.testing.expectEqual(0, list_view.scroll.vertical_offset);
     try std.testing.expectEqual(3, surface.children.len);
     try std.testing.expectEqual(3, list_view.cursor);
 }
@@ -757,7 +760,7 @@ test "ListView: jumpToItem avoids walking intermediate children" {
 
     try std.testing.expectEqual(999, list_view.cursor);
     try std.testing.expectEqual(996, list_view.scroll.top);
-    try std.testing.expectEqual(0, list_view.scroll.offset);
+    try std.testing.expectEqual(0, list_view.scroll.vertical_offset);
     try std.testing.expectEqual(4, surface.children.len);
     try std.testing.expect(calls < 10);
 }
@@ -772,7 +775,7 @@ test "ListView: jumpToItem clamps to item count" {
 
     try std.testing.expectEqual(9, list_view.cursor);
     try std.testing.expectEqual(9, list_view.scroll.top);
-    try std.testing.expectEqual(0, list_view.scroll.offset);
+    try std.testing.expectEqual(0, list_view.scroll.vertical_offset);
 }
 
 test "ListView: scrollToBottom avoids walking intermediate children" {
@@ -824,7 +827,7 @@ test "ListView: scrollToBottom avoids walking intermediate children" {
 
     try std.testing.expectEqual(0, list_view.cursor);
     try std.testing.expectEqual(996, list_view.scroll.top);
-    try std.testing.expectEqual(0, list_view.scroll.offset);
+    try std.testing.expectEqual(0, list_view.scroll.vertical_offset);
     try std.testing.expectEqual(4, surface.children.len);
     try std.testing.expect(calls < 10);
 }
@@ -842,7 +845,7 @@ test "ListView: scrollToBottom gets count from slice" {
 
     try std.testing.expectEqual(0, list_view.cursor);
     try std.testing.expectEqual(2, list_view.scroll.top);
-    try std.testing.expectEqual(0, list_view.scroll.offset);
+    try std.testing.expectEqual(0, list_view.scroll.vertical_offset);
     try std.testing.expectEqual(3, list_view.item_count);
 }
 
@@ -971,7 +974,7 @@ test "ListView: uneven scroll" {
     // 5 |
     // 6 |
     try std.testing.expectEqual(3, list_view.scroll.top);
-    try std.testing.expectEqual(0, list_view.scroll.offset);
+    try std.testing.expectEqual(0, list_view.scroll.vertical_offset);
     try std.testing.expectEqual(4, surface.children.len);
 
     // Now wheel_up two times should move us two lines up
@@ -980,7 +983,7 @@ test "ListView: uneven scroll" {
     try list_widget.handleEvent(&ctx, .{ .mouse = mouse_event });
     surface = try list_widget.draw(draw_ctx);
     try std.testing.expectEqual(1, list_view.scroll.top);
-    try std.testing.expectEqual(0, list_view.scroll.offset);
+    try std.testing.expectEqual(0, list_view.scroll.vertical_offset);
     try std.testing.expectEqual(4, surface.children.len);
 }
 
@@ -1009,7 +1012,7 @@ test "ListView: cursor on a child exactly as tall as the viewport" {
 
     const surface = try list_view.draw(draw_ctx);
     try std.testing.expectEqual(1, list_view.scroll.top);
-    try std.testing.expectEqual(0, list_view.scroll.offset);
+    try std.testing.expectEqual(0, list_view.scroll.vertical_offset);
     try std.testing.expectEqual(1, surface.children.len);
 }
 
@@ -1039,7 +1042,7 @@ test "ListView: scroll down past a cursored child that fills the viewport" {
 
         _ = try list_view.draw(draw_ctx);
         try std.testing.expectEqual(1, list_view.scroll.top);
-        try std.testing.expectEqual(0, list_view.scroll.offset);
+        try std.testing.expectEqual(0, list_view.scroll.vertical_offset);
         try std.testing.expect(list_view.scroll.linesDown(1));
     }
 }

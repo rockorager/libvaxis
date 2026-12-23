@@ -1,3 +1,6 @@
+//! Scrolls a column of widgets in both directions. Wrap it in `ScrollBars` to draw scroll bars. Use
+//! `ListView` for a list that only needs a cursor.
+
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
