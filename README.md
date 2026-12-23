@@ -534,7 +534,7 @@ const Event = union(enum) {
 Write and read the clipboard:
 
 ```zig
-try vx.copyToSystemClipboard(tty.writer(), null, .{ .text = "some text" });
+try vx.copyToSystemClipboard(null, tty.writer(), .{ .text = "some text" });
 try vx.requestSystemClipboard(tty.writer(), .text);
 ```
 
