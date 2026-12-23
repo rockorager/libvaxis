@@ -36,6 +36,7 @@ pub fn draw(self: *const FlexRow, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Su
         .cell_size = ctx.cell_size,
         .image_placeholders = ctx.image_placeholders,
         .now = ctx.now,
+        .palette = ctx.palette,
     };
 
     var first_pass_width: u16 = 0;

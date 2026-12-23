@@ -6,6 +6,7 @@ const Method = @import("gwidth.zig").Method;
 const ImageList = @import("ImageList.zig");
 const Winsize = @import("main.zig").Winsize;
 const MouseShape = @import("Mouse.zig").Shape;
+const Palette = @import("Palette.zig");
 
 const Screen = @This();
 pub const Cursor = struct { row: u16 = 0, col: u16 = 0 };
@@ -43,6 +44,9 @@ width_method: Method = .wcwidth,
 
 /// Draw every image with Unicode placeholders
 image_placeholders: bool = false,
+
+/// The terminal's colors, for blending. Empty if the terminal can't show RGB colors.
+palette: Palette = .{},
 
 mouse_shape: MouseShape = .default,
 cursor_shape: Cell.CursorShape = .default,

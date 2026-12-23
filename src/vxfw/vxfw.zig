@@ -279,6 +279,9 @@ pub const DrawContext = struct {
     // The frame's time on the awake clock, the same for every widget
     now: std.Io.Timestamp,
 
+    // The terminal's colors, empty if it can't show RGB colors
+    palette: *const vaxis.Palette = &.{},
+
     // Unicode stuff
     var width_method: vaxis.gwidth.Method = .unicode;
 
@@ -307,6 +310,7 @@ pub const DrawContext = struct {
             .cell_size = self.cell_size,
             .image_placeholders = self.image_placeholders,
             .now = self.now,
+            .palette = self.palette,
         };
     }
 };

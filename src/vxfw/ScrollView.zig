@@ -176,6 +176,7 @@ pub const RowCache = struct {
                 .cell_size = ctx.cell_size,
                 .image_placeholders = ctx.image_placeholders,
                 .now = ctx.now,
+                .palette = ctx.palette,
             };
             for (self.rows.items, 0..) |rows, idx| {
                 if (rows != unknown) continue;

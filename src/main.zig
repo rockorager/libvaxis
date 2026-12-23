@@ -19,6 +19,7 @@ pub const Key = @import("Key.zig");
 pub const loop = @import("loop.zig");
 pub const Loop = loop.Loop;
 pub const Mouse = @import("Mouse.zig");
+pub const Palette = @import("Palette.zig");
 pub const Parser = @import("Parser.zig");
 pub const Queue = @import("queue.zig").Queue;
 pub const Screen = @import("Screen.zig");
