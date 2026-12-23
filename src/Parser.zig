@@ -2587,6 +2587,14 @@ test "parse(csi): mouse" {
     try testing.expectEqual(expected.event, result.event);
 }
 
+test "parse(csi): horizontal wheel" {
+    var buf: [1]u8 = undefined;
+    const left = parseCsi("\x1b[<66;1;1M", &buf, null);
+    try testing.expectEqual(.wheel_left, left.event.?.mouse.button);
+    const right = parseCsi("\x1b[<67;1;1M", &buf, null);
+    try testing.expectEqual(.wheel_right, right.event.?.mouse.button);
+}
+
 test "parse(csi): mouse (negative)" {
     var buf: [1]u8 = undefined;
     const input = "\x1b[<35;-50;-100m";
