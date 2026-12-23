@@ -1,77 +1,103 @@
 const std = @import("std");
 
 const vaxis = @import("vaxis");
+const vxfw = vaxis.vxfw;
 
-const Event = union(enum) {
-    key_press: vaxis.Key,
-    winsize: vaxis.Winsize,
+const size = 64;
+const steps = 8;
+
+const Model = struct {
+    app: *vxfw.App,
+    image: ?vaxis.AnimatedImage = null,
+    spinner: vxfw.Spinner = .{},
+    help: vxfw.Text = .{ .text = "space: show or hide the box, r: restart the image, ctrl+c: quit" },
+    box_text: vxfw.Text = .{ .text = "This box fades" },
+    box: vxfw.Border = undefined,
+    fade: vxfw.Fade = undefined,
+    dot: vxfw.Text = .{ .text = "●" },
+    pulse: vxfw.Animated = undefined,
+
+    fn widget(self: *Model) vxfw.Widget {
+        return .{ .userdata = self, .eventHandler = handleEvent, .drawFn = draw };
+    }
+
+    fn handleEvent(ptr: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.Event) anyerror!void {
+        const self: *Model = @ptrCast(@alignCast(ptr));
+        const tty = self.app.tty.writer();
+        switch (event) {
+            .init => {
+                try self.pulse.start(ctx);
+                self.image = loadImage(self.app, tty) catch |err| switch (err) {
+                    error.NoGraphicsCapability => null,
+                    else => return err,
+                };
+                ctx.redraw = true;
+            },
+            .key_press => |key| {
+                if (key.matches('c', .{ .ctrl = true })) ctx.quit = true;
+                if (key.matches(' ', .{}))
+                    try if (self.fade.isShown()) self.fade.hide(ctx) else self.fade.show(ctx);
+                if (key.matches('r', .{})) if (self.image) |*image| {
+                    try image.restart(&self.app.vx, tty, .{});
+                    ctx.redraw = true;
+                };
+            },
+            else => {},
+        }
+    }
+
+    fn drawPulse(ptr: *anyopaque, ctx: vxfw.DrawContext, value: f32) std.mem.Allocator.Error!vxfw.Surface {
+        const self: *Model = @ptrCast(@alignCast(ptr));
+        var surface = try self.dot.widget().draw(ctx);
+        surface.opacity = std.math.lerp(0.3, 1, value);
+        return surface;
+    }
+
+    fn draw(ptr: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator.Error!vxfw.Surface {
+        const self: *Model = @ptrCast(@alignCast(ptr));
+        const image = try ctx.arena.create(vxfw.AnimatedImage);
+        image.* = .{
+            .image = if (self.image) |*image_ptr| image_ptr else null,
+            .fallback = self.spinner.widget(),
+        };
+        const child_ctx = ctx.withConstraints(.{}, ctx.max);
+        const children = try ctx.arena.dupe(vxfw.SubSurface, &.{
+            .{ .origin = .{ .row = 0, .col = 0 }, .surface = try self.help.widget().draw(child_ctx) },
+            .{ .origin = .{ .row = 2, .col = 0 }, .surface = try image.widget().draw(child_ctx) },
+            .{ .origin = .{ .row = 2, .col = 40 }, .surface = try self.pulse.widget().draw(child_ctx) },
+            .{ .origin = .{ .row = 0, .col = 10 }, .surface = try self.fade.widget().draw(child_ctx) },
+        });
+        return .{ .size = ctx.max.size(), .widget = self.widget(), .buffer = &.{}, .children = children };
+    }
 };
 
-pub fn main(init: std.process.Init) !void {
-    const io = init.io;
-    const alloc = init.gpa;
-
-    var buffer: [1024]u8 = undefined;
-    var tty = try vaxis.Tty.init(io, &buffer);
-    defer tty.deinit();
-
-    var vx = try vaxis.init(io, alloc, init.environ_map, .{});
-    defer vx.deinit(alloc, tty.writer());
-
-    var loop: vaxis.Loop(Event) = .init(io, &tty, &vx);
-    try loop.start();
-    defer loop.stop();
-
-    try vx.enterAltScreen(tty.writer());
-    try vx.queryTerminal(tty.writer(), .fromSeconds(1));
-
-    // A bar that sweeps across the image, one frame per step. The terminal
-    // plays the frames, so the app only sends them once.
-    const size = 64;
-    const steps = 8;
-    var pixels: [size * size * 4]u8 = undefined;
-    var img: vaxis.Image = undefined;
-    for (0..steps) |step| {
+/// A bar that sweeps across the image, one frame for each step
+fn loadImage(app: *vxfw.App, tty: *std.Io.Writer) !vaxis.AnimatedImage {
+    var pixels: [steps][size * size * 4]u8 = undefined;
+    var frames: [steps]vaxis.AnimatedImage.Frame = undefined;
+    for (&pixels, &frames, 0..) |*frame_pixels, *frame, step| {
         for (0..size * size) |i| {
             const on = (i % size) / (size / steps) == step;
-            pixels[i * 4 ..][0..4].* = if (on) .{ 0xff, 0xc0, 0, 0xff } else .{ 0x20, 0x20, 0x40, 0xff };
+            frame_pixels[i * 4 ..][0..4].* = if (on) .{ 0xff, 0xc0, 0, 0xff } else .{ 0x20, 0x20, 0x40, 0xff };
         }
-        if (step == 0)
-            img = try vx.transmitImage(alloc, tty.writer(), &pixels, size, size, .rgba)
-        else
-            try vx.addFrame(
-                alloc,
-                tty.writer(),
-                img,
-                .{ .bytes = &pixels },
-                .{ .format = .rgba, .width = size, .height = size, .gap = 80 },
-            );
+        frame.* = .{ .bytes = frame_pixels, .gap_ms = 80 };
     }
-    defer vx.freeImage(tty.writer(), img.id);
-    try vx.animate(tty.writer(), img, .{ .frame = 1, .gap = 80 }, .{});
-    try vx.animate(tty.writer(), img, .{ .state = .loop }, .{});
+    return .load(&app.vx, app.allocator, tty, &frames, .{ .format = .rgba, .width = size, .height = size });
+}
 
-    var running = true;
-    while (true) {
-        const win = vx.window();
-        win.clear();
-        const text = if (vx.caps.kitty_graphics_features.animation)
-            "space: stop or play, ctrl+c: quit"
-        else
-            "This terminal may not play animations. ctrl+c: quit";
-        _ = win.printSegment(.{ .text = text }, .{});
-        try img.draw(win.child(.{ .y_off = 2, .width = 16, .height = 8 }), .{ .scale = .contain });
-        try vx.render(tty.writer());
+pub fn main(init: std.process.Init) !void {
+    var buffer: [1024]u8 = undefined;
+    var app: vxfw.App = try .init(init.io, init.gpa, init.environ_map, &buffer);
+    defer app.deinit();
 
-        switch (try loop.nextEvent()) {
-            .key_press => |key| {
-                if (key.matches('c', .{ .ctrl = true })) return;
-                if (key.matches(' ', .{})) {
-                    running = !running;
-                    try vx.animate(tty.writer(), img, .{ .state = if (running) .loop else .stop }, .{});
-                }
-            },
-            .winsize => |ws| try vx.resize(alloc, tty.writer(), ws),
-        }
-    }
+    var model: Model = .{ .app = &app };
+    model.box = .{ .child = model.box_text.widget() };
+    model.fade = .{ .child = model.box.widget() };
+    model.pulse = .{
+        .timing = .{ .duration_ms = 800, .repeat = .alternate, .easing = .ease_in_out },
+        .drawFn = Model.drawPulse,
+        .userdata = &model,
+    };
+    defer if (model.image) |*image| image.deinit(&app.vx, init.gpa);
+    try app.run(model.widget(), .{});
 }
