@@ -23,6 +23,18 @@ redraw_at: ?std.Io.Timestamp = null,
 pub const Options = struct {
     /// Frames per second
     framerate: u8 = 60,
+    /// Sends images that the terminal doesn't have. Without it, an image the terminal evicts stays
+    /// blank. The terminal reports an eviction only when a frame places the image again, so an image
+    /// that stays in place needs `EventContext.queueRefresh`.
+    image_loader: ?ImageLoader = null,
+};
+
+pub const ImageLoader = struct {
+    userdata: *anyopaque,
+    /// Called before a frame is sent, with an id from `Vaxis.reserveImageId`. Its image is on screen
+    /// and missing from the terminal. Send it with `batch`, so that it shows in the same frame. An
+    /// image that isn't sent is asked for again when the next frame is drawn.
+    sendFn: *const fn (userdata: *anyopaque, vx: *vaxis.Vaxis, tty: *std.Io.Writer, id: u32) anyerror!void,
 };
 
 /// Create an application. We require stable pointers to do the set up, so this will create an App
@@ -165,7 +177,7 @@ pub fn run(self: *App, widget: Widget, opts: Options) anyerror!void {
         mouse_handler.last_frame = surface;
         // Update the focus handler list
         try focus_handler.update(self.allocator, surface);
-        try self.render(surface, focus_handler.focused_widget);
+        try self.render(surface, focus_handler.focused_widget, opts.image_loader);
     }
 }
 
@@ -246,6 +258,11 @@ fn dispatchEvents(
                 try focus_handler.handleEvent(ctx, event);
                 try self.handleCommand(&ctx.cmds);
             },
+            .graphics_reply => |reply| {
+                if (self.vx.handleGraphicsReply(reply)) ctx.redraw = true;
+                try focus_handler.handleEvent(ctx, event);
+                try self.handleCommand(&ctx.cmds);
+            },
             .clipboard_write => |status| {
                 self.vx.handleClipboardWrite(self.tty.writer(), status) catch |err| {
                     std.log.err("copy error: {}", .{err});
@@ -306,6 +323,7 @@ fn render(
     self: *App,
     surface: vxfw.Surface,
     focused_widget: Widget,
+    image_loader: ?ImageLoader,
 ) !void {
     const vx = &self.vx;
     const tty = &self.tty;
@@ -322,6 +340,15 @@ fn render(
     });
     surface.render(root_win, focused_widget);
     try surface.renderSecondaryCursors(self.allocator, root_win);
+
+    if (image_loader) |loader| {
+        // The loader can change the list
+        const missing = try self.allocator.dupe(u32, vx.missingImages());
+        defer self.allocator.free(missing);
+        for (missing) |id| {
+            if (!vx.hasImage(id)) try loader.sendFn(loader.userdata, vx, tty.writer(), id);
+        }
+    }
 
     try vx.render(tty.writer());
 }
@@ -1208,6 +1235,104 @@ test "App keeps the terminal's colors and asks for them again when the color sch
     sink.clearRetainingCapacity();
     try app.queryPalette(&sink.writer);
     try testing.expectEqual(0, sink.written().len);
+}
+
+test "App: the image loader sends images on screen that the terminal lost" {
+    const testing = std.testing;
+    const Probe = struct {
+        const Self = @This();
+
+        ids: [2]u32,
+        shown: usize = 1,
+        sent: std.ArrayList(u32) = .empty,
+        send_all: bool = true,
+
+        fn widget(self: *Self) Widget {
+            return .{ .userdata = self, .eventHandler = handle, .drawFn = draw };
+        }
+
+        fn handle(_: *anyopaque, _: *vxfw.EventContext, _: vxfw.Event) anyerror!void {}
+
+        fn draw(raw: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
+            const self: *Self = @ptrCast(@alignCast(raw));
+            var surface: vxfw.Surface = try .init(ctx.arena, self.widget(), .{ .width = 4, .height = 2 });
+            for (self.ids[0..self.shown], 0..) |id, row|
+                try surface.addImage(ctx.arena, .{
+                    .img_id = id,
+                    .row = @intCast(row),
+                });
+            return surface;
+        }
+
+        fn send(raw: *anyopaque, vx: *vaxis.Vaxis, tty: *std.Io.Writer, id: u32) anyerror!void {
+            const self: *Self = @ptrCast(@alignCast(raw));
+            try self.sent.append(testing.allocator, id);
+            for (self.ids) |each| {
+                if (!self.send_all and each != id) continue;
+                _ = try vx.transmit(testing.allocator, tty, .{ .bytes = &.{ 1, 2, 3 } }, .{
+                    .format = .rgb,
+                    .width = 1,
+                    .height = 1,
+                    .id = each,
+                    .batch = true,
+                });
+            }
+            _ = vx.missingImages();
+        }
+    };
+    var env = try testing.environ.createMap(testing.allocator);
+    defer env.deinit();
+    var app: App = try .init(testing.io, testing.allocator, &env, &.{});
+    defer app.deinit();
+    app.vx.caps.kitty_graphics = true;
+    try app.vx.resize(testing.allocator, app.tty.writer(), .{ .cols = 4, .rows = 2, .x_pixel = 40, .y_pixel = 40 });
+
+    var probe: Probe = .{ .ids = .{
+        try app.vx.reserveImageId(testing.allocator),
+        try app.vx.reserveImageId(testing.allocator),
+    } };
+    defer probe.sent.deinit(testing.allocator);
+    const widget = probe.widget();
+    const loader: ImageLoader = .{ .userdata = &probe, .sendFn = Probe.send };
+    var loop: EventLoop = .init(testing.io, &app.tty, &app.vx);
+    var mouse: vxfw.MouseHandler = .init(widget);
+    defer mouse.deinit(testing.allocator);
+    var focus: FocusHandler = .init(testing.allocator, widget);
+    defer focus.deinit(testing.allocator);
+    try focus.path_to_focused.append(testing.allocator, widget);
+    var ctx: vxfw.EventContext = .{ .io = testing.io, .alloc = testing.allocator, .cmds = .empty, .redraw = false };
+    defer ctx.cmds.deinit(testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    try app.render(try app.doLayout(widget, &arena), widget, loader);
+    try testing.expectEqualSlices(u32, probe.ids[0..1], probe.sent.items);
+    try app.render(try app.doLayout(widget, &arena), widget, loader);
+    try testing.expectEqual(1, probe.sent.items.len);
+
+    for ([_]struct { u32, bool }{ .{ probe.ids[0], true }, .{ probe.ids[0], false }, .{ 999, false } }) |case| {
+        const id, const redraw = case;
+        ctx.redraw = false;
+        try loop.postEvent(.{ .graphics_reply = .{ .image_id = id, .err = .not_found } });
+        try app.dispatchEvents(&loop, &ctx, &mouse, &focus);
+        try testing.expectEqual(redraw, ctx.redraw);
+    }
+    app.vx.markImagesMissing();
+    probe.shown = 2;
+    probe.sent.clearRetainingCapacity();
+    try app.render(try app.doLayout(widget, &arena), widget, loader);
+    // The first call sent both images
+    try testing.expectEqualSlices(u32, probe.ids[0..1], probe.sent.items);
+
+    app.vx.markImagesMissing();
+    probe.send_all = false;
+    probe.sent.clearRetainingCapacity();
+    try app.render(try app.doLayout(widget, &arena), widget, loader);
+    try testing.expectEqualSlices(u32, &probe.ids, probe.sent.items);
+
+    app.vx.markImagesMissing();
+    try app.render(try app.doLayout(widget, &arena), widget, null);
+    try testing.expectEqual(2, probe.sent.items.len);
 }
 
 test {

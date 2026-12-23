@@ -8,6 +8,7 @@ const steps = 8;
 
 const Model = struct {
     app: *vxfw.App,
+    bar: Bar = .{},
     image: ?vaxis.AnimatedImage = null,
     spinner: vxfw.Spinner = .{},
     help: vxfw.Text = .{ .text = "space: show or hide the box, r: restart the image, ctrl+c: quit" },
@@ -27,7 +28,11 @@ const Model = struct {
         switch (event) {
             .init => {
                 try self.pulse.start(ctx);
-                self.image = loadImage(self.app, tty) catch |err| switch (err) {
+                self.image = vaxis.AnimatedImage.load(&self.app.vx, self.app.allocator, tty, &self.bar.frames, .{
+                    .format = .rgba,
+                    .width = size,
+                    .height = size,
+                }) catch |err| switch (err) {
                     error.NoGraphicsCapability => null,
                     else => return err,
                 };
@@ -44,6 +49,12 @@ const Model = struct {
             },
             else => {},
         }
+    }
+
+    fn sendImage(ptr: *anyopaque, vx: *vaxis.Vaxis, tty: *std.Io.Writer, id: u32) anyerror!void {
+        const self: *Model = @ptrCast(@alignCast(ptr));
+        const image = if (self.image) |*image| image else return;
+        if (image.owns(id)) try image.send(vx, self.app.allocator, tty, &self.bar.frames, .{ .batch = true });
     }
 
     fn drawPulse(ptr: *anyopaque, ctx: vxfw.DrawContext, value: f32) std.mem.Allocator.Error!vxfw.Surface {
@@ -72,18 +83,20 @@ const Model = struct {
 };
 
 /// A bar that sweeps across the image, one frame for each step
-fn loadImage(app: *vxfw.App, tty: *std.Io.Writer) !vaxis.AnimatedImage {
-    var pixels: [steps][size * size * 4]u8 = undefined;
-    var frames: [steps]vaxis.AnimatedImage.Frame = undefined;
-    for (&pixels, &frames, 0..) |*frame_pixels, *frame, step| {
-        for (0..size * size) |i| {
-            const on = (i % size) / (size / steps) == step;
-            frame_pixels[i * 4 ..][0..4].* = if (on) .{ 0xff, 0xc0, 0, 0xff } else .{ 0x20, 0x20, 0x40, 0xff };
+const Bar = struct {
+    pixels: [steps][size * size * 4]u8 = undefined,
+    frames: [steps]vaxis.AnimatedImage.Frame = undefined,
+
+    fn init(self: *Bar) void {
+        for (&self.pixels, &self.frames, 0..) |*pixels, *frame, step| {
+            for (0..size * size) |i| {
+                const on = (i % size) / (size / steps) == step;
+                pixels[i * 4 ..][0..4].* = if (on) .{ 0xff, 0xc0, 0, 0xff } else .{ 0x20, 0x20, 0x40, 0xff };
+            }
+            frame.* = .{ .bytes = pixels, .gap_ms = 80 };
         }
-        frame.* = .{ .bytes = frame_pixels, .gap_ms = 80 };
     }
-    return .load(&app.vx, app.allocator, tty, &frames, .{ .format = .rgba, .width = size, .height = size });
-}
+};
 
 pub fn main(init: std.process.Init) !void {
     var buffer: [1024]u8 = undefined;
@@ -91,6 +104,7 @@ pub fn main(init: std.process.Init) !void {
     defer app.deinit();
 
     var model: Model = .{ .app = &app };
+    model.bar.init();
     model.box = .{ .child = model.box_text.widget() };
     model.fade = .{ .child = model.box.widget() };
     model.pulse = .{
@@ -99,5 +113,5 @@ pub fn main(init: std.process.Init) !void {
         .userdata = &model,
     };
     defer if (model.image) |*image| image.deinit(&app.vx, init.gpa);
-    try app.run(model.widget(), .{});
+    try app.run(model.widget(), .{ .image_loader = .{ .userdata = &model, .sendFn = Model.sendImage } });
 }
