@@ -768,7 +768,7 @@ fn drawBuilder(self: *ScrollView, ctx: vxfw.DrawContext, builder: Builder) Alloc
             self.scroll.vertical_offset = 0;
             child_list.clearRetainingCapacity();
             try child_list.append(ctx.arena, .{
-                .origin = .{ .col = 0 - @as(i17, @intCast(self.scroll.left)), .row = 0 },
+                .origin = .{ .col = sub.origin.col, .row = 0 },
                 .surface = sub.surface,
                 .z_index = 0,
             });
@@ -1630,6 +1630,36 @@ test "ScrollView: scroll down past a cursored child that fills the viewport" {
         try std.testing.expectEqual(0, scroll_view.scroll.vertical_offset);
         try std.testing.expect(scroll_view.scroll.linesDown(1));
     }
+}
+
+test "ScrollView: horizontal scroll of a cursored child that fills the viewport" {
+    const one: Text = .{ .text = "one" };
+    const tall: Text = .{ .text = "0123456789abc\n1\n2\n3" };
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    vxfw.DrawContext.init(.unicode);
+    const draw_ctx: vxfw.DrawContext = .{
+        .arena = arena.allocator(),
+        .min = .{},
+        .max = .{ .width = 8, .height = 4 },
+        .cell_size = .{ .width = 10, .height = 20 },
+    };
+
+    var scroll_view: ScrollView = .{
+        .children = .{ .slice = &.{ one.widget(), tall.widget() } },
+        .draw_cursor = true,
+        .cursor = 1,
+    };
+    scroll_view.scroll.left = 3;
+    scroll_view.ensureScroll();
+    try std.testing.expect(scroll_view.scroll.linesDown(1));
+
+    const surface = try scroll_view.draw(draw_ctx);
+    try std.testing.expectEqual(1, surface.children.len);
+    const child = surface.children[0];
+    try std.testing.expectEqual(0, child.origin.col);
+    try std.testing.expectEqual(-1, child.surface.children[0].origin.col);
 }
 
 test "refAllDecls" {
