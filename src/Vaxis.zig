@@ -766,8 +766,29 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         try startRender.run(self, tty, &cursor_pos, &reposition, &started, &sync_active);
     }
 
+    const can_skip = !self.refresh and frame.placeholders.len == 0;
     var i: usize = 0;
     while (i < self.screen.buf.len) {
+        if (can_skip) {
+            const unchanged = unchangedCells(self.screen_last.buf[i..], self.screen.buf[i..]);
+            if (unchanged > 0) {
+                i += unchanged;
+                // `col` can be past the end of the row
+                if (col >= self.screen.width) {
+                    row += 1;
+                    col = 0;
+                }
+                const end = col + unchanged;
+                row += @intCast(end / self.screen.width);
+                col = @intCast(end % self.screen.width);
+                reposition = true;
+                if (link.uri.len > 0) {
+                    try tty.writeAll(ctlseqs.osc8_clear);
+                    link = .{};
+                }
+                continue;
+            }
+        }
         var placeholder: PlaceholderCell = undefined;
         const shown = placeholder.at(self, frame, i);
         const cell = if (shown != null) &placeholder.cell else &self.screen.buf[i];
@@ -2053,6 +2074,21 @@ const Shift = struct {
     /// Positive to move rows up.
     rows: i32,
 };
+
+/// Counts the cells at the start of `new` that need no drawing. Stops at wide and scaled cells,
+/// which affect the cells around them.
+fn unchangedCells(last: []const InternalScreen.InternalCell, new: []const Cell) usize {
+    for (last, new, 0..) |*last_cell, *cell, i| {
+        if (cell.char.width != 1 or
+            !cell.scale.eql(.{}) or
+            last_cell.skipped or
+            last_cell.skip or
+            last_cell.image_stale or
+            last_cell.virtualKey() != 0 or
+            !last_cell.eql(cell)) return i;
+    }
+    return new.len;
+}
 
 /// Finds rows of the last frame that the new frame shows moved up or down, when scrolling the
 /// terminal would save redrawing at least a few rows.
@@ -3520,6 +3556,29 @@ test "render: no output when no changes" {
     const output = try render_writer.toOwnedSlice();
     defer std.testing.allocator.free(output);
     try std.testing.expectEqual(@as(usize, 0), output.len);
+}
+
+test "render: skips unchanged cells after a wide character that crosses the end of a row" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.state.alt_screen = true;
+    try vx.resize(alloc, &writer.writer, .{ .rows = 2, .cols = 8, .x_pixel = 0, .y_pixel = 0 });
+
+    const win = vx.window();
+    win.writeCell(7, 0, .{ .char = .{ .grapheme = "中", .width = 2 } });
+    for (1..8) |col| win.writeCell(@intCast(col), 1, .{ .char = .{ .grapheme = "y" } });
+    try vx.render(&writer.writer);
+    writer.clearRetainingCapacity();
+
+    // The character covers the first cell of the second row, so the row is drawn one column to the left
+    win.writeCell(6, 1, .{ .char = .{ .grapheme = "Q" } });
+    try vx.render(&writer.writer);
+    try std.testing.expect(std.mem.find(u8, writer.written(), "\x1b[2;6HQ") != null);
 }
 
 test "render: sends the mouse shape by name" {
