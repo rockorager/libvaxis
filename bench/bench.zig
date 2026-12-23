@@ -137,6 +137,24 @@ pub fn main(init: std.process.Init) !void {
     }
 
     {
+        // A blank screen with themed colors that does not change
+        const win = vx.window();
+        win.clear();
+        win.replaceDefaultColors(.{ .rgb = .{ 0xcd, 0xd6, 0xf4 } }, .{ .rgb = .{ 0x1e, 0x1e, 0x2e } });
+        var buf: [1024]u8 = undefined;
+        var themed_writer: std.Io.Writer.Discarding = .init(&buf);
+        try vx.render(&themed_writer.writer);
+        themed_writer.count = 0;
+        var timer: std.Io.Timestamp = .now(io, .real);
+        var i: usize = 0;
+        while (i < iterations) : (i += 1) {
+            try vx.render(&themed_writer.writer);
+        }
+        const themed_ns = timer.untilNow(io, .real);
+        try printRenderResults(stdout, "themed idle", iterations, themed_ns, themed_writer.fullCount());
+    }
+
+    {
         // Wrap and draw a long text, as a scrolling transcript does for each visible item.
         vaxis.vxfw.DrawContext.init(.unicode);
         var text: std.ArrayList(u8) = .empty;
