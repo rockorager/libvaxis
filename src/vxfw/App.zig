@@ -269,8 +269,7 @@ fn doLayout(
             .width = if (vx.screen.width == 0) 0 else vx.screen.width_pix / vx.screen.width,
             .height = if (vx.screen.height == 0) 0 else vx.screen.height_pix / vx.screen.height,
         },
-        .image_placeholders = vx.screen.image_placeholders or
-            (vx.caps.kitty_graphics_features.placeholders and !vx.caps.kitty_graphics_features_guessed and vx.caps.rgb),
+        .image_placeholders = vx.screen.image_placeholders,
     };
     return widget.draw(draw_context);
 }
@@ -1012,22 +1011,15 @@ test "App layout returns from zero width and zero height" {
         try std.testing.expectEqual(vxfw.Size{ .width = 10, .height = 10 }, probe.cells);
     }
 
-    // Placeholders need truecolor and confirmed support, or a screen that always uses them
+    // Placeholders follow the screen's setting, not the terminal's support for them
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    for ([_]struct { supported: bool, guessed: bool = false, rgb: bool = true, forced: bool = false, want: bool }{
-        .{ .supported = true, .want = true },
-        .{ .supported = false, .want = false },
-        .{ .supported = true, .guessed = true, .want = false },
-        .{ .supported = true, .rgb = false, .want = false },
-        .{ .supported = false, .rgb = false, .forced = true, .want = true },
-    }) |case| {
-        app.vx.caps.kitty_graphics_features.placeholders = case.supported;
-        app.vx.caps.kitty_graphics_features_guessed = case.guessed;
-        app.vx.caps.rgb = case.rgb;
-        app.vx.screen.image_placeholders = case.forced;
+    app.vx.caps.kitty_graphics_features.placeholders = true;
+    app.vx.caps.rgb = true;
+    for ([_]bool{ false, true }) |want| {
+        app.vx.screen.image_placeholders = want;
         _ = try app.doLayout(widget, &arena);
-        try std.testing.expectEqual(case.want, probe.placeholders);
+        try std.testing.expectEqual(want, probe.placeholders);
     }
 }
 
