@@ -1,4 +1,5 @@
 const std = @import("std");
+const assert = std.debug.assert;
 
 char: Character = .{},
 style: Style = .{},
@@ -91,40 +92,15 @@ pub const Style = struct {
     invisible: bool = false,
     strikethrough: bool = false,
 
-    pub fn eql(a: Style, b: Style) bool {
-        // ziglint-ignore: Z032 -- public name
-        const SGRBits = packed struct {
-            bold: bool,
-            dim: bool,
-            italic: bool,
-            blink: bool,
-            reverse: bool,
-            invisible: bool,
-            strikethrough: bool,
-        };
-        const a_sgr: SGRBits = .{
-            .bold = a.bold,
-            .dim = a.dim,
-            .italic = a.italic,
-            .blink = a.blink,
-            .reverse = a.reverse,
-            .invisible = a.invisible,
-            .strikethrough = a.strikethrough,
-        };
-        const b_sgr: SGRBits = .{
-            .bold = b.bold,
-            .dim = b.dim,
-            .italic = b.italic,
-            .blink = b.blink,
-            .reverse = b.reverse,
-            .invisible = b.invisible,
-            .strikethrough = b.strikethrough,
-        };
-        return a_sgr == b_sgr and
-            Color.eql(a.fg, b.fg) and
-            Color.eql(a.bg, b.bg) and
-            Color.eql(a.ul, b.ul) and
-            a.ul_style == b.ul_style;
+    pub inline fn eql(a: Style, b: Style) bool {
+        const colors = a.fg.diff(&b.fg) | a.bg.diff(&b.bg) | a.ul.diff(&b.ul);
+        return colors == 0 and a.attributes() == b.attributes();
+    }
+
+    /// The underline style and all flags
+    inline fn attributes(self: *const Style) u64 {
+        comptime assert(@offsetOf(Style, "strikethrough") == @offsetOf(Style, "ul_style") + 7);
+        return @bitCast(std.mem.asBytes(self)[@offsetOf(Style, "ul_style")..][0..8].*);
     }
 };
 
@@ -151,24 +127,22 @@ pub const Color = union(enum) {
         light,
     };
 
-    pub fn eql(a: Color, b: Color) bool {
-        switch (a) {
-            .default => return b == .default,
-            .index => |a_idx| {
-                switch (b) {
-                    .index => |b_idx| return a_idx == b_idx,
-                    else => return false,
-                }
-            },
-            .rgb => |a_rgb| {
-                switch (b) {
-                    .rgb => |b_rgb| return a_rgb[0] == b_rgb[0] and
-                        a_rgb[1] == b_rgb[1] and
-                        a_rgb[2] == b_rgb[2],
-                    else => return false,
-                }
-            },
-        }
+    pub inline fn eql(a: Color, b: Color) bool {
+        return a.diff(&b) == 0;
+    }
+
+    /// Returns 0 when the colors are equal. Render compares every cell on every frame, so this has
+    /// no branches.
+    inline fn diff(a: *const Color, b: *const Color) u32 {
+        // The tag is the first byte. The mask drops the bytes that the active field leaves undefined.
+        const mask: [4]u8 = switch (a.*) {
+            .default => .{ 0xff, 0, 0, 0 },
+            .index => .{ 0xff, 0xff, 0, 0 },
+            .rgb => .{ 0xff, 0xff, 0xff, 0xff },
+        };
+        const a_word: u32 = @bitCast(std.mem.asBytes(a).*);
+        const b_word: u32 = @bitCast(std.mem.asBytes(b).*);
+        return (a_word ^ b_word) & @as(u32, @bitCast(mask));
     }
 
     pub fn rgbFromUint(val: u24) Color {
@@ -232,6 +206,43 @@ pub const Color = union(enum) {
         }
     }
 };
+
+test "Style.eql" {
+    const colors = [_]Color{
+        .default,
+        .{ .index = 0 },
+        .{ .index = 7 },
+        .{ .rgb = .{ 0, 0, 0 } },
+        .{ .rgb = .{ 7, 0, 0 } },
+        .{ .rgb = .{ 7, 1, 0 } },
+        .{ .rgb = .{ 7, 1, 2 } },
+    };
+    for (colors, 0..) |a, i| for (colors, 0..) |b, j| {
+        var x = a;
+        var y = b;
+        // The bytes that the active field leaves undefined don't count
+        for ([_]*Color{ &x, &y }, [_]u8{ 0x55, 0xcc }) |color, fill| {
+            const used: usize = switch (color.*) {
+                .default => 0,
+                .index => 1,
+                .rgb => 3,
+            };
+            @memset(std.mem.asBytes(color)[1 + used ..], fill);
+        }
+        try std.testing.expectEqual(i == j, x.eql(y));
+        try std.testing.expectEqual(i == j, Style.eql(.{ .fg = x }, .{ .fg = y }));
+        try std.testing.expectEqual(i == j, Style.eql(.{ .bg = x }, .{ .bg = y }));
+        try std.testing.expectEqual(i == j, Style.eql(.{ .ul = x }, .{ .ul = y }));
+    };
+    inline for (.{ "bold", "dim", "italic", "blink", "reverse", "invisible", "strikethrough" }) |field| {
+        var style: Style = .{};
+        @field(style, field) = true;
+        try std.testing.expect(!style.eql(.{}));
+        try std.testing.expect(style.eql(style));
+    }
+    for (std.enums.values(Style.Underline)) |ul_style|
+        try std.testing.expectEqual(ul_style == .off, Style.eql(.{ .ul_style = ul_style }, .{}));
+}
 
 test {
     std.testing.refAllDecls(@This());
