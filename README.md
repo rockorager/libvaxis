@@ -490,8 +490,7 @@ try vx.render(tty.writer());
     // Draw a new frame
 },
 
-// Once the app is done with the image
-vx.freeImage(tty.writer(), id);
+// Once the app is done with the image. The next render frees it.
 vx.releaseImageId(id);
 ```
 
