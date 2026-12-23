@@ -486,7 +486,7 @@ fn drawBuilder(self: *ListView, ctx: vxfw.DrawContext, builder: Builder) Allocat
             });
             total_height = sub.surface.size.height;
             self.scroll.has_more = total_height > max_size.height or
-                builder.itemAtIdx(self.cursor + 1, self.cursor) != null;
+                builder.itemAtIdx(@as(usize, self.cursor) + 1, self.cursor) != null;
         }
     }
 

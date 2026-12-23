@@ -774,7 +774,7 @@ fn drawBuilder(self: *ScrollView, ctx: vxfw.DrawContext, builder: Builder) Alloc
             });
             total_height = sub.surface.size.height;
             self.scroll.has_more_vertical = total_height > max_size.height or
-                builder.itemAtIdx(self.cursor + 1, self.cursor) != null;
+                builder.itemAtIdx(@as(usize, self.cursor) + 1, self.cursor) != null;
         }
     }
 
