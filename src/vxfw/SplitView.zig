@@ -66,9 +66,9 @@ const Layout = struct {
     first: u16,
 };
 
-pub fn widget(self: *const SplitView) vxfw.Widget {
+pub fn widget(self: *SplitView) vxfw.Widget {
     return .{
-        .userdata = @constCast(self),
+        .userdata = self,
         .captureHandler = typeErasedCaptureHandler,
         .eventHandler = typeErasedEventHandler,
         .drawFn = typeErasedDrawFn,
@@ -367,7 +367,7 @@ test "size and min_size divide the space in both directions" {
     };
     for (cases) |case| for ([_]Direction{ .row, .column }) |direction| {
         var panes: [2]TestPane = .{ .{}, .{} };
-        const split: SplitView = .{
+        var split: SplitView = .{
             .first = panes[0].widget(),
             .second = panes[1].widget(),
             .direction = direction,

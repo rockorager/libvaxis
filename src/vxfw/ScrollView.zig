@@ -283,9 +283,9 @@ prefetch_rows: u16 = 0,
 /// Set by `draw`: the pending content to load next. Read-only for the app.
 demand: Demand = .{},
 
-pub fn widget(self: *const ScrollView) vxfw.Widget {
+pub fn widget(self: *ScrollView) vxfw.Widget {
     return .{
-        .userdata = @constCast(self),
+        .userdata = self,
         .eventHandler = typeErasedEventHandler,
         .drawFn = typeErasedDrawFn,
     };
@@ -868,7 +868,7 @@ test ScrollView {
     // 6    mno
 
     // Create the scroll view
-    const scroll_view: ScrollView = .{
+    var scroll_view: ScrollView = .{
         .wheel_scroll = .{ .amount = 1 }, // Set wheel scroll to one
         .children = .{ .slice = &.{
             abc.widget(),
@@ -1324,7 +1324,7 @@ test "ScrollView: uneven scroll" {
     // 6
 
     // Create the list view
-    const scroll_view: ScrollView = .{
+    var scroll_view: ScrollView = .{
         .wheel_scroll = .{ .amount = 1 }, // Set wheel scroll to one
         .children = .{ .slice = &.{
             zero.widget(),
