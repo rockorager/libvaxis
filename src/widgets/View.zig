@@ -72,8 +72,14 @@ pub fn draw(self: *View, win: Window, opts: DrawOptions) void {
         const dst_start: usize = @intCast(win.x_off + ((row + win.y_off) * win.screen.width));
         const dst_end: usize = @intCast(dst_start + width);
         @memcpy(win.screen.buf[dst_start..dst_end], self.screen.buf[src_start..src_end]);
-        win.screen.stacked.copy(dst_start, self.screen.stacked, src_start, width);
     }
+    if (win.y_off < 0 or win.x_off < 0) return;
+    win.screen.stacked.copy(@intCast(win.y_off), @intCast(win.x_off), self.screen.stacked, .{
+        .row = opts.y_off,
+        .col = opts.x_off,
+        .rows = height,
+        .cols = width,
+    });
 }
 
 /// Render Config for `toWin()`
@@ -172,13 +178,18 @@ test "draw: replaces the window's stacked images with the view's" {
         .height = 1,
         .screen = &screen,
     };
-    try std.testing.expect(screen.stacked.add(1, .{ .img_id = 1, .options = .{} }));
-    try std.testing.expect(view.screen.stacked.add(6, .{ .img_id = 2, .options = .{} }));
+    try std.testing.expect(screen.stacked.add(0, 1, .{ .img_id = 1, .options = .{} }));
+    try std.testing.expect(view.screen.stacked.add(1, 2, .{ .img_id = 2, .options = .{} }));
     view.draw(win, .{ .y_off = 1 });
     try std.testing.expectEqual(1, screen.stacked.items().len);
-    try std.testing.expectEqual(2, screen.stacked.get(2).?.img_id);
+    try std.testing.expectEqual(2, screen.stacked.get(0, 2).?.img_id);
 
     view.clear();
     view.draw(win, .{ .y_off = 1 });
     try std.testing.expectEqual(0, screen.stacked.items().len);
+
+    var above = win;
+    above.y_off = -1;
+    above.height = 0;
+    view.draw(above, .{});
 }

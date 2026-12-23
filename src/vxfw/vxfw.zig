@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const testing = std.testing;
 
 const vaxis = @import("../main.zig");
+const StackedImages = @import("../StackedImages.zig");
 
 pub const App = @import("App.zig");
 pub const MouseHandler = @import("MouseHandler.zig");
@@ -577,8 +578,9 @@ pub const Surface = struct {
     /// a partly hidden placement is resized if its scale is `.fill`, and otherwise not drawn. Taller
     /// placements are not drawn if a surface above covers any part of them, unless their z-index puts
     /// them beneath text. They need a size in rows and columns, or they can draw over that surface.
-    /// An image one row high with a z-index above 0 is drawn on top of an image with a lower z-index,
-    /// and the cells with both keep showing the lower one. Inside tmux, it replaces the lower image.
+    /// An image with a z-index above 0 and a size in rows and columns is drawn on top of images with a
+    /// lower z-index that are one row high or use placeholders. The cells with both keep showing the
+    /// lower one. Inside tmux, it replaces the lower image.
     pub fn render(self: Surface, win: vaxis.Window, focused: Widget) void {
         var images: ImageRows = .{};
         self.renderClipped(win, focused, &images);
@@ -595,6 +597,11 @@ pub const Surface = struct {
         tall: RowSet = .empty,
         /// The size of the largest tall image in each direction
         tall_size: Size = .{},
+
+        fn anyIn(self: *const ImageRows, start: usize, end: usize) bool {
+            for (start..end) |row| if (self.any.isSet(row % RowSet.bit_length)) return true;
+            return false;
+        }
     };
 
     fn renderClipped(self: Surface, win: vaxis.Window, focused: Widget, images: *ImageRows) void {
@@ -627,6 +634,18 @@ pub const Surface = struct {
                     const top: usize = @intCast(first_row + y_off);
                     hideTallImages(screen, images, top, @intCast(end_row + y_off), @intCast(first_col + x_off), cols);
                 }
+                var stacks = false;
+                if (first_row < end_row) {
+                    const area: StackedImages.Area = .{
+                        .row = @intCast(first_row + y_off),
+                        .col = @intCast(first_col + x_off),
+                        .rows = @intCast(end_row - first_row),
+                        .cols = cols,
+                    };
+                    screen.stacked.remove(area);
+                    if (!screen.image_placeholders and images.anyIn(area.row, area.row + area.rows))
+                        stacks = self.stackImages(screen, area, @intCast(first_row), @intCast(first_col));
+                }
                 var row = first_row;
                 while (row < end_row) : (row += 1) {
                     const from = self.buffer[@as(usize, @intCast(row)) * self.size.width ..][0..self.size.width];
@@ -634,11 +653,9 @@ pub const Surface = struct {
                     const to = screen.buf[to_row * screen.width ..][0..screen.width];
                     const from_col: usize = @intCast(first_col);
                     const to_col: usize = @intCast(first_col + x_off);
-                    const start = to_row * screen.width + to_col;
-                    screen.stacked.remove(start, start + cols);
                     const visible = from[from_col..][0..cols];
-                    if (images.any.isSet(to_row % RowSet.bit_length) and !screen.image_placeholders)
-                        stackRow(screen, to_row, to_col, visible, from[0..from_col], images)
+                    if (stacks)
+                        copyCellsUnder(screen, to_row, to_col, visible, from[0..from_col], images)
                     else
                         copyCells(to, to_row, to_col, visible, from[0..from_col], images);
                 }
@@ -688,9 +705,56 @@ pub const Surface = struct {
         }
     }
 
-    /// Copies `from` like copyCells, but keeps the cells that show an image under one with a higher
-    /// z-index, and adds that one to the screen's stacked images.
-    fn stackRow(
+    /// Adds the surface's images over an image with a lower z-index to the screen's stacked images.
+    /// Returns whether it added any.
+    /// The surface's cell at `first_row` and `first_col` is the first one in `area` of the screen.
+    fn stackImages(
+        self: Surface,
+        screen: *vaxis.Screen,
+        area: StackedImages.Area,
+        first_row: usize,
+        first_col: usize,
+    ) bool {
+        var added = false;
+        const visible: StackedImages.Area = .{
+            .row = first_row,
+            .col = first_col,
+            .rows = area.rows,
+            .cols = area.cols,
+        };
+        for (0..first_row + area.rows) |row| {
+            const cells = self.buffer[row * self.size.width ..][0 .. first_col + area.cols];
+            for (cells, 0..) |cell, col| {
+                const placement = cell.image orelse continue;
+                const z = zIndex(placement);
+                const size = placement.options.size orelse continue;
+                if (z <= 0) continue;
+                const all: StackedImages.Area = .{
+                    .row = row,
+                    .col = col,
+                    .rows = size.rows orelse continue,
+                    .cols = size.cols orelse continue,
+                };
+                const part = all.overlap(visible) orelse continue;
+                const to_row = area.row + part.row - first_row;
+                const to_col = area.col + part.col - first_col;
+                const below = rows: for (to_row..to_row + part.rows) |r| {
+                    const to = screen.buf[r * screen.width ..][0..screen.width];
+                    for (to_col..to_col + part.cols) |c| {
+                        if (showsImageBelow(to, c, z)) break :rows true;
+                    }
+                } else false;
+                if (!below) continue;
+                const shown = placement.crop(part.row - row, part.col - col, part.rows, part.cols) orelse continue;
+                if (screen.stacked.add(to_row, to_col, shown)) added = true;
+            }
+        }
+        return added;
+    }
+
+    /// Copies `from` like copyCells, but keeps the cells that show an image under a stacked one.
+    /// `from` must be from the surface with the stacked images over those cells.
+    fn copyCellsUnder(
         screen: *vaxis.Screen,
         row: usize,
         col: usize,
@@ -700,36 +764,28 @@ pub const Surface = struct {
     ) void {
         const to = screen.buf[row * screen.width ..][0..screen.width];
         var start: usize = 0;
-        for (from, 0..) |cell, i| {
-            if (i < start) continue;
-            var over = cell.image orelse if (i == 0) hiddenImage(hidden) orelse continue else continue;
-            const z = over.options.z_index orelse 0;
-            const cols = sliceCols(over) orelse continue;
-            if (z <= 0 or cols == 0) continue;
-            if (i + cols > from.len) over = over.columns(0, from.len - i) orelse continue;
+        for (0..from.len + 1) |i| {
+            if (i < from.len and !isUnderStacked(screen, to, row, col + i)) continue;
             copyCells(to, row, col + start, from[start..i], if (start == 0) hidden else &.{}, images);
-            start = i;
-            if (!showsImageBelow(to, col + i, z)) continue;
-            if (!screen.stacked.add(row * screen.width + col + i, over)) continue;
-            const end = @min(i + cols, from.len);
-            for (i + 1..end) |covered| {
-                if (showsImageBelow(to, col + covered, z)) continue;
-                copyCells(to, row, col + covered, from[covered..][0..1], &.{}, images);
-            }
-            start = end;
+            start = i + 1;
         }
-        copyCells(to, row, col + start, from[start..], if (start == 0) hidden else &.{}, images);
+        for (screen.stacked.items()) |entry| {
+            if (entry.row != row or entry.col < col or entry.col >= col + from.len) continue;
+            const image = to[entry.col].image orelse continue;
+            const same = image.img_id == entry.placement.img_id and zIndex(image) == zIndex(entry.placement);
+            if (same) to[entry.col].image = null;
+        }
     }
 
-    /// The part of an image in `hidden` that extends past its end
-    fn hiddenImage(hidden: []const vaxis.Cell) ?vaxis.Image.Placement {
-        var found: ?vaxis.Image.Placement = null;
-        for (hidden, 0..) |cell, col| {
-            const placement = cell.image orelse continue;
-            const cols = sliceCols(placement) orelse continue;
-            if (col + cols > hidden.len) found = placement.columns(hidden.len - col, cols);
+    /// Whether a cell shows an image with a stacked image over it
+    fn isUnderStacked(screen: *const vaxis.Screen, cells: []const vaxis.Cell, row: usize, col: usize) bool {
+        for (screen.stacked.items()) |entry| {
+            const area = entry.area();
+            if (row < area.row or row >= area.row + area.rows) continue;
+            if (col < area.col or col >= area.col + area.cols) continue;
+            if (showsImageBelow(cells, col, zIndex(entry.placement))) return true;
         }
-        return found;
+        return false;
     }
 
     /// Whether a cell in a row of the screen shows an image with a z-index below `z`
@@ -1670,8 +1726,8 @@ test "Surface: render keeps an image under one with a higher z-index" {
             const stacked = screen.stacked.items();
             try testing.expectEqual(@as(usize, if (keeps) 2 else 0), stacked.len);
             if (keeps) {
-                try testing.expectEqual(2, stacked[0].index);
-                try testing.expectEqual(4, stacked[1].index);
+                try testing.expectEqual(2, stacked[0].col);
+                try testing.expectEqual(4, stacked[1].col);
                 try testing.expectEqual(5, stacked[0].placement.img_id);
             }
             try testing.expectEqual(5, screen.buf[6].image.?.img_id);
@@ -1752,9 +1808,106 @@ test "Surface: render clips an image drawn over another" {
         root.render(win, .{ .userdata = undefined, .drawFn = undefined });
         try testing.expectEqual(case.want.len, screen.stacked.items().len);
         for (case.want) |want| {
-            const placement = screen.stacked.get(want[0]) orelse return error.TestUnexpectedResult;
+            const placement = screen.stacked.get(0, want[0]) orelse return error.TestUnexpectedResult;
             try testing.expectEqual(want[1], placement.options.size.?.cols);
         }
         if (case.cover == null) try testing.expectEqual(4, screen.buf[0].image.?.img_id);
     }
+}
+
+test "Surface: render clips a tall image drawn over others" {
+    const Part = struct { row: usize, col: usize, rows: u16, cols: u16 };
+    const cases = [_]struct { row: i17 = 0, col: i17 = 1, cover: ?RelativePoint = null, want: []const Part }{
+        .{ .want = &.{.{ .row = 0, .col = 1, .rows = 6, .cols = 3 }} },
+        .{ .row = -2, .want = &.{.{ .row = 0, .col = 1, .rows = 4, .cols = 3 }} },
+        .{ .row = 2, .want = &.{.{ .row = 2, .col = 1, .rows = 4, .cols = 3 }} },
+        .{ .row = -1, .col = -1, .want = &.{.{ .row = 0, .col = 0, .rows = 5, .cols = 2 }} },
+        .{ .col = 3, .want = &.{.{ .row = 0, .col = 3, .rows = 6, .cols = 3 }} },
+        .{ .cover = .{ .row = 2, .col = 2 }, .want = &.{
+            .{ .row = 0, .col = 1, .rows = 2, .cols = 3 },
+            .{ .row = 2, .col = 1, .rows = 1, .cols = 1 },
+            .{ .row = 2, .col = 3, .rows = 1, .cols = 1 },
+            .{ .row = 3, .col = 1, .rows = 3, .cols = 3 },
+        } },
+        .{ .cover = .{ .row = 0, .col = 1 }, .want = &.{
+            .{ .row = 0, .col = 2, .rows = 1, .cols = 2 },
+            .{ .row = 1, .col = 1, .rows = 5, .cols = 3 },
+        } },
+    };
+    for ([_]bool{ false, true }) |placeholder| for (cases) |case| {
+        var screen: vaxis.Screen = try .init(testing.allocator, .{ .rows = 6, .cols = 6, .x_pixel = 0, .y_pixel = 0 });
+        defer screen.deinit(testing.allocator);
+        const win: vaxis.Window = .{
+            .x_off = 0,
+            .y_off = 0,
+            .parent_x_off = 0,
+            .parent_y_off = 0,
+            .width = 6,
+            .height = 6,
+            .screen = &screen,
+        };
+        // A picture in rows 1 to 4 and columns 0 to 3
+        var under: [36]vaxis.Cell = @splat(.{});
+        for (1..5) |row| for (0..4) |col| {
+            if (!placeholder and col > 0) continue;
+            under[row * 6 + col].image = .{
+                .img_id = 4,
+                .options = .{ .scale = .fill, .size = .{ .rows = 1, .cols = 4 } },
+                .placeholder = if (placeholder) .{ .row = @intCast(row - 1), .col = @intCast(col) } else null,
+            };
+        };
+        var over: [18]vaxis.Cell = @splat(.{ .char = .{ .grapheme = "x", .width = 1 } });
+        over[0].image = .{
+            .img_id = 5,
+            .options = .{ .scale = .fill, .z_index = 1, .size = .{ .rows = 6, .cols = 3 } },
+        };
+        var cover = [_]vaxis.Cell{.{}};
+        const cover_at = case.cover orelse RelativePoint{ .row = 0, .col = 0 };
+        var children = [_]SubSurface{
+            .{ .origin = .{ .row = 0, .col = 0 }, .surface = .{
+                .size = .{ .width = 6, .height = 6 },
+                .widget = undefined,
+                .buffer = &under,
+                .children = &.{},
+            } },
+            .{ .origin = .{ .row = case.row, .col = case.col }, .surface = .{
+                .size = .{ .width = 3, .height = 6 },
+                .widget = undefined,
+                .buffer = &over,
+                .children = &.{},
+            } },
+            .{ .origin = cover_at, .surface = .{
+                .size = .{ .width = 1, .height = 1 },
+                .widget = undefined,
+                .buffer = &cover,
+                .children = &.{},
+            } },
+        };
+        const root: Surface = .{
+            .size = .{ .width = 6, .height = 6 },
+            .widget = undefined,
+            .buffer = &.{},
+            .children = children[0..if (case.cover == null) 2 else 3],
+        };
+        root.render(win, .{ .userdata = undefined, .drawFn = undefined });
+
+        try testing.expectEqual(case.want.len, screen.stacked.items().len);
+        for (case.want) |want| {
+            const placement = screen.stacked.get(want.row, want.col) orelse return error.TestUnexpectedResult;
+            try testing.expectEqual(want.rows, placement.options.size.?.rows);
+            try testing.expectEqual(want.cols, placement.options.size.?.cols);
+        }
+        for (screen.buf) |cell| if (cell.image) |image| try testing.expectEqual(4, image.img_id);
+        if (case.cover != null or case.row != 0) continue;
+        // The picture stays in the cells that both images cover. The others show the upper surface.
+        const upper: usize = @intCast(case.col);
+        for (0..6) |row| for (upper..upper + 3) |col| {
+            const shows_picture = row >= 1 and row < 5 and col < 4;
+            try testing.expectEqualStrings(
+                if (shows_picture) " " else "x",
+                screen.buf[row * 6 + col].char.grapheme,
+            );
+        };
+        if (!placeholder) try testing.expectEqual(4, screen.buf[6].image.?.options.size.?.cols);
+    };
 }

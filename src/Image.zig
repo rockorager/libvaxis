@@ -53,6 +53,32 @@ pub const Placement = struct {
         out.options.size.?.cols = @intCast(end - start);
         return out;
     }
+
+    /// The rows from `start` to `end` of a placement with a size, or null if they can't be drawn alone
+    fn rowRange(self: Placement, start: usize, end: usize) ?Placement {
+        var out = self;
+        if (out.options.clip_region) |*clip| {
+            const rows: usize = out.options.size.?.rows.?;
+            const height: usize = clip.height orelse return null;
+            const top = start * height / rows;
+            const bottom = end * height / rows;
+            if (top == bottom) return null;
+            clip.y = @intCast((clip.y orelse 0) + top);
+            clip.height = @intCast(bottom - top);
+        } else if (out.options.scale != .fill) return null;
+        out.options.size.?.rows = @intCast(end - start);
+        return out;
+    }
+
+    /// The part of a placement with a size that covers `rows` rows and `cols` columns, starting
+    /// `row` and `col` cells from its top left. Returns null if the part can't be drawn alone.
+    pub fn crop(self: Placement, row: usize, col: usize, rows: usize, cols: usize) ?Placement {
+        const size = self.options.size orelse return null;
+        var out = self;
+        if (rows != size.rows orelse 1) out = out.rowRange(row, row + rows) orelse return null;
+        if (cols != size.cols orelse 1) out = out.columns(col, col + cols) orelse return null;
+        return out;
+    }
 };
 
 pub const CellSize = struct {
