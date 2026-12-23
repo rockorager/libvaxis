@@ -16,6 +16,10 @@ draw_horizontal_scrollbar: bool = true,
 /// If `true` a vertical scroll bar will be drawn. Set to `false` to hide the vertical scroll bar.
 /// Defaults to `true`.
 draw_vertical_scrollbar: bool = true,
+/// The rows to reserve above and below the scroll view, such as for a header or a footer that the
+/// parent draws there. The scroll bars do not move: the vertical bar uses the last column of these
+/// rows, and the horizontal bar stays in the last row of the widget, below the bottom inset.
+inset: Inset = .{},
 /// The estimated height of all the content in the ScrollView. When provided this height will be
 /// used to calculate the size of the scrollbar's thumb. If this is not provided the widget will
 /// make a best effort estimate of the size of the thumb using the number of elements rendered at
@@ -106,6 +110,11 @@ is_hovering_horizontal_thumb: bool = false,
 /// the scroll thumb while it's being dragged.
 is_dragging_horizontal_thumb: bool = false,
 
+pub const Inset = struct {
+    top: u16 = 0,
+    bottom: u16 = 0,
+};
+
 pub fn widget(self: *const ScrollBars) vxfw.Widget {
     return .{
         .userdata = @constCast(self),
@@ -188,7 +197,7 @@ pub fn handleCapture(self: *ScrollBars, ctx: *vxfw.EventContext, event: vxfw.Eve
                     }
 
                     const new_thumb_top_f: f32 = @floatFromInt(new_thumb_top);
-                    const widget_height_f: f32 = @floatFromInt(self.last_frame_size.height);
+                    const track_height_f: f32 = @floatFromInt(self.trackHeight());
                     const total_num_children_f: f32 = count: {
                         if (self.scroll_view.item_count) |c| break :count @floatFromInt(c);
 
@@ -206,8 +215,14 @@ pub fn handleCapture(self: *ScrollBars, ctx: *vxfw.EventContext, event: vxfw.Eve
 
                     const new_top_child_idx_f =
                         new_thumb_top_f *
-                        total_num_children_f / widget_height_f;
+                        total_num_children_f / track_height_f;
                     self.scroll_view.scroll.top = @intFromFloat(new_top_child_idx_f);
+
+                    // The view can be shorter than the track, so the bottom of the track selects
+                    // the last item. The scroll view then fills the rows above it.
+                    const thumb_height = self.vertical_thumb_bottom_row - self.vertical_thumb_top_row;
+                    if (new_thumb_top >= self.trackHeight() -| thumb_height)
+                        self.scroll_view.scroll.top = @intFromFloat(@max(total_num_children_f - 1, 0));
 
                     return ctx.consumeAndRedraw();
                 }
@@ -344,14 +359,14 @@ pub fn handleEvent(self: *ScrollBars, ctx: *vxfw.EventContext, event: vxfw.Event
             // view can move that way.
             if (mouse.type != .press or mouse.button != .left) return;
             const scroll = &self.scroll_view.scroll;
-            // The view is as tall as the vertical bar, and one column narrower than the
-            // horizontal bar when the vertical bar is drawn.
-            const page_rows = self.last_frame_size.height -| @intFromBool(self.draw_horizontal_scrollbar);
+            // The view is one column narrower than the horizontal bar when the vertical bar is
+            // drawn.
+            const page_rows = self.last_view_size.height;
             const page_cols = self.last_frame_size.width -| @intFromBool(self.draw_vertical_scrollbar);
 
             if (self.vertical_thumb_bottom_row > 0 and
                 mouse_col == self.last_frame_size.width -| 1 and
-                mouse_row < page_rows)
+                mouse_row < self.trackHeight())
             {
                 ctx.consumeEvent();
                 if (mouse_row < self.vertical_thumb_top_row) {
@@ -391,24 +406,28 @@ fn endVerticalDrag(self: *ScrollBars) void {
     self.scroll_view.demand.seek = null;
 }
 
+fn trackHeight(self: *const ScrollBars) u16 {
+    return self.last_frame_size.height -| @intFromBool(self.draw_horizontal_scrollbar);
+}
+
 const Rows = struct {
-    /// Track rows.
     track: u32,
+    view: u32,
     before: u32,
     loaded: u32,
     total: u32,
     thumb_height: u32,
 
-    fn init(view: *const vxfw.ScrollView, size: vxfw.Size) Rows {
-        const track: u32 = size.height;
+    fn init(view: *const vxfw.ScrollView, size: vxfw.Size, track: u32) Rows {
         const loaded = view.rowsBefore(view.itemCount(), size.width);
         const total = view.pending_before + loaded + view.pending_after;
         const thumb_height: u32 = if (total == 0)
             track
         else
-            @intCast(@max(1, @as(u64, track) * track / total));
+            @intCast(@max(1, @as(u64, size.height) * track / total));
         return .{
             .track = track,
+            .view = size.height,
             .before = view.pending_before,
             .loaded = loaded,
             .total = total,
@@ -422,13 +441,13 @@ const Rows = struct {
 
     fn thumbTop(self: Rows, above: u32) u32 {
         if (self.travel() == 0) return 0;
-        const top = @as(u64, above) * self.travel() / (self.total - self.track);
+        const top = @as(u64, above) * self.travel() / (self.total - self.view);
         return @intCast(@min(top, self.travel()));
     }
 
     fn contentRow(self: Rows, thumb_top: u32) u32 {
         if (self.travel() == 0) return 0;
-        return @intCast(@as(u64, thumb_top) * (self.total - self.track) / self.travel());
+        return @intCast(@as(u64, thumb_top) * (self.total - self.view) / self.travel());
     }
 };
 
@@ -437,8 +456,8 @@ const Rows = struct {
 fn dragByRows(self: *ScrollBars, thumb_row: u32) void {
     const view = &self.scroll_view;
     const size = self.last_view_size;
-    const rows: Rows = .init(view, size);
-    if (rows.total <= rows.track) return;
+    const rows: Rows = .init(view, size, self.trackHeight());
+    if (rows.view == 0 or rows.total <= rows.view) return;
 
     const thumb_top = @min(thumb_row, rows.travel());
     self.vertical_drag_thumb_top = thumb_top;
@@ -450,9 +469,9 @@ fn dragByRows(self: *ScrollBars, thumb_row: u32) void {
     if (target < rows.before) {
         row = 0;
         view.demand.seek = .{ .before = @as(f32, @floatFromInt(target)) / @as(f32, @floatFromInt(rows.before)) };
-    } else if (view.pending_after > 0 and target + rows.track >= rows.before + rows.loaded) {
-        row = rows.loaded -| rows.track;
-        const past: f32 = @floatFromInt(target + rows.track - rows.before - rows.loaded);
+    } else if (view.pending_after > 0 and target + rows.view >= rows.before + rows.loaded) {
+        row = rows.loaded -| rows.view;
+        const past: f32 = @floatFromInt(target + rows.view - rows.before - rows.loaded);
         view.demand.seek = .{ .after = @min(1, past / @as(f32, @floatFromInt(view.pending_after))) };
     } else {
         row = target - rows.before;
@@ -472,7 +491,9 @@ fn dragByRows(self: *ScrollBars, thumb_row: u32) void {
 const Thumb = struct { top: u32, height: u32 };
 
 /// The vertical thumb by item position, for a scroll view without `heights`.
-fn itemThumb(self: *const ScrollBars, view_surface: vxfw.Surface, height: u16) ?Thumb {
+fn itemThumb(self: *const ScrollBars, view_surface: vxfw.Surface) ?Thumb {
+    if (view_surface.size.height == 0) return null;
+
     // If we can't scroll, then there's no need to draw the scroll bar.
     if (self.scroll_view.scroll.top == 0 and !self.scroll_view.scroll.has_more_vertical)
         return null;
@@ -482,7 +503,9 @@ fn itemThumb(self: *const ScrollBars, view_surface: vxfw.Surface, height: u16) ?
     // thumb should be, otherwise we estimate the size based on how many of the children were
     // actually drawn in the ScrollView.
 
-    const widget_height_f: f32 = @floatFromInt(view_surface.size.height);
+    const track_height = self.trackHeight();
+    const track_height_f: f32 = @floatFromInt(track_height);
+    const view_height_f: f32 = @floatFromInt(view_surface.size.height);
     const total_num_children_f: f32 = @floatFromInt(self.scroll_view.itemCount());
 
     const thumb_height: u16 = height: {
@@ -491,7 +514,7 @@ fn itemThumb(self: *const ScrollBars, view_surface: vxfw.Surface, height: u16) ?
         if (self.estimated_content_height) |h| {
             const content_height_f: f32 = @floatFromInt(h);
 
-            const thumb_height_f = widget_height_f * widget_height_f / content_height_f;
+            const thumb_height_f = view_height_f * track_height_f / content_height_f;
             break :height @intFromFloat(@max(thumb_height_f, 1));
         }
 
@@ -500,7 +523,7 @@ fn itemThumb(self: *const ScrollBars, view_surface: vxfw.Surface, height: u16) ?
 
         const num_children_rendered_f: f32 = @floatFromInt(view_surface.children.len);
 
-        const thumb_height_f = widget_height_f * num_children_rendered_f / total_num_children_f;
+        const thumb_height_f = track_height_f * num_children_rendered_f / total_num_children_f;
         break :height @intFromFloat(@max(thumb_height_f, 1));
     };
 
@@ -511,10 +534,10 @@ fn itemThumb(self: *const ScrollBars, view_surface: vxfw.Surface, height: u16) ?
         0
     else if (self.scroll_view.scroll.has_more_vertical) pos: {
         const top_child_idx_f: f32 = @floatFromInt(self.scroll_view.scroll.top);
-        const thumb_top_f = widget_height_f * top_child_idx_f / total_num_children_f;
+        const thumb_top_f = track_height_f * top_child_idx_f / total_num_children_f;
 
         break :pos @intFromFloat(thumb_top_f);
-    } else height -| thumb_height;
+    } else track_height -| thumb_height;
 
     return .{ .top = thumb_top, .height = thumb_height };
 }
@@ -530,10 +553,16 @@ pub fn draw(self: *ScrollBars, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surfa
 
     // 1. If we're not drawing the scrollbars we can just draw the ScrollView directly.
 
+    const max = ctx.max.size();
+    const inset_height = self.inset.top +| self.inset.bottom;
+
     if (!self.draw_vertical_scrollbar and !self.draw_horizontal_scrollbar) {
         try children.append(ctx.arena, .{
-            .origin = .{ .row = 0, .col = 0 },
-            .surface = try self.scroll_view.draw(ctx),
+            .origin = .{ .row = self.inset.top, .col = 0 },
+            .surface = try self.scroll_view.draw(ctx.withConstraints(
+                ctx.min,
+                .{ .width = max.width, .height = max.height -| inset_height },
+            )),
         });
 
         return .{
@@ -546,7 +575,6 @@ pub fn draw(self: *ScrollBars, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surfa
 
     // 2. Otherwise we can draw the scrollbars.
 
-    const max = ctx.max.size();
     self.last_frame_size = max;
 
     // 3. Draw the scroll view itself.
@@ -556,12 +584,12 @@ pub fn draw(self: *ScrollBars, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surfa
         .{
             // We make sure to make room for the scrollbars if required.
             .width = max.width -| @intFromBool(self.draw_vertical_scrollbar),
-            .height = max.height -| @intFromBool(self.draw_horizontal_scrollbar),
+            .height = self.trackHeight() -| inset_height,
         },
     ));
 
     try children.append(ctx.arena, .{
-        .origin = .{ .row = 0, .col = 0 },
+        .origin = .{ .row = self.inset.top, .col = 0 },
         .surface = scroll_view_surface,
     });
     self.last_view_size = scroll_view_surface.size;
@@ -571,15 +599,15 @@ pub fn draw(self: *ScrollBars, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surfa
     if (self.draw_vertical_scrollbar) vertical: {
         const thumb: Thumb = if (self.scroll_view.knowsRows()) rows: {
             const view = &self.scroll_view;
-            const rows: Rows = .init(view, scroll_view_surface.size);
-            if (rows.total <= rows.track) break :vertical;
+            const rows: Rows = .init(view, scroll_view_surface.size, self.trackHeight());
+            if (rows.view == 0 or rows.total <= rows.view) break :vertical;
             const offset: u32 = @intCast(@max(view.scroll.vertical_offset, 0));
             const above = rows.before + view.rowsBefore(view.scroll.top, scroll_view_surface.size.width) + offset;
             break :rows .{
                 .top = @min(self.vertical_drag_thumb_top orelse rows.thumbTop(above), rows.travel()),
                 .height = rows.thumb_height,
             };
-        } else self.itemThumb(scroll_view_surface, max.height) orelse break :vertical;
+        } else self.itemThumb(scroll_view_surface) orelse break :vertical;
         const thumb_top = thumb.top;
         const thumb_height = thumb.height;
 
@@ -591,7 +619,7 @@ pub fn draw(self: *ScrollBars, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surfa
             .{
                 .width = 1,
                 // We make sure to make room for the horizontal scroll bar if it's being drawn.
-                .height = max.height -| @intFromBool(self.draw_horizontal_scrollbar),
+                .height = self.trackHeight(),
             },
         );
 
@@ -1038,6 +1066,90 @@ test "ScrollBars with pending rows" {
     try std.testing.expectEqual(1, bars.scroll_view.scroll.top);
     try std.testing.expectEqual(13, bars.scroll_view.scroll.vertical_offset);
     try std.testing.expectEqual(null, bars.scroll_view.demand.seek);
+
+    // An inset shortens the view, but not the track. 5 of 100 rows are in view.
+    bars = .{
+        .scroll_view = all.view(),
+        .draw_horizontal_scrollbar = false,
+        .inset = .{ .top = 2, .bottom = 3 },
+    };
+    surface = try bars.draw(draw_ctx);
+    try std.testing.expectEqual(2, surface.children[0].origin.row);
+    try std.testing.expectEqual(5, surface.children[0].surface.size.height);
+    try std.testing.expectEqual(0, surface.children[1].origin.row);
+    try std.testing.expectEqual(10, surface.children[1].surface.size.height);
+    try std.testing.expectEqual(0, bars.vertical_thumb_top_row);
+    try std.testing.expectEqual(1, bars.vertical_thumb_bottom_row);
+
+    // A click on the track beside the bottom inset moves by the view's height.
+    try bars.handleEvent(&ctx, .{ .mouse = .{ .col = 4, .row = 9, .button = .left, .type = .press, .mods = .{} } });
+    _ = try bars.draw(draw_ctx);
+    try std.testing.expectEqual(5, bars.scroll_view.scroll.top);
+
+    // At the end of the content, the thumb is at the bottom of the track.
+    bars.scroll_view.scroll.top = 95;
+    _ = try bars.draw(draw_ctx);
+    try std.testing.expectEqual(9, bars.vertical_thumb_top_row);
+    try std.testing.expectEqual(10, bars.vertical_thumb_bottom_row);
+
+    // A drag to either end of the track shows that end of the content.
+    bars.is_dragging_vertical_thumb = true;
+    bars.mouse_offset_into_thumb = 0;
+    try bars.handleCapture(&ctx, .{ .mouse = .{ .col = 4, .row = 0, .button = .left, .type = .drag, .mods = .{} } });
+    try std.testing.expectEqual(0, bars.scroll_view.scroll.top);
+    try bars.handleCapture(&ctx, .{ .mouse = .{ .col = 4, .row = 9, .button = .left, .type = .drag, .mods = .{} } });
+    try std.testing.expectEqual(95, bars.scroll_view.scroll.top);
+    bars.endVerticalDrag();
+
+    // Content that fits the track but not the view has a bar.
+    const eight: Blocks = .{ .items = uniform[0..8] };
+    bars.scroll_view = eight.view();
+    _ = try bars.draw(draw_ctx);
+    try std.testing.expectEqual(6, bars.vertical_thumb_bottom_row);
+
+    // Without `heights`, the thumb also uses the full track.
+    bars.scroll_view = all.view();
+    bars.scroll_view.heights = null;
+    bars.estimated_content_height = 100;
+    bars.scroll_view.scroll.top = 95;
+    _ = try bars.draw(draw_ctx);
+    try std.testing.expectEqual(9, bars.vertical_thumb_top_row);
+    try std.testing.expectEqual(10, bars.vertical_thumb_bottom_row);
+
+    // A drag to the bottom of the track shows the end of the content.
+    bars.scroll_view.scroll.top = 0;
+    _ = try bars.draw(draw_ctx);
+    bars.is_dragging_vertical_thumb = true;
+    bars.mouse_offset_into_thumb = 0;
+    try bars.handleCapture(&ctx, .{ .mouse = .{ .col = 4, .row = 9, .button = .left, .type = .drag, .mods = .{} } });
+    _ = try bars.draw(draw_ctx);
+    try std.testing.expectEqual(95, bars.scroll_view.scroll.top);
+    bars.endVerticalDrag();
+
+    // The horizontal bar stays at the bottom, and the vertical track ends above it.
+    bars.draw_horizontal_scrollbar = true;
+    bars.scroll_view.scroll.left = 1;
+    surface = try bars.draw(draw_ctx);
+    try std.testing.expectEqual(4, surface.children[0].surface.size.height);
+    try std.testing.expectEqual(9, bars.vertical_thumb_bottom_row);
+    try std.testing.expectEqual(9, surface.children[2].origin.row);
+
+    // The inset applies without scroll bars.
+    bars.draw_horizontal_scrollbar = false;
+    bars.draw_vertical_scrollbar = false;
+    surface = try bars.draw(draw_ctx);
+    try std.testing.expectEqual(2, surface.children[0].origin.row);
+    try std.testing.expectEqual(5, surface.children[0].surface.size.height);
+
+    // An inset that leaves no room for the view hides the vertical bar.
+    bars = .{
+        .scroll_view = all.view(),
+        .draw_horizontal_scrollbar = false,
+        .inset = .{ .top = 8, .bottom = 8 },
+    };
+    surface = try bars.draw(draw_ctx);
+    try std.testing.expectEqual(0, surface.children[0].surface.size.height);
+    try std.testing.expectEqual(0, bars.vertical_thumb_bottom_row);
 }
 
 test "refAllDecls" {
