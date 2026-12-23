@@ -531,6 +531,19 @@ vx.releaseImageId(id);
 The terminal reports an eviction only when a render places the image. Unchanged
 images aren't placed again until `queueRefresh`.
 
+A `vxfw.App` handles the replies and draws the new frame. Send the images in its
+`image_loader`:
+
+```zig
+fn sendImage(ptr: *anyopaque, vx: *vaxis.Vaxis, tty: *std.Io.Writer, id: u32) anyerror!void {
+    const model: *Model = @ptrCast(@alignCast(ptr));
+    // Transmit the image with this id and `batch`. For a `vaxis.AnimatedImage`:
+    if (model.image.owns(id)) try model.image.send(vx, model.alloc, tty, model.frames, .{ .batch = true });
+}
+
+try app.run(model.widget(), .{ .image_loader = .{ .userdata = model, .sendFn = sendImage } });
+```
+
 ## C library
 
 libvaxis can be built as a C library exposing the terminal input parser:

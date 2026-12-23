@@ -53,6 +53,7 @@ pub const Event = union(enum) {
     mouse_leave, // The mouse has left the widget
     mouse_enter, // The mouse has entered the widget
     clipboard_write: vaxis.clipboard.WriteStatus, // the terminal's reply to a clipboard write
+    graphics_reply: vaxis.graphics.kitty.Status, // the terminal's reply to a graphics command
 };
 
 fn dupeClipboardItem(alloc: Allocator, item: vaxis.clipboard.Item) Allocator.Error!vaxis.clipboard.Item {
