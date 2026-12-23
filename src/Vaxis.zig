@@ -2164,7 +2164,7 @@ fn findScroll(self: *Vaxis, frame: ImageList.Frame) ?Shift {
 
 fn rowTextEql(last: []const InternalScreen.InternalCell, new: []const Cell) bool {
     for (last, new) |*last_cell, *cell| {
-        if (!std.mem.eql(u8, last_cell.char.items, cell.char.grapheme)) return false;
+        if (!std.mem.eql(u8, last_cell.grapheme(), cell.char.grapheme)) return false;
     }
     return true;
 }
@@ -2197,7 +2197,7 @@ fn lastRowHash(cells: []const InternalScreen.InternalCell) ?u64 {
     var hash: u64 = 0;
     for (cells) |*cell| {
         if (cell.image_id != 0 or !cell.scale.eql(.{})) return null;
-        hash = mix(hash, bytesWord(cell.char.items));
+        hash = mix(hash, bytesWord(cell.grapheme()));
     }
     return hash;
 }

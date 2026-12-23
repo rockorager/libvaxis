@@ -12,10 +12,12 @@ const log = std.log.scoped(.vaxis);
 const InternalScreen = @This();
 
 pub const InternalCell = struct {
-    char: std.ArrayList(u8) = .empty,
+    /// The grapheme when `short_len` is not `long`
+    short: [15]u8 = @splat(' '),
+    short_len: u8 = 1,
+    /// Strings that few cells have. Kept for reuse once allocated.
+    extra: ?*Extra = null,
     style: Style = .{},
-    uri: std.ArrayList(u8) = .empty,
-    uri_id: std.ArrayList(u8) = .empty,
     // if we got skipped because of a wide character
     skipped: bool = false,
     default: bool = true,
@@ -33,6 +35,67 @@ pub const InternalCell = struct {
     /// The virtual placement behind a Unicode placeholder cell, or 0 for none
     virtual_id: u32 = 0,
 
+    const long = std.math.maxInt(u8);
+
+    const Extra = struct {
+        /// The grapheme when `short_len` is `long`
+        grapheme: std.ArrayList(u8) = .empty,
+        uri: std.ArrayList(u8) = .empty,
+        params: std.ArrayList(u8) = .empty,
+    };
+
+    pub fn grapheme(self: *const InternalCell) []const u8 {
+        return if (self.short_len == long) self.extra.?.grapheme.items else self.short[0..self.short_len];
+    }
+
+    inline fn graphemeEql(self: *const InternalCell, bytes: []const u8) bool {
+        if (self.short_len == 1) return bytes.len == 1 and bytes[0] == self.short[0];
+        return std.mem.eql(u8, self.grapheme(), bytes);
+    }
+
+    pub fn link(self: *const InternalCell) Cell.Hyperlink {
+        const extra = self.extra orelse return .{};
+        return .{ .uri = extra.uri.items, .params = extra.params.items };
+    }
+
+    /// On error the grapheme is left empty, which no frame matches, so the cell redraws.
+    fn setGrapheme(
+        self: *InternalCell,
+        arena: std.mem.Allocator,
+        bytes: []const u8,
+    ) std.mem.Allocator.Error!void {
+        self.short_len = 0;
+        if (bytes.len <= self.short.len) {
+            @memcpy(self.short[0..bytes.len], bytes);
+            self.short_len = @intCast(bytes.len);
+            return;
+        }
+        const extra = try self.ensureExtra(arena);
+        try setBytes(&extra.grapheme, arena, bytes);
+        self.short_len = long;
+    }
+
+    fn setLink(
+        self: *InternalCell,
+        arena: std.mem.Allocator,
+        new: Cell.Hyperlink,
+    ) std.mem.Allocator.Error!void {
+        if (self.extra == null and new.uri.len == 0 and new.params.len == 0) return;
+        const extra = try self.ensureExtra(arena);
+        extra.uri.clearRetainingCapacity();
+        extra.params.clearRetainingCapacity();
+        try setBytes(&extra.uri, arena, new.uri);
+        try setBytes(&extra.params, arena, new.params);
+    }
+
+    fn ensureExtra(self: *InternalCell, arena: std.mem.Allocator) std.mem.Allocator.Error!*Extra {
+        if (self.extra) |extra| return extra;
+        const extra = try arena.create(Extra);
+        extra.* = .{};
+        self.extra = extra;
+        return extra;
+    }
+
     /// The image id and virtual placement id, or 0 for none
     pub fn virtualKey(self: *const InternalCell) u64 {
         if (self.image_id == 0 or self.virtual_id == 0) return 0;
@@ -43,11 +106,11 @@ pub const InternalCell = struct {
         // fastpath when both cells are default
         if (self.default and cell.default) return true;
 
-        return eqlBytes(self.char.items, cell.char.grapheme) and
-            Style.eql(self.style, cell.style) and
-            self.scale.eql(cell.scale) and
-            eqlBytes(self.uri.items, cell.link.uri) and
-            eqlBytes(self.uri_id.items, cell.link.params);
+        if (!self.graphemeEql(cell.char.grapheme) or
+            !Style.eql(self.style, cell.style) or
+            !self.scale.eql(cell.scale)) return false;
+        const extra = self.extra orelse return cell.link.uri.len == 0 and cell.link.params.len == 0;
+        return eqlBytes(extra.uri.items, cell.link.uri) and eqlBytes(extra.params.items, cell.link.params);
     }
 };
 
@@ -115,14 +178,7 @@ pub fn init(gpa: std.mem.Allocator, w: u16, h: u16) !InternalScreen {
         .row_hashes = try arena.allocator().alloc(u64, h),
         .next_row_hashes = try arena.allocator().alloc(u64, h),
     };
-    for (screen.buf, 0..) |_, i| {
-        screen.buf[i] = .{
-            .char = try .initCapacity(arena.allocator(), 1),
-            .uri = .empty,
-            .uri_id = .empty,
-        };
-        screen.buf[i].char.appendAssumeCapacity(' ');
-    }
+    @memset(screen.buf, .{});
     screen.width = w;
     screen.height = h;
     return screen;
@@ -160,18 +216,12 @@ pub fn scrollRows(self: *InternalScreen, top: u16, bottom: u16, n: i32) void {
     const moved = @abs(n) * width;
     const blank = if (n > 0) region[region.len - moved ..] else region[0..moved];
     for (blank) |*cell| {
-        cell.char.clearRetainingCapacity();
-        cell.char.appendAssumeCapacity(' ');
-        cell.uri.clearRetainingCapacity();
-        cell.uri_id.clearRetainingCapacity();
-        cell.style = .{};
-        cell.default = true;
-        cell.skipped = false;
-        cell.skip = false;
-        cell.scale = .{};
-        cell.image_id = 0;
-        cell.image_stale = false;
-        cell.virtual_id = 0;
+        const extra = cell.extra;
+        cell.* = .{ .extra = extra };
+        if (extra) |strings| {
+            strings.uri.clearRetainingCapacity();
+            strings.params.clearRetainingCapacity();
+        }
     }
 }
 
@@ -206,14 +256,11 @@ pub fn writeCell(
     }
     const i = (@as(usize, @intCast(row)) * self.width) + col;
     assert(i < self.buf.len);
-    setBytes(&self.buf[i].char, self.arena.allocator(), cell.char.grapheme) catch |err| {
+    self.buf[i].setGrapheme(self.arena.allocator(), cell.char.grapheme) catch |err| {
         log.warn("couldn't write grapheme: {t}", .{err});
     };
-    setBytes(&self.buf[i].uri, self.arena.allocator(), cell.link.uri) catch |err| {
-        log.warn("couldn't write uri: {t}", .{err});
-    };
-    setBytes(&self.buf[i].uri_id, self.arena.allocator(), cell.link.params) catch |err| {
-        log.warn("couldn't write uri_id: {t}", .{err});
+    self.buf[i].setLink(self.arena.allocator(), cell.link) catch |err| {
+        log.warn("couldn't write link: {t}", .{err});
     };
     self.buf[i].style = cell.style;
     self.buf[i].default = cell.default;
@@ -225,8 +272,7 @@ pub fn writeCell(
 
 /// Replaces a cached cell string. The list grows to a power of two, not by
 /// ArrayList's policy, which adds a cache line: the arena never frees the old
-/// block, so each cell that outgrew its first byte held ~64 unused bytes. On
-/// error the string is left empty, which no frame matches, so the cell redraws.
+/// block. On error the string is left empty, which no frame matches, so the cell redraws.
 fn setBytes(list: *std.ArrayList(u8), arena: std.mem.Allocator, bytes: []const u8) std.mem.Allocator.Error!void {
     list.clearRetainingCapacity();
     if (bytes.len > list.capacity) {
@@ -246,16 +292,45 @@ pub fn readCell(self: *InternalScreen, col: u16, row: u16) ?Cell {
     }
     const i = (row * self.width) + col;
     assert(i < self.buf.len);
-    const cell = self.buf[i];
+    const cell = &self.buf[i];
     return .{
-        .char = .{ .grapheme = cell.char.items },
+        .char = .{ .grapheme = cell.grapheme() },
         .style = cell.style,
-        .link = .{
-            .uri = cell.uri.items,
-            .params = cell.uri_id.items,
-        },
+        .link = cell.link(),
         .default = cell.default,
     };
+}
+
+test "InternalScreen: cells keep long graphemes and links" {
+    var screen: InternalScreen = try .init(std.testing.allocator, 1, 2);
+    defer screen.deinit(std.testing.allocator);
+
+    const family = "👨‍👩‍👧‍👦";
+    const link: Cell.Hyperlink = .{ .uri = "https://example.com", .params = "id=1" };
+    const cells = [_]Cell{
+        .{ .char = .{ .grapheme = family, .width = 2 }, .link = link },
+        .{ .char = .{ .grapheme = family, .width = 2 } },
+        .{ .char = .{ .grapheme = "e\u{301}" }, .link = link },
+        .{ .char = .{ .grapheme = "aaaaaaaaaaaaaaa" } },
+        .{ .char = .{ .grapheme = "aaaaaaaaaaaaaaaa" } },
+        .{},
+    };
+    for (cells, 0..) |cell, i| {
+        screen.writeCell(0, 0, cell);
+        for (cells, 0..) |other, j| try std.testing.expectEqual(i == j, screen.buf[0].eql(&other));
+        const read = screen.readCell(0, 0).?;
+        try std.testing.expectEqualStrings(cell.char.grapheme, read.char.grapheme);
+        try std.testing.expectEqualStrings(cell.link.uri, read.link.uri);
+        try std.testing.expectEqualStrings(cell.link.params, read.link.params);
+    }
+
+    screen.writeCell(0, 0, cells[0]);
+    screen.scrollRows(0, 1, 1);
+    try std.testing.expect(screen.buf[0].eql(&.{}));
+    try std.testing.expect(screen.buf[1].eql(&.{}));
+    screen.writeCell(0, 1, cells[0]);
+    try std.testing.expect(screen.buf[1].eql(&cells[0]));
+    try std.testing.expect(screen.buf[0].eql(&.{}));
 }
 
 test "InternalScreen: out-of-bounds read/write are ignored" {
