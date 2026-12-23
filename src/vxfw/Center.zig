@@ -66,6 +66,7 @@ test Center {
             .arena = arena.allocator(),
             .min = .{},
             .max = .{ .width = 10, .height = 10 },
+            .now = .zero,
             .cell_size = .{ .width = 10, .height = 20 },
         };
 
@@ -91,6 +92,7 @@ test Center {
             .arena = arena.allocator(),
             .min = .{},
             .max = .{ .width = 5, .height = 3 },
+            .now = .zero,
             .cell_size = .{ .width = 10, .height = 20 },
         };
 

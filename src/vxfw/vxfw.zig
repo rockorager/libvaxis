@@ -9,6 +9,7 @@ pub const App = @import("App.zig");
 pub const MouseHandler = @import("MouseHandler.zig");
 
 // Widgets
+pub const Animated = @import("Animated.zig");
 pub const Border = @import("Border.zig");
 pub const Button = @import("Button.zig");
 pub const Center = @import("Center.zig");
@@ -111,6 +112,8 @@ pub const Tick = struct {
 pub const Command = union(enum) {
     /// Callback the event with a tick event at the specified deadlline
     tick: Tick,
+    /// Drop a widget's pending ticks
+    cancel_ticks: Widget,
     /// Change the mouse shape. This also has an implicit redraw. `Widget.mouse_shape` takes
     /// precedence, unless the handler also consumes a mouse event, as during a drag
     set_mouse_shape: vaxis.Mouse.Shape,
@@ -166,6 +169,16 @@ pub const EventContext = struct {
 
     pub fn tick(self: *EventContext, ms: u32, widget: Widget) Allocator.Error!void {
         try self.addCmd(Tick.in(self.io, ms, widget));
+    }
+
+    /// Drops the widget's pending ticks. A widget must do this before it is freed.
+    pub fn cancelTicks(self: *EventContext, widget: Widget) Allocator.Error!void {
+        try self.addCmd(.{ .cancel_ticks = widget });
+    }
+
+    /// The time on the awake clock, like `DrawContext.now`
+    pub fn now(self: *const EventContext) std.Io.Timestamp {
+        return .now(self.io, .awake);
     }
 
     pub fn consumeAndRedraw(self: *EventContext) void {
@@ -263,6 +276,9 @@ pub const DrawContext = struct {
     // Draw images with Unicode placeholders
     image_placeholders: bool = false,
 
+    // The frame's time on the awake clock, the same for every widget
+    now: std.Io.Timestamp,
+
     // Unicode stuff
     var width_method: vaxis.gwidth.Method = .unicode;
 
@@ -290,6 +306,7 @@ pub const DrawContext = struct {
             .max = max,
             .cell_size = self.cell_size,
             .image_placeholders = self.image_placeholders,
+            .now = self.now,
         };
     }
 };
@@ -438,6 +455,8 @@ pub const Surface = struct {
     transparent: bool = false,
     /// Images over the cells and below the children, in local coordinates
     images: std.ArrayList(vaxis.ImageList.Entry) = .empty,
+    /// Time until this surface changes without an event. The app draws a new frame then.
+    redraw_after_ms: ?u32 = null,
 
     children: []SubSurface,
 
@@ -448,6 +467,12 @@ pub const Surface = struct {
             .buffer = &.{},
             .children = &.{},
         };
+    }
+
+    /// Asks for a new frame after a delay, unless an earlier one is due. Null changes nothing.
+    pub fn redrawAfter(self: *Surface, delay_ms: ?u32) void {
+        const delay = delay_ms orelse return;
+        self.redraw_after_ms = @min(delay, self.redraw_after_ms orelse delay);
     }
 
     /// Creates a slice of vaxis.Cell's equal to size.width * size.height
@@ -606,6 +631,32 @@ pub const Surface = struct {
             if (child.surface.mouseShape(child_point)) |shape| return shape;
         }
         return self.widget.mouse_shape;
+    }
+
+    /// Time until the earliest `redraw_after_ms` in the visible part of this surface and its
+    /// children, or null if nothing changes without an event
+    pub fn nextRedraw(self: Surface) ?u32 {
+        return self.nextRedrawIn(0, 0, .{ .right = @max(self.size.width, 1), .bottom = @max(self.size.height, 1) });
+    }
+
+    const Bounds = struct { left: i32 = 0, top: i32 = 0, right: i32, bottom: i32 };
+
+    fn nextRedrawIn(self: Surface, col: i32, row: i32, parent: Bounds) ?u32 {
+        // An empty surface counts as one cell, so it can still grow
+        const visible: Bounds = .{
+            .left = @max(parent.left, col),
+            .top = @max(parent.top, row),
+            .right = @min(parent.right, col + @max(self.size.width, 1)),
+            .bottom = @min(parent.bottom, row + @max(self.size.height, 1)),
+        };
+        if (visible.left >= visible.right or visible.top >= visible.bottom) return null;
+        var earliest = self.redraw_after_ms;
+        for (self.children) |child| {
+            const origin = child.origin;
+            const next = child.surface.nextRedrawIn(col + origin.col, row + origin.row, visible) orelse continue;
+            earliest = @min(next, earliest orelse next);
+        }
+        return earliest;
     }
 
     /// Copies the cells and images of the surface and its children to a window. Later surfaces hide
@@ -793,6 +844,7 @@ test "Widget: measure matches draw" {
                 .arena = arena.allocator(),
                 .min = .{},
                 .max = .{ .width = width, .height = height },
+                .now = .zero,
                 .cell_size = .{ .width = 10, .height = 20 },
             });
         }
@@ -801,6 +853,7 @@ test "Widget: measure matches draw" {
                 .arena = arena.allocator(),
                 .min = .{ .width = 2, .height = 2 },
                 .max = .{ .width = width, .height = null },
+                .now = .zero,
                 .cell_size = .{ .width = 10, .height = 20 },
             });
         }
@@ -831,7 +884,7 @@ test "Surface.window borrows cells and clips child writes" {
     surface.writeCell(0, 0, .{ .char = .{ .grapheme = "a" } });
     var screen: vaxis.Screen = undefined;
 
-    const ctx: DrawContext = .{ .arena = testing.allocator, .min = .{}, .max = .{}, .cell_size = .{} };
+    const ctx: DrawContext = .{ .arena = testing.allocator, .min = .{}, .max = .{}, .now = .zero, .cell_size = .{} };
 
     const previous = ctx.widthMethod();
     defer DrawContext.init(previous);
@@ -1226,6 +1279,7 @@ test "Surface: takeImages leaves out the parts below text" {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{},
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
     var surface: Surface = try .init(ctx.arena, widget, size);
@@ -1254,7 +1308,7 @@ test "Surface: takeImages leaves out the parts below text" {
 test "Surface: takeImages adds the images drawn in its window" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const ctx: DrawContext = .{ .arena = arena.allocator(), .min = .{}, .max = .{}, .cell_size = .{} };
+    const ctx: DrawContext = .{ .arena = arena.allocator(), .min = .{}, .max = .{}, .now = .zero, .cell_size = .{} };
     var surface: Surface = try .init(ctx.arena, undefined, .{ .width = 4, .height = 2 });
     var screen: vaxis.Screen = undefined;
     const win = surface.window(ctx, &screen);
@@ -1363,7 +1417,7 @@ test "Surface: buffer over 65535 cells" {
 }
 
 test "DrawContext keeps the terminal width method under child constraints" {
-    const ctx: DrawContext = .{ .arena = testing.allocator, .min = .{}, .max = .{}, .cell_size = .{} };
+    const ctx: DrawContext = .{ .arena = testing.allocator, .min = .{}, .max = .{}, .now = .zero, .cell_size = .{} };
     const previous = ctx.widthMethod();
     defer DrawContext.init(previous);
     for (std.enums.values(vaxis.gwidth.Method)) |method| {
@@ -1374,5 +1428,40 @@ test "DrawContext keeps the terminal width method under child constraints" {
             @as(usize, vaxis.gwidth.gwidth("👩‍🚀", method)),
             child.stringWidth("👩‍🚀"),
         );
+    }
+}
+
+test "Surface: nextRedraw finds the earliest visible change" {
+    const text: Text = .{ .text = "" };
+    const Case = struct {
+        origin: RelativePoint,
+        size: Size = .{ .width = 2, .height = 1 },
+        want: ?u32,
+    };
+    for ([_]Case{
+        .{ .origin = .{ .col = 0, .row = 0 }, .want = 10 },
+        .{ .origin = .{ .col = -1, .row = 0 }, .want = 10 },
+        .{ .origin = .{ .col = 3, .row = 1 }, .want = 10 },
+        .{ .origin = .{ .col = 1, .row = 1 }, .size = .{}, .want = 10 },
+        .{ .origin = .{ .col = -2, .row = 0 }, .want = 50 },
+        .{ .origin = .{ .col = 4, .row = 0 }, .want = 50 },
+        .{ .origin = .{ .col = 0, .row = -1 }, .want = 50 },
+        .{ .origin = .{ .col = 0, .row = 2 }, .want = 50 },
+        .{ .origin = .{ .col = 0, .row = 3 }, .want = 50 },
+    }) |case| {
+        var leaf: Surface = .empty(text.widget());
+        leaf.size = case.size;
+        leaf.redraw_after_ms = 10;
+        var inner = [_]SubSurface{.{ .origin = case.origin, .surface = leaf }};
+        var middle: Surface = .empty(text.widget());
+        middle.size = .{ .width = 4, .height = 4 };
+        middle.children = &inner;
+        var outer = [_]SubSurface{.{ .origin = .{ .col = 0, .row = 0 }, .surface = middle }};
+        var root: Surface = .empty(text.widget());
+        root.size = .{ .width = 4, .height = 2 };
+        root.children = &outer;
+        try testing.expectEqual(if (case.want == 10) @as(?u32, 10) else null, root.nextRedraw());
+        root.redraw_after_ms = 50;
+        try testing.expectEqual(case.want, root.nextRedraw());
     }
 }

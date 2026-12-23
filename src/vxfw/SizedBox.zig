@@ -75,6 +75,7 @@ test SizedBox {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 16, .height = 16 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
 

@@ -35,6 +35,7 @@ pub fn draw(self: *const FlexRow, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Su
         .arena = layout_arena.allocator(),
         .cell_size = ctx.cell_size,
         .image_placeholders = ctx.image_placeholders,
+        .now = ctx.now,
     };
 
     var first_pass_width: u16 = 0;
@@ -120,6 +121,7 @@ test FlexRow {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 16, .height = 16 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
 

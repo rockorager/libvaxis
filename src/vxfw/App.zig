@@ -16,6 +16,8 @@ tty: vaxis.Tty,
 vx: vaxis.Vaxis,
 timers: std.ArrayList(vxfw.Tick),
 wants_focus: ?Widget,
+/// When the last layout next changes without an event
+redraw_at: ?std.Io.Timestamp = null,
 
 /// Runtime options
 pub const Options = struct {
@@ -258,6 +260,7 @@ fn doLayout(
 ) !vxfw.Surface {
     const vx = &self.vx;
 
+    const now: std.Io.Timestamp = .now(self.io, .awake);
     const draw_context: vxfw.DrawContext = .{
         .arena = arena.allocator(),
         .min = .{ .width = 0, .height = 0 },
@@ -270,8 +273,11 @@ fn doLayout(
             .height = if (vx.screen.height == 0) 0 else vx.screen.height_pix / vx.screen.height,
         },
         .image_placeholders = vx.screen.image_placeholders,
+        .now = now,
     };
-    return widget.draw(draw_context);
+    const surface = try widget.draw(draw_context);
+    self.redraw_at = if (surface.nextRedraw()) |ms| now.addDuration(.fromMilliseconds(ms)) else null;
+    return surface;
 }
 
 fn render(
@@ -303,11 +309,22 @@ fn addTick(self: *App, tick: vxfw.Tick) Allocator.Error!void {
     std.sort.insertion(vxfw.Tick, self.timers.items, {}, vxfw.Tick.lessThan);
 }
 
+fn cancelTicks(self: *App, widget: Widget) void {
+    var kept: usize = 0;
+    for (self.timers.items) |tick| {
+        if (tick.widget.eql(widget)) continue;
+        self.timers.items[kept] = tick;
+        kept += 1;
+    }
+    self.timers.shrinkRetainingCapacity(kept);
+}
+
 fn handleCommand(self: *App, cmds: *vxfw.CommandList) Allocator.Error!void {
     defer cmds.clearRetainingCapacity();
     for (cmds.items) |cmd| {
         switch (cmd) {
             .tick => |tick| try self.addTick(tick),
+            .cancel_ticks => |widget| self.cancelTicks(widget),
             .set_mouse_shape => |shape| self.vx.setMouseShape(shape),
             .request_focus => |widget| self.wants_focus = widget,
             .copy_to_clipboard => |content| {
@@ -351,6 +368,11 @@ fn resetEventState(ctx: *vxfw.EventContext) void {
 fn checkTimers(self: *App, ctx: *vxfw.EventContext) anyerror!void {
     const now: std.Io.Timestamp = .now(self.io, .awake);
 
+    if (self.redraw_at) |at| if (now.nanoseconds >= at.nanoseconds) {
+        self.redraw_at = null;
+        ctx.redraw = true;
+    };
+
     // timers are always sorted descending
     while (self.timers.pop()) |tick| {
         const duration = now.durationTo(tick.deadline);
@@ -363,6 +385,8 @@ fn checkTimers(self: *App, ctx: *vxfw.EventContext) anyerror!void {
         ctx.phase = .at_target;
         try tick.widget.handleEvent(ctx, .tick);
         resetEventState(ctx);
+        // The next tick may be for a widget that this one freed
+        for (ctx.cmds.items) |cmd| if (cmd == .cancel_ticks) self.cancelTicks(cmd.cancel_ticks);
     }
     try self.handleCommand(&ctx.cmds);
 }
@@ -545,6 +569,7 @@ test "FocusHandler: a FlexColumn child below the last row keeps focus" {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 10, .height = 1 },
+        .now = .zero,
         .cell_size = .{},
     });
 
@@ -781,6 +806,53 @@ test "terminal EOF quits but other input errors and callback EOF propagate" {
     try testing.expect(!ctx.quit);
 }
 
+test "a tick handler can free a widget with a due tick" {
+    const testing = std.testing;
+    const Node = struct {
+        const Self = @This();
+
+        other: ?*Self = null,
+        ticks: usize = 0,
+
+        fn widget(self: *Self) Widget {
+            return .{ .userdata = self, .eventHandler = handle, .drawFn = draw };
+        }
+
+        fn handle(ptr: *anyopaque, ctx: *vxfw.EventContext, _: vxfw.Event) anyerror!void {
+            const self: *Self = @ptrCast(@alignCast(ptr));
+            self.ticks += 1;
+            const other = self.other orelse return;
+            try ctx.cancelTicks(other.widget());
+            try ctx.tick(60_000, other.widget());
+        }
+
+        fn draw(_: *anyopaque, _: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
+            unreachable;
+        }
+    };
+    var app: App = .{
+        .io = testing.io,
+        .allocator = testing.allocator,
+        .tty = undefined,
+        .vx = undefined,
+        .timers = .empty,
+        .wants_focus = null,
+    };
+    defer app.timers.deinit(testing.allocator);
+    var second: Node = .{};
+    var first: Node = .{ .other = &second };
+    const now: std.Io.Timestamp = .now(testing.io, .awake);
+    try app.addTick(.{ .deadline = now.subDuration(.fromMilliseconds(2)), .widget = first.widget() });
+    try app.addTick(.{ .deadline = now.subDuration(.fromMilliseconds(1)), .widget = second.widget() });
+
+    var ctx: vxfw.EventContext = .{ .io = testing.io, .alloc = testing.allocator, .cmds = .empty };
+    defer ctx.cmds.deinit(testing.allocator);
+    try app.checkTimers(&ctx);
+    try testing.expectEqual(1, first.ticks);
+    try testing.expectEqual(0, second.ticks);
+    try testing.expectEqual(1, app.timers.items.len);
+}
+
 test "timer consume does not leak to the next event" {
     const testing = std.testing;
 
@@ -991,6 +1063,7 @@ test "App layout returns from zero width and zero height" {
     // Layout reads only the screen and capabilities; this test needs no terminal custody.
     app.vx.screen = .{ .width_pix = 800, .height_pix = 240 };
     app.vx.caps = .{};
+    app.io = std.testing.io;
     var probe: Probe = .{};
     const widget: Widget = .{ .userdata = &probe, .drawFn = Probe.draw };
     for ([_]vxfw.Size{ .{ .width = 0, .height = 1 }, .{ .width = 1, .height = 0 } }) |empty| {
@@ -1020,6 +1093,49 @@ test "App layout returns from zero width and zero height" {
         app.vx.screen.image_placeholders = want;
         _ = try app.doLayout(widget, &arena);
         try std.testing.expectEqual(want, probe.placeholders);
+    }
+}
+
+test "App redraws when the last layout next changes" {
+    const testing = std.testing;
+    const Probe = struct {
+        const Self = @This();
+
+        now: std.Io.Timestamp = .zero,
+        redraw_after_ms: ?u32,
+
+        fn draw(raw: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
+            const self: *Self = @ptrCast(@alignCast(raw));
+            self.now = ctx.now;
+            var surface: vxfw.Surface = .empty(.{ .userdata = self, .drawFn = draw });
+            surface.redraw_after_ms = self.redraw_after_ms;
+            return surface;
+        }
+    };
+    var app: App = .{
+        .io = testing.io,
+        .allocator = testing.allocator,
+        .tty = undefined,
+        .vx = undefined,
+        .timers = .empty,
+        .wants_focus = null,
+    };
+    app.vx.screen = .{};
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var ctx: vxfw.EventContext = .{ .io = testing.io, .alloc = testing.allocator, .cmds = .empty, .redraw = false };
+    // The delay, and whether a frame is due at once
+    for ([_]struct { ?u32, bool }{ .{ 60_000, false }, .{ 0, true }, .{ null, false } }) |case| {
+        const delay, const due = case;
+        var probe: Probe = .{ .redraw_after_ms = delay };
+        _ = try app.doLayout(.{ .userdata = &probe, .drawFn = Probe.draw }, &arena);
+        try testing.expect(probe.now.nanoseconds > 0);
+        ctx.redraw = false;
+        try app.checkTimers(&ctx);
+        try testing.expectEqual(due, ctx.redraw);
+        ctx.redraw = false;
+        try app.checkTimers(&ctx);
+        try testing.expect(!ctx.redraw);
     }
 }
 

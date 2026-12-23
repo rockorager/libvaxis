@@ -733,6 +733,7 @@ test ScrollBars {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 3, .height = 4 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
 
@@ -941,6 +942,7 @@ test "ScrollBars with pending rows" {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 5, .height = 10 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
     var ctx: vxfw.EventContext = .{ .io = std.testing.io, .alloc = std.testing.allocator, .cmds = .empty };

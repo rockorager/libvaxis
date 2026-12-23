@@ -602,6 +602,7 @@ test RichText {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 7, .height = 2 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
 
@@ -642,6 +643,7 @@ test "long word wrapping" {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = width, .height = null },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
 
@@ -663,6 +665,7 @@ test "a grapheme longer than 65535 bytes" {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 4, .height = 2 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     });
     try std.testing.expectEqualStrings(bytes.items, surface.buffer[0].char.grapheme);
@@ -679,6 +682,7 @@ test "a grapheme wider than the width takes a row" {
             .arena = arena.allocator(),
             .min = .{},
             .max = .{ .width = 1, .height = null },
+            .now = .zero,
             .cell_size = .{ .width = 10, .height = 20 },
         });
         try std.testing.expectEqual(vxfw.Size{ .width = 1, .height = 3 }, surface.size);
@@ -707,6 +711,7 @@ test "measure matches the size of the drawn surface" {
                         .arena = arena.allocator(),
                         .min = .{ .width = 0, .height = 2 },
                         .max = .{ .width = width, .height = height },
+                        .now = .zero,
                         .cell_size = .{ .width = 10, .height = 20 },
                     };
                     const surface = try text.draw(ctx);
@@ -750,6 +755,7 @@ test "measure matches the size of the drawn surface" {
                 .width = widths[random.uintLessThan(usize, widths.len)],
                 .height = heights[random.uintLessThan(usize, heights.len)],
             },
+            .now = .zero,
             .cell_size = .{ .width = 10, .height = 20 },
         };
         try std.testing.expectEqual((try rich.draw(ctx)).size, try rich.measure(ctx));
@@ -766,6 +772,7 @@ test "width_basis parent without a max width takes the longest line" {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = null, .height = null },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     });
     try std.testing.expectEqual(vxfw.Size{ .width = 3, .height = 2 }, surface.size);
@@ -792,6 +799,7 @@ test "CR, LF and CRLF each end a line" {
                 .arena = arena.allocator(),
                 .min = .{},
                 .max = .{ .width = 4, .height = null },
+                .now = .zero,
                 .cell_size = .{ .width = 10, .height = 20 },
             });
             try std.testing.expectEqual(case.rows.len, surface.size.height);
@@ -825,6 +833,7 @@ test "graphemes after ASCII text keep their combining marks" {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 20, .height = 4 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     });
     try std.testing.expectEqual(@as(vxfw.Size, .{ .width = 12, .height = 2 }), surface.size);

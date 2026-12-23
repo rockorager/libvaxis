@@ -138,6 +138,7 @@ test Padding {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 10, .height = 10 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
 

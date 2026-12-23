@@ -320,6 +320,7 @@ test "SoftwrapIterator: LF breaks" {
         .min = .{ .width = 0, .height = 0 },
         .max = .{ .width = 20, .height = 10 },
         .arena = arena.allocator(),
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
     var iter: SoftwrapIterator = .init("Hello, \n world", ctx);
@@ -346,6 +347,7 @@ test "SoftwrapIterator: soft breaks that fit" {
         .min = .{ .width = 0, .height = 0 },
         .max = .{ .width = 6, .height = 10 },
         .arena = arena.allocator(),
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
     var iter: SoftwrapIterator = .init("Hello, \nworld", ctx);
@@ -372,6 +374,7 @@ test "SoftwrapIterator: a word that fills the width" {
         .min = .{ .width = 0, .height = 0 },
         .max = .{ .width = 2, .height = 10 },
         .arena = arena.allocator(),
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
     var iter: SoftwrapIterator = .init("ab cd", ctx);
@@ -394,6 +397,7 @@ test "SoftwrapIterator: soft breaks that are longer than width" {
         .min = .{ .width = 0, .height = 0 },
         .max = .{ .width = 6, .height = 10 },
         .arena = arena.allocator(),
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
     var iter: SoftwrapIterator = .init("very-long-word \nworld", ctx);
@@ -430,6 +434,7 @@ test "SoftwrapIterator: soft breaks with leading spaces" {
         .min = .{ .width = 0, .height = 0 },
         .max = .{ .width = 6, .height = 10 },
         .arena = arena.allocator(),
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
     var iter: SoftwrapIterator = .init("Hello,        \n world", ctx);
@@ -519,6 +524,7 @@ test "draw writes every cell" {
         .arena = arena.allocator(),
         .min = .{ .width = 6, .height = 4 },
         .max = .{ .width = 6, .height = 6 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
     const style: vaxis.Style = .{ .fg = .{ .index = 3 }, .bold = true };
@@ -554,6 +560,7 @@ test Text {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 7, .height = 2 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
 
@@ -584,6 +591,7 @@ test "a grapheme wider than the width takes a row" {
             .arena = arena.allocator(),
             .min = .{},
             .max = .{ .width = 1, .height = null },
+            .now = .zero,
             .cell_size = .{ .width = 10, .height = 20 },
         });
         try std.testing.expectEqual(vxfw.Size{ .width = 1, .height = 3 }, surface.size);
@@ -611,6 +619,7 @@ test "measure matches the size of the drawn surface" {
                         .arena = arena.allocator(),
                         .min = .{ .width = 0, .height = 2 },
                         .max = .{ .width = width, .height = height },
+                        .now = .zero,
                         .cell_size = .{ .width = 10, .height = 20 },
                     };
                     const surface = try text.draw(ctx);
@@ -631,6 +640,7 @@ test "width_basis parent without a max width takes the longest line" {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = null, .height = null },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     });
     try std.testing.expectEqual(vxfw.Size{ .width = 3, .height = 2 }, surface.size);
@@ -656,6 +666,7 @@ test "CR, LF and CRLF each end a line" {
                 .arena = arena.allocator(),
                 .min = .{},
                 .max = .{ .width = 4, .height = null },
+                .now = .zero,
                 .cell_size = .{ .width = 10, .height = 20 },
             });
             try std.testing.expectEqual(case.rows.len, surface.size.height);
