@@ -36,6 +36,7 @@ pub fn draw(self: *const FlexColumn, ctx: vxfw.DrawContext) Allocator.Error!vxfw
         .arena = layout_arena.allocator(),
         .cell_size = ctx.cell_size,
         .image_placeholders = ctx.image_placeholders,
+        .now = ctx.now,
     };
 
     // Store the inherent size of each widget
@@ -128,6 +129,7 @@ test FlexColumn {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 16, .height = 16 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
 
@@ -177,6 +179,7 @@ test "FlexColumn fits natural children into a short viewport" {
         .arena = arena.allocator(),
         .min = .{ .width = 6 },
         .max = .{ .width = 10, .height = 1 },
+        .now = .zero,
         .cell_size = .{},
     });
     try std.testing.expectEqual(vxfw.Size{ .width = 6, .height = 1 }, drawn.size);
@@ -199,6 +202,7 @@ test "FlexColumn crops tall surfaces and respects its minimum size" {
         .arena = arena.allocator(),
         .min = .{ .width = 6, .height = 1 },
         .max = .{ .width = 10, .height = 1 },
+        .now = .zero,
         .cell_size = .{},
     };
     const cropped = try column.draw(ctx);
@@ -227,6 +231,7 @@ test "FlexColumn handles large natural heights and flex weights" {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 0, .height = 513 },
+        .now = .zero,
         .cell_size = .{},
     };
 

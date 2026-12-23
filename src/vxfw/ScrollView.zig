@@ -175,6 +175,7 @@ pub const RowCache = struct {
                 .max = .{ .width = null, .height = null },
                 .cell_size = ctx.cell_size,
                 .image_placeholders = ctx.image_placeholders,
+                .now = ctx.now,
             };
             for (self.rows.items, 0..) |rows, idx| {
                 if (rows != unknown) continue;
@@ -886,6 +887,7 @@ test ScrollView {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 3, .height = 4 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
 
@@ -1298,6 +1300,7 @@ test "ScrollView: uneven scroll" {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 16, .height = 4 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
 
@@ -1385,6 +1388,7 @@ test "ScrollView: demand" {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 5, .height = 10 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
 
@@ -1496,6 +1500,7 @@ test "ScrollView: row cache records drawn rows and estimates the rest" {
                 .arena = a,
                 .min = .{},
                 .max = .{ .width = width, .height = 4 },
+                .now = .zero,
                 .cell_size = .{},
             });
             for (want, 0..) |rows, idx| try std.testing.expectEqual(rows, v.rowsBefore(@intCast(idx), width));
@@ -1567,6 +1572,7 @@ test "ScrollView: row cache measures images as they draw" {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 20, .height = 4 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
         .image_placeholders = true,
     });
@@ -1589,6 +1595,7 @@ test "ScrollView: cursor on a child exactly as tall as the viewport" {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 8, .height = 4 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
 
@@ -1613,6 +1620,7 @@ test "ScrollView: scroll down past a cursored child that fills the viewport" {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 8, .height = 4 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
 
@@ -1643,6 +1651,7 @@ test "ScrollView: horizontal scroll of a cursored child that fills the viewport"
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 8, .height = 4 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
 

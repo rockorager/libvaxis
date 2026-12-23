@@ -184,6 +184,7 @@ pub fn main(init: std.process.Init) !void {
                 .arena = arena.allocator(),
                 .min = .{},
                 .max = .{ .width = 80, .height = null },
+                .now = .zero,
                 .cell_size = .{ .width = 10, .height = 20 },
             });
             rows += surface.size.height;
@@ -209,6 +210,7 @@ pub fn main(init: std.process.Init) !void {
                 .arena = arena.allocator(),
                 .min = .{},
                 .max = .{ .width = 80, .height = null },
+                .now = .zero,
                 .cell_size = .{ .width = 10, .height = 20 },
             });
             rows += surface.size.height;
@@ -288,6 +290,7 @@ pub fn main(init: std.process.Init) !void {
                 .arena = arena.allocator(),
                 .min = .{ .width = 160, .height = 48 },
                 .max = .{ .width = 160, .height = 48 },
+                .now = .zero,
                 .cell_size = .{ .width = 10, .height = 20 },
             });
             draw_ns += step.untilNow(io, .real).toNanoseconds();

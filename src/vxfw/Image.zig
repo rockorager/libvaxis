@@ -95,7 +95,7 @@ fn surfaceSize(size: vxfw.Size, ctx: vxfw.DrawContext) vxfw.Size {
 const testing = std.testing;
 
 fn testContext(arena: Allocator, max: vxfw.MaxSize) vxfw.DrawContext {
-    return .{ .arena = arena, .min = .{}, .max = max, .cell_size = .{ .width = 10, .height = 20 } };
+    return .{ .arena = arena, .min = .{}, .max = max, .now = .zero, .cell_size = .{ .width = 10, .height = 20 } };
 }
 
 test Image {

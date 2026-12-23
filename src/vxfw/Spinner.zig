@@ -153,6 +153,7 @@ test Spinner {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{},
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     });
 
@@ -199,6 +200,7 @@ test Spinner {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{},
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     });
     try std.testing.expectEqualStrings("|", short_surface.readCell(0, 0).char.grapheme);
@@ -211,6 +213,7 @@ test Spinner {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{},
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     });
     try std.testing.expectEqualStrings(" ", empty_surface.readCell(0, 0).char.grapheme);

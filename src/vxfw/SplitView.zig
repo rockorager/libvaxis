@@ -320,6 +320,7 @@ const TestScreen = struct {
             .arena = self.arena.allocator(),
             .min = .{},
             .max = .fromSize(self.size),
+            .now = .zero,
             .cell_size = .{ .width = 10, .height = 20 },
         });
         try self.mouse.update(&self.ctx, surface);

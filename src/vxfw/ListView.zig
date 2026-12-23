@@ -578,6 +578,7 @@ test ListView {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 16, .height = 4 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
 
@@ -747,6 +748,7 @@ test "ListView: jumpToItem avoids walking intermediate children" {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 16, .height = 4 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
 
@@ -813,6 +815,7 @@ test "ListView: scrollToBottom avoids walking intermediate children" {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 16, .height = 4 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
 
@@ -886,6 +889,7 @@ test "ListView: uneven scroll" {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 16, .height = 4 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
 
@@ -949,6 +953,7 @@ test "ListView: cursor on a child exactly as tall as the viewport" {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 8, .height = 4 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
 
@@ -973,6 +978,7 @@ test "ListView: scroll down past a cursored child that fills the viewport" {
         .arena = arena.allocator(),
         .min = .{},
         .max = .{ .width = 8, .height = 4 },
+        .now = .zero,
         .cell_size = .{ .width = 10, .height = 20 },
     };
 
