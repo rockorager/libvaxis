@@ -344,6 +344,18 @@ pub fn handleEventGeneric(
             }
             return;
         },
+        .color_report => |report| {
+            if (@hasField(Event, "color_report")) {
+                return self.postEvent(.{ .color_report = report });
+            }
+            return;
+        },
+        .color_scheme => |scheme| {
+            if (@hasField(Event, "color_scheme")) {
+                return self.postEvent(.{ .color_scheme = scheme });
+            }
+            return;
+        },
         .cap_clipboard => {
             log.info("clipboard capability detected", .{});
             vx.caps.clipboard = true;
@@ -453,11 +465,6 @@ pub fn handleEventGeneric(
                         return self.postEvent(.focus_out);
                     }
                 },
-                .color_report => |report| {
-                    if (@hasField(Event, "color_report")) {
-                        return self.postEvent(.{ .color_report = report });
-                    }
-                },
                 .cursor_position,
                 .paste,
                 .terminal_version,
@@ -466,12 +473,9 @@ pub fn handleEventGeneric(
                 .clipboard_error,
                 .clipboard_write,
                 .cap_clipboard,
+                .color_report,
+                .color_scheme,
                 => unreachable, // handled above on all platforms
-                .color_scheme => |scheme| {
-                    if (@hasField(Event, "color_scheme")) {
-                        return self.postEvent(.{ .color_scheme = scheme });
-                    }
-                },
                 .graphics_reply => |reply| {
                     if (@hasField(Event, "graphics_reply")) {
                         return self.postEvent(.{ .graphics_reply = reply });
