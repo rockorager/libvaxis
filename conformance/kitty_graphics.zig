@@ -48,6 +48,11 @@ const checks = [_]harness.Check{
     .{ .name = "compose_out_of_bounds", .run = composeOutOfBounds },
     .{ .name = "animation_plays", .run = animationPlays },
     .{ .name = "animation_stops", .run = animationStops },
+    .{ .name = "animated_image_replies", .run = animatedImageReplies },
+    .{ .name = "animated_image_stops_on_last", .run = animatedImageStopsOnLast },
+    .{ .name = "animated_image_restarts", .run = animatedImageRestarts },
+    .{ .name = "animated_image_placements", .run = animatedImagePlacements },
+    .{ .name = "animated_image_placeholder", .run = animatedImagePlaceholder },
     .{ .name = "compose_shows_rect", .run = composeShowsRect },
     .{ .name = "relative_no_parent", .run = relativeNoParent },
     .{ .name = "relative_cycle", .run = relativeCycle },
@@ -620,6 +625,64 @@ fn animationStops(h: *Harness) !Result {
     try img.draw(h.vx.window().child(.{ .width = 8, .height = 4 }), .{});
     const seen = try h.confirm("Is the square blue, and does it stay blue? [y/n]");
     return if (seen) .pass else .{ .fail = "the animation did not stop on frame 2" };
+}
+
+/// Red, then blue
+fn loadAnimated(h: *Harness, gap_ms: u32, plays: ?u32) !vaxis.AnimatedImage {
+    return .load(h.vx, h.gpa, h.writer(), &.{
+        .{ .bytes = try solid(h, red, 32), .gap_ms = gap_ms },
+        .{ .bytes = try solid(h, blue, 32), .gap_ms = gap_ms },
+    }, .{ .format = .rgba, .width = 32, .height = 32, .plays = plays });
+}
+
+fn animatedImageReplies(h: *Harness) !Result {
+    if (!h.vx.animationConfirmed()) return no_animation;
+    var anim = try loadAnimated(h, 500, 1);
+    defer anim.deinit(h.vx, h.gpa);
+    try anim.restart(h.vx, h.writer(), .{});
+    return expectReplies(h, &.{});
+}
+
+fn animatedImageStopsOnLast(h: *Harness) !Result {
+    if (!h.vx.animationConfirmed()) return no_animation;
+    var anim = try loadAnimated(h, 1000, 1);
+    defer anim.deinit(h.vx, h.gpa);
+    try anim.imageAt(.zero).draw(h.vx.window().child(.{ .width = 8, .height = 4 }), .{});
+    const seen = try h.confirm("Does the square turn from red to blue once, and stay blue? [y/n]");
+    return if (seen) .pass else .{ .fail = "the image did not play once" };
+}
+
+fn animatedImageRestarts(h: *Harness) !Result {
+    if (!h.vx.animationConfirmed()) return no_animation;
+    var anim = try loadAnimated(h, 1000, 1);
+    defer anim.deinit(h.vx, h.gpa);
+    const win = h.vx.window().child(.{ .width = 8, .height = 4 });
+    try anim.imageAt(.zero).draw(win, .{});
+    if (!try h.confirm("Press y once the square is blue, or n if it never is. [y/n]"))
+        return .{ .fail = "the image did not play once" };
+    try anim.restart(h.vx, h.writer(), .{});
+    const seen = try h.confirm("Did the square turn red again, and then blue? [y/n]          ");
+    return if (seen) .pass else .{ .fail = "the image did not restart" };
+}
+
+fn animatedImagePlacements(h: *Harness) !Result {
+    if (!h.vx.animationConfirmed()) return no_animation;
+    var anim = try loadAnimated(h, 500, null);
+    defer anim.deinit(h.vx, h.gpa);
+    for ([_]i17{ 0, 12 }) |x|
+        try anim.imageAt(.zero).draw(h.vx.window().child(.{ .x_off = x, .width = 8, .height = 4 }), .{});
+    const seen = try h.confirm("Do two squares switch between red and blue together? [y/n]");
+    return if (seen) .pass else .{ .fail = "the squares did not play together" };
+}
+
+fn animatedImagePlaceholder(h: *Harness) !Result {
+    if (!h.vx.animationConfirmed()) return no_animation;
+    if (!h.vx.caps.kitty_graphics_features.placeholders) return .{ .skip = "no placeholders" };
+    var anim = try loadAnimated(h, 500, null);
+    defer anim.deinit(h.vx, h.gpa);
+    try anim.imageAt(.zero).draw(h.vx.window(), .{ .placeholder = true, .size = .{ .rows = 4, .cols = 8 } });
+    const seen = try h.confirm("Does the square switch between red and blue about once a second? [y/n]");
+    return if (seen) .pass else .{ .fail = "the placeholder image did not play" };
 }
 
 fn composeShowsRect(h: *Harness) !Result {
