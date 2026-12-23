@@ -2415,8 +2415,8 @@ pub fn freeImage(self: *Vaxis, tty: *std.Io.Writer, id: u32) void {
 /// reply. Each call drops the text that an earlier call kept.
 pub fn copyToSystemClipboard(
     self: *Vaxis,
-    tty: *std.Io.Writer,
     alloc: ?std.mem.Allocator,
+    tty: *std.Io.Writer,
     content: clipboard.Copy,
 ) !void {
     self.clearPendingCopy();
@@ -3132,7 +3132,7 @@ test "clipboard: paste events, reads and writes" {
     try std.testing.expectEqual(2, std.mem.count(u8, written, "mime=aW1hZ2UvcG5n;"));
     writer.clearRetainingCapacity();
 
-    try vx.copyToSystemClipboard(&writer.writer, null, .{ .text = "hello" });
+    try vx.copyToSystemClipboard(null, &writer.writer, .{ .text = "hello" });
     try std.testing.expectEqualStrings("\x1b]52;c;aGVsbG8=\x1b\\", writer.written());
     writer.clearRetainingCapacity();
 
@@ -3171,18 +3171,18 @@ test "clipboard: copyToSystemClipboard picks OSC 5522 or OSC 52" {
     };
 
     // Without OSC 5522, the plain text goes over OSC 52.
-    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = .{ .items = items } });
+    try vx.copyToSystemClipboard(alloc, &writer.writer, .{ .mime = .{ .items = items } });
     try std.testing.expectEqualStrings("\x1b]52;c;KipoaSoq\x1b\\", writer.written());
     writer.clearRetainingCapacity();
 
     // With no plain text, nothing is written.
-    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = .{ .items = items[0..1] } });
+    try vx.copyToSystemClipboard(alloc, &writer.writer, .{ .mime = .{ .items = items[0..1] } });
     try std.testing.expectEqualStrings("", writer.written());
 
     // With OSC 5522, every item goes over it. A refused write falls back
     // to OSC 52 once.
     vx.caps.clipboard = true;
-    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = .{ .items = items } });
+    try vx.copyToSystemClipboard(alloc, &writer.writer, .{ .mime = .{ .items = items } });
     try std.testing.expectStringStartsWith(writer.written(), "\x1b]5522;type=write\x1b\\");
     writer.clearRetainingCapacity();
     try vx.handleClipboardWrite(&writer.writer, .denied);
@@ -3192,22 +3192,22 @@ test "clipboard: copyToSystemClipboard picks OSC 5522 or OSC 52" {
     try std.testing.expectEqualStrings("", writer.written());
 
     // A write that succeeds needs no fallback.
-    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = .{ .items = items } });
+    try vx.copyToSystemClipboard(alloc, &writer.writer, .{ .mime = .{ .items = items } });
     writer.clearRetainingCapacity();
     try vx.handleClipboardWrite(&writer.writer, .done);
     try vx.handleClipboardWrite(&writer.writer, .denied);
     try std.testing.expectEqualStrings("", writer.written());
 
     // Plain text goes over OSC 52 and replaces a copy waiting for its reply.
-    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = .{ .items = items } });
+    try vx.copyToSystemClipboard(alloc, &writer.writer, .{ .mime = .{ .items = items } });
     writer.clearRetainingCapacity();
-    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .text = "new" });
+    try vx.copyToSystemClipboard(alloc, &writer.writer, .{ .text = "new" });
     try vx.handleClipboardWrite(&writer.writer, .denied);
     try std.testing.expectEqualStrings("\x1b]52;c;bmV3\x1b\\", writer.written());
     writer.clearRetainingCapacity();
 
     // Without an allocator, a refused write has no fallback.
-    try vx.copyToSystemClipboard(&writer.writer, null, .{ .mime = .{ .items = items } });
+    try vx.copyToSystemClipboard(null, &writer.writer, .{ .mime = .{ .items = items } });
     writer.clearRetainingCapacity();
     try vx.handleClipboardWrite(&writer.writer, .denied);
     try std.testing.expectEqualStrings("", writer.written());
@@ -3217,20 +3217,20 @@ test "clipboard: copyToSystemClipboard picks OSC 5522 or OSC 52" {
     var fixed: std.Io.Writer = .fixed(&small);
     try std.testing.expectError(
         error.WriteFailed,
-        vx.copyToSystemClipboard(&fixed, alloc, .{ .mime = .{ .items = items } }),
+        vx.copyToSystemClipboard(alloc, &fixed, .{ .mime = .{ .items = items } }),
     );
     try std.testing.expect(vx.pending_copy == null);
 
     // MIME types match without regard to case.
     vx.caps.clipboard = false;
     try vx.copyToSystemClipboard(
-        &writer.writer,
         alloc,
+        &writer.writer,
         .{ .mime = .{ .items = &.{.{ .mime = "Text/Plain", .data = "hi" }} } },
     );
     try vx.copyToSystemClipboard(
-        &writer.writer,
         alloc,
+        &writer.writer,
         .{ .mime = .{ .items = &.{.{ .mime = "text/plainx", .data = "no" }} } },
     );
     try std.testing.expectEqualStrings("\x1b]52;c;aGk=\x1b\\", writer.written());
@@ -3239,17 +3239,17 @@ test "clipboard: copyToSystemClipboard picks OSC 5522 or OSC 52" {
     writer.clearRetainingCapacity();
 
     // The primary selection, with and without OSC 5522
-    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = .{ .items = items, .location = .primary } });
+    try vx.copyToSystemClipboard(alloc, &writer.writer, .{ .mime = .{ .items = items, .location = .primary } });
     try std.testing.expectStringStartsWith(writer.written(), "\x1b]5522;type=write:loc=primary\x1b\\");
     writer.clearRetainingCapacity();
     try vx.handleClipboardWrite(&writer.writer, .denied);
     vx.caps.clipboard = false;
-    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = .{ .items = items, .location = .primary } });
+    try vx.copyToSystemClipboard(alloc, &writer.writer, .{ .mime = .{ .items = items, .location = .primary } });
     try std.testing.expectEqualStrings("\x1b]52;p;KipoaSoq\x1b\\\x1b]52;p;KipoaSoq\x1b\\", writer.written());
     vx.caps.clipboard = true;
 
     // deinit frees a copy still waiting for its reply.
-    try vx.copyToSystemClipboard(&writer.writer, alloc, .{ .mime = .{ .items = items } });
+    try vx.copyToSystemClipboard(alloc, &writer.writer, .{ .mime = .{ .items = items } });
 }
 
 /// A terminal that applies the subset of sequences `render` writes for ASCII text in the alternate

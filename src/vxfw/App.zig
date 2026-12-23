@@ -377,7 +377,7 @@ fn handleCommand(self: *App, cmds: *vxfw.CommandList) Allocator.Error!void {
             .request_focus => |widget| self.wants_focus = widget,
             .copy_to_clipboard => |content| {
                 defer vxfw.freeClipboardCopy(self.allocator, content);
-                self.vx.copyToSystemClipboard(self.tty.writer(), self.allocator, content) catch |err| switch (err) {
+                self.vx.copyToSystemClipboard(self.allocator, self.tty.writer(), content) catch |err| switch (err) {
                     error.OutOfMemory => return Allocator.Error.OutOfMemory,
                     else => std.log.err("copy error: {}", .{err}),
                 };
