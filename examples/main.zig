@@ -24,6 +24,10 @@ pub fn main(init: std.process.Init) !void {
     try vx.enterAltScreen(tty.writer());
     try vx.queryTerminal(tty.writer(), .fromSeconds(1));
 
+    // Reports resizes on terminals without in-band resize reports
+    try loop.installResizeHandler();
+    defer loop.uninstallResizeHandler();
+
     // We'll adjust the color index every keypress
     var color_idx: u8 = 0;
     const msg = "Hello, world!";
@@ -79,7 +83,7 @@ pub fn main(init: std.process.Init) !void {
         // reference to their parent: this is true immediate mode. Do not store
         // windows, always create new windows each render cycle
         const child = win.child(
-            .{ .x_off = win.width / 2 - msg_len / 2, .y_off = win.height / 2 },
+            .{ .x_off = win.width / 2 -| msg_len / 2, .y_off = win.height / 2 },
         );
         // Loop through the message and print the cells to the screen
         for (msg, 0..) |_, i| {

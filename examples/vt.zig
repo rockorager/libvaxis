@@ -8,7 +8,7 @@ const Event = union(enum) {
     winsize: vaxis.Winsize,
 };
 
-pub const panic = vaxis.panic_handler;
+pub const panic = vaxis.Panic;
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -27,6 +27,10 @@ pub fn main(init: std.process.Init) !void {
 
     try vx.enterAltScreen(writer);
     try vx.queryTerminal(writer, .fromSeconds(1));
+
+    // Reports resizes on terminals without in-band resize reports
+    try loop.installResizeHandler();
+    defer loop.uninstallResizeHandler();
 
     const vt_opts: vaxis.widgets.Terminal.Options = .{
         .winsize = .{

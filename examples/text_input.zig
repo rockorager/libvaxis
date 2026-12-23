@@ -2,7 +2,6 @@ const std = @import("std");
 
 const vaxis = @import("vaxis");
 const Cell = vaxis.Cell;
-const border = vaxis.widgets.border;
 const TextInput = vaxis.widgets.TextInput;
 
 const log = std.log.scoped(.main);
@@ -40,8 +39,7 @@ pub fn main(init: std.process.Init) !void {
 
     var loop: vaxis.Loop(Event) = .init(io, &tty, &vx);
 
-    // Start the read loop. This puts the terminal in raw mode and begins
-    // reading user input
+    // Start the read loop, which reads user input
     try loop.start();
     defer loop.stop();
 
@@ -62,6 +60,10 @@ pub fn main(init: std.process.Init) !void {
     // Sends queries to terminal to detect certain features. This should
     // _always_ be called, but is left to the application to decide when
     try vx.queryTerminal(tty.writer(), .fromSeconds(1));
+
+    // Reports resizes on terminals without in-band resize reports
+    try loop.installResizeHandler();
+    defer loop.uninstallResizeHandler();
 
     // The main event loop. Vaxis provides a thread safe, blocking, buffered
     // queue which can serve as the primary event queue for an application
@@ -112,16 +114,8 @@ pub fn main(init: std.process.Init) !void {
             // locks on the screen. All applications must handle this event
             // unless they aren't using a screen (IE only detecting features)
             //
-            // This is the only call that the core of Vaxis needs an allocator
-            // for. The allocations are because we keep a copy of each cell to
-            // optimize renders. When resize is called, we allocated two slices:
-            // one for the screen, and one for our buffered screen. Each cell in
-            // the buffered screen contains an ArrayList(u8) to be able to store
-            // the grapheme for that cell Each cell is initialized with a size
-            // of 1, which is sufficient for all of ASCII. Anything requiring
-            // more than one byte will incur an allocation on the first render
-            // after it is drawn. Thereafter, it will not allocate unless the
-            // screen is resized
+            // Vaxis allocates two copies of the screen here, and compares them
+            // on each render to write only the cells that changed.
             .winsize => |ws| try vx.resize(alloc, tty.writer(), ws),
             else => {},
         }
@@ -140,8 +134,8 @@ pub fn main(init: std.process.Init) !void {
             .fg = .{ .index = color_idx },
         };
         const child = win.child(.{
-            .x_off = win.width / 2 - 20,
-            .y_off = win.height / 2 - 3,
+            .x_off = win.width / 2 -| 20,
+            .y_off = win.height / 2 -| 3,
             .width = 40,
             .height = 3,
             .border = .{

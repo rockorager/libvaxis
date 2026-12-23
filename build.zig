@@ -125,6 +125,7 @@ pub fn build(b: *std.Build) void {
     const Example = enum {
         cli,
         counter,
+        custom_loop,
         fuzzy,
         animation,
         image,

@@ -22,6 +22,8 @@ pub fn main(init: std.process.Init) !void {
     defer loop.stop();
 
     try vx.queryTerminal(tty.writer(), .fromSeconds(1));
+    try loop.installResizeHandler();
+    defer loop.uninstallResizeHandler();
 
     var text_input = TextInput.init(alloc);
     defer text_input.deinit();
