@@ -316,11 +316,11 @@ pub fn handleEvent(self: *ScrollView, ctx: *vxfw.EventContext, event: vxfw.Event
                     return ctx.consumeAndRedraw();
             }
             if (mouse.button == .wheel_left) {
-                if (self.scroll.colsRight(self.wheel_scroll.step(mouse.button, ctx.now())))
+                if (self.scroll.colsLeft(self.wheel_scroll.step(mouse.button, ctx.now())))
                     return ctx.consumeAndRedraw();
             }
             if (mouse.button == .wheel_right) {
-                if (self.scroll.colsLeft(self.wheel_scroll.step(mouse.button, ctx.now())))
+                if (self.scroll.colsRight(self.wheel_scroll.step(mouse.button, ctx.now())))
                     return ctx.consumeAndRedraw();
             }
         },
@@ -931,8 +931,8 @@ test ScrollView {
     try std.testing.expectEqual(0, scroll_view.scroll.top);
     try std.testing.expectEqual(0, scroll_view.scroll.vertical_offset);
 
-    // Wheel right doesn't adjust the horizontal scroll
-    mouse_event.button = .wheel_right;
+    // Wheel left doesn't adjust the horizontal scroll
+    mouse_event.button = .wheel_left;
     try scroll_widget.handleEvent(&ctx, .{ .mouse = mouse_event });
     try std.testing.expectEqual(0, scroll_view.scroll.left);
 
@@ -1088,11 +1088,11 @@ test ScrollView {
     // We should still have no horizontal scroll.
     try std.testing.expectEqual(0, scroll_view.scroll.left);
 
-    // === TEST SCROLL LEFT - MOVES VIEW TO THE RIGHT === //
+    // === TEST SCROLL RIGHT === //
 
-    mouse_event.button = .wheel_left;
+    mouse_event.button = .wheel_right;
 
-    // Send `.wheel_left` to scroll the view to the right.
+    // Send `.wheel_right` to scroll the view to the right.
     try scroll_widget.handleEvent(&ctx, .{ .mouse = mouse_event });
     surface = try scroll_widget.draw(draw_ctx);
     // 0 a|bc |
@@ -1143,8 +1143,8 @@ test ScrollView {
     // There is nothing more to draw horizontally.
     try std.testing.expectEqual(false, scroll_view.scroll.has_more_horizontal);
 
-    // Send `.wheel_right` to scroll the view to the left.
-    mouse_event.button = .wheel_right;
+    // Send `.wheel_left` to scroll the view to the left.
+    mouse_event.button = .wheel_left;
     try scroll_widget.handleEvent(&ctx, .{ .mouse = mouse_event });
     surface = try scroll_widget.draw(draw_ctx);
     // 0 a|bc |
@@ -1181,9 +1181,9 @@ test ScrollView {
     // There is nothing more to draw horizontally.
     try std.testing.expectEqual(false, scroll_view.scroll.has_more_horizontal);
 
-    // === TEST SCROLL RIGHT - MOVES VIEW TO THE LEFT === //
+    // === TEST SCROLL LEFT === //
 
-    // Send `.wheel_right` to scroll the view to the left.
+    // Send `.wheel_left` to scroll the view to the left.
     try scroll_widget.handleEvent(&ctx, .{ .mouse = mouse_event });
     surface = try scroll_widget.draw(draw_ctx);
     // 0 ab|c  |
@@ -1237,7 +1237,7 @@ test ScrollView {
     // === TEST COMBINED HORIZONTAL AND VERTICAL SCROLL === //
 
     // Scroll 3 columns to the right and 2 rows down.
-    mouse_event.button = .wheel_left;
+    mouse_event.button = .wheel_right;
     try scroll_widget.handleEvent(&ctx, .{ .mouse = mouse_event });
     try scroll_widget.handleEvent(&ctx, .{ .mouse = mouse_event });
     try scroll_widget.handleEvent(&ctx, .{ .mouse = mouse_event });
