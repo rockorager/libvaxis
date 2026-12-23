@@ -735,7 +735,7 @@ test ScrollBars {
 
     // Create the scroll view
     const scroll_view: ScrollView = .{
-        .wheel_scroll = 1, // Set wheel scroll to one
+        .wheel_scroll = .{ .amount = 1 }, // Set wheel scroll to one
         .children = .{ .slice = &.{
             abc.widget(),
             def.widget(),

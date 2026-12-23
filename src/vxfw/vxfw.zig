@@ -28,6 +28,7 @@ pub const SplitView = @import("SplitView.zig");
 pub const Spinner = @import("Spinner.zig");
 pub const Text = @import("Text.zig");
 pub const TextField = @import("TextField.zig");
+pub const WheelScroll = @import("WheelScroll.zig");
 
 pub const CommandList = std.ArrayList(Command);
 
