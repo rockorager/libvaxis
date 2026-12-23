@@ -3659,6 +3659,31 @@ test "render: replacing scaled text redraws the cells it covered" {
     try std.testing.expect(std.mem.find(u8, writer.written(), "\x1b[2;1H") != null);
 }
 
+test "render: draws a cell again when only its scale changes" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    try scaledTextTest(&vx, alloc, &writer, 4, 2);
+
+    const win = vx.window();
+    const scales = [_]Cell.Scale{ .{}, .{ .scale = 2 }, .{} };
+    const drawn = [_][]const u8{ "A", "\x1b]66;s=2:w=1;A\x1b\\", "A" };
+    for (scales, drawn) |scale, want| {
+        writer.clearRetainingCapacity();
+        win.writeCell(0, 0, .{ .char = .{ .grapheme = "A", .width = 1 }, .scale = scale });
+        try vx.render(&writer.writer);
+        try std.testing.expect(std.mem.find(u8, writer.written(), want) != null);
+    }
+
+    writer.clearRetainingCapacity();
+    try vx.render(&writer.writer);
+    try std.testing.expectEqualStrings("", writer.written());
+}
+
 test "render: scaled text with horizontal alignment" {
     const alloc = std.testing.allocator;
     var env_map = try std.testing.environ.createMap(alloc);

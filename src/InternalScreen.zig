@@ -45,6 +45,7 @@ pub const InternalCell = struct {
 
         return eqlBytes(self.char.items, cell.char.grapheme) and
             Style.eql(self.style, cell.style) and
+            self.scale.eql(cell.scale) and
             eqlBytes(self.uri.items, cell.link.uri) and
             eqlBytes(self.uri_id.items, cell.link.params);
     }
@@ -216,6 +217,7 @@ pub fn writeCell(
     };
     self.buf[i].style = cell.style;
     self.buf[i].default = cell.default;
+    self.buf[i].scale = cell.scale;
     self.buf[i].image_id = 0;
     self.buf[i].image_stale = false;
     self.buf[i].virtual_id = 0;
