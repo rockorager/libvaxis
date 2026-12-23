@@ -174,6 +174,7 @@ pub fn main(init: std.process.Init) !void {
                         .buildFn = Model.widgetBuilder,
                     },
                 },
+                .wheel_scroll = .{ .amount = 1, .max_multiplier = 3 },
             },
             // NOTE: This is not the actual content height, but rather an estimate. In reality
             //       you would want to do some calculations to keep this up to date and as close to

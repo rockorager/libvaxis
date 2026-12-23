@@ -85,7 +85,7 @@ pub fn main(init: std.process.Init) !void {
 
     model.* = .{
         .list_view = .{
-            .wheel_scroll = 3,
+            .wheel_scroll = .{ .amount = 3 },
             .scroll = .{
                 .wants_cursor = true,
             },

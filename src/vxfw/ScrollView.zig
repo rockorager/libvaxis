@@ -260,8 +260,8 @@ draw_cursor: bool = false,
 /// The cell that will be drawn to represent the scroll view's cursor. Replace this to customize the
 /// cursor indicator. Must have a 1 column width.
 cursor_indicator: vaxis.Cell = .{ .char = .{ .grapheme = "▐", .width = 1 } },
-/// Lines to scroll for a mouse wheel
-wheel_scroll: u8 = 3,
+/// How far to scroll for a mouse wheel
+wheel_scroll: vxfw.WheelScroll = .{},
 /// Set this if the exact item count is known.
 item_count: ?u32 = null,
 
@@ -305,19 +305,19 @@ pub fn handleEvent(self: *ScrollView, ctx: *vxfw.EventContext, event: vxfw.Event
     switch (event) {
         .mouse => |mouse| {
             if (mouse.button == .wheel_up) {
-                if (self.scroll.linesUp(self.wheel_scroll))
+                if (self.scroll.linesUp(self.wheel_scroll.step(mouse.button, ctx.now())))
                     return ctx.consumeAndRedraw();
             }
             if (mouse.button == .wheel_down) {
-                if (self.scroll.linesDown(self.wheel_scroll))
+                if (self.scroll.linesDown(self.wheel_scroll.step(mouse.button, ctx.now())))
                     return ctx.consumeAndRedraw();
             }
             if (mouse.button == .wheel_left) {
-                if (self.scroll.colsRight(self.wheel_scroll))
+                if (self.scroll.colsRight(self.wheel_scroll.step(mouse.button, ctx.now())))
                     return ctx.consumeAndRedraw();
             }
             if (mouse.button == .wheel_right) {
-                if (self.scroll.colsLeft(self.wheel_scroll))
+                if (self.scroll.colsLeft(self.wheel_scroll.step(mouse.button, ctx.now())))
                     return ctx.consumeAndRedraw();
             }
         },
@@ -869,7 +869,7 @@ test ScrollView {
 
     // Create the scroll view
     const scroll_view: ScrollView = .{
-        .wheel_scroll = 1, // Set wheel scroll to one
+        .wheel_scroll = .{ .amount = 1 }, // Set wheel scroll to one
         .children = .{ .slice = &.{
             abc.widget(),
             def.widget(),
@@ -1258,6 +1258,52 @@ test ScrollView {
     try std.testing.expectEqual(false, scroll_view.scroll.has_more_horizontal);
 }
 
+test "ScrollView: wheel acceleration" {
+    const lines: Text = .{ .text = "0\n1\n2\n3\n4\n5\n6\n7\n8\n9" };
+    var view: ScrollView = .{
+        .wheel_scroll = .{ .amount = 1, .max_multiplier = 3 },
+        .children = .{ .slice = &.{lines.widget()} },
+    };
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    vxfw.DrawContext.init(.unicode);
+    const draw_ctx: vxfw.DrawContext = .{
+        .arena = arena.allocator(),
+        .min = .{},
+        .max = .{ .width = 16, .height = 4 },
+        .now = .zero,
+        .cell_size = .{ .width = 10, .height = 20 },
+    };
+    _ = try view.draw(draw_ctx);
+
+    var ctx: vxfw.EventContext = .{
+        .io = std.testing.io,
+        .alloc = std.testing.allocator,
+        .cmds = .empty,
+    };
+    defer ctx.cmds.deinit(ctx.alloc);
+    const wheel_down: vxfw.Event = .{ .mouse = .{
+        .col = 0,
+        .row = 0,
+        .button = .wheel_down,
+        .mods = .{},
+        .type = .press,
+    } };
+
+    try view.handleEvent(&ctx, wheel_down);
+    try std.testing.expectEqual(1, view.scroll.pending_lines);
+
+    // A burst during a fast scroll. It starts in the future so a slow test run can't end it.
+    view.wheel_scroll.vertical = .{
+        .button = .wheel_down,
+        .burst_start = ctx.now().addDuration(.fromSeconds(60)),
+        .gap_ms = 10,
+    };
+    try view.handleEvent(&ctx, wheel_down);
+    try std.testing.expectEqual(4, view.scroll.pending_lines);
+}
+
 // @reykjalin found an issue on mac with ghostty where the scroll up and scroll down were uneven.
 // Ghostty has high precision scrolling and sends a lot of wheel events for each tick
 test "ScrollView: uneven scroll" {
@@ -1279,7 +1325,7 @@ test "ScrollView: uneven scroll" {
 
     // Create the list view
     const scroll_view: ScrollView = .{
-        .wheel_scroll = 1, // Set wheel scroll to one
+        .wheel_scroll = .{ .amount = 1 }, // Set wheel scroll to one
         .children = .{ .slice = &.{
             zero.widget(),
             one.widget(),
