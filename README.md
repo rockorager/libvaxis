@@ -313,8 +313,10 @@ between frames. Create the others in the draw function.
 switch (event) {
     .key_press => |key| {
         if (key.matches('y', .{})) try ctx.copyToClipboard("some text");
+        if (key.matches('p', .{})) try ctx.requestClipboard(.text);
     },
     .paste => |text| try self.insert(text),
+    .clipboard => |contents| if (contents.get("text/plain")) |text| try self.insert(text),
     else => {},
 }
 ```

@@ -48,6 +48,7 @@ pub const Event = union(enum) {
     color_report: vaxis.Color.Report, // osc 4, 10, 11, 12 response
     color_scheme: vaxis.Color.Scheme, // light / dark OS theme changes
     winsize: vaxis.Winsize, // the window size has changed. This event is always sent when the loop is started
+    clipboard_error: vaxis.clipboard.Error, // a clipboard read failed
     app: UserEvent, // A custom event from the app
     tick, // An event from a Tick command
     init, // sent when the application starts
@@ -93,6 +94,17 @@ fn freeClipboardItem(alloc: Allocator, item: vaxis.clipboard.Item) void {
     alloc.free(item.aliases);
 }
 
+/// Frees the content of a request_clipboard command
+pub fn freeClipboardRequest(alloc: Allocator, request: vaxis.clipboard.Request) void {
+    switch (request) {
+        .text => {},
+        .mime => |read| {
+            alloc.free(read.types);
+            if (read.password) |password| alloc.free(password);
+        },
+    }
+}
+
 pub const Tick = struct {
     deadline: std.Io.Timestamp,
     widget: Widget,
@@ -128,6 +140,11 @@ pub const Command = union(enum) {
     /// the content with freeClipboardCopy, so build it with copyToClipboard
     /// or copyItems.
     copy_to_clipboard: vaxis.clipboard.Copy,
+
+    /// Read the host clipboard with Vaxis.requestSystemClipboard. App frees
+    /// the request with freeClipboardRequest, so build it with
+    /// requestClipboard.
+    request_clipboard: vaxis.clipboard.Request,
 
     /// Set the title of the terminal
     set_title: []const u8,
@@ -228,6 +245,25 @@ pub const EventContext = struct {
             len += 1;
         }
         try self.addCmd(.{ .copy_to_clipboard = .{ .mime = .{ .items = owned } } });
+    }
+
+    /// Read the clipboard. The reply is a clipboard or clipboard_error event for
+    /// the focused widget. A refused OSC 52 read gets no reply. Without the kitty
+    /// clipboard protocol, a request that doesn't include text/plain gets no reply.
+    /// request is duplicated using self.alloc.
+    /// Caller retains ownership of their copy of request.
+    pub fn requestClipboard(self: *EventContext, request: vaxis.clipboard.Request) Allocator.Error!void {
+        var owned = request;
+        switch (owned) {
+            .text => {},
+            .mime => |*read| {
+                read.types = try self.alloc.dupe(u8, read.types);
+                errdefer self.alloc.free(read.types);
+                if (read.password) |password| read.password = try self.alloc.dupe(u8, password);
+            },
+        }
+        errdefer freeClipboardRequest(self.alloc, owned);
+        try self.addCmd(.{ .request_clipboard = owned });
     }
 
     /// Set window title.
@@ -1480,6 +1516,32 @@ test "EventContext: copy commands own their content" {
         }
     };
     try testing.checkAllAllocationFailures(testing.allocator, Copy.run, .{});
+}
+
+test "EventContext: clipboard requests own their content" {
+    var ctx: EventContext = .{ .io = testing.io, .alloc = testing.allocator, .cmds = .empty };
+    defer ctx.cmds.deinit(testing.allocator);
+    defer for (ctx.cmds.items) |cmd| freeClipboardRequest(testing.allocator, cmd.request_clipboard);
+    var types = "text/html".*;
+    try ctx.requestClipboard(.text);
+    try ctx.requestClipboard(.{ .mime = .{ .types = &types, .location = .primary, .password = "secret" } });
+    types[0] = 'x';
+
+    try testing.expectEqual(.text, ctx.cmds.items[0].request_clipboard);
+    const request = ctx.cmds.items[1].request_clipboard.mime;
+    try testing.expectEqualStrings("text/html", request.types);
+    try testing.expectEqual(.primary, request.location);
+    try testing.expectEqualStrings("secret", request.password.?);
+
+    const Request = struct {
+        fn run(alloc: Allocator) !void {
+            var c: EventContext = .{ .io = testing.io, .alloc = alloc, .cmds = .empty };
+            defer c.cmds.deinit(alloc);
+            defer for (c.cmds.items) |cmd| freeClipboardRequest(alloc, cmd.request_clipboard);
+            try c.requestClipboard(.{ .mime = .{ .types = "text/html", .password = "secret" } });
+        }
+    };
+    try testing.checkAllAllocationFailures(testing.allocator, Request.run, .{});
 }
 
 test "Surface: buffer over 65535 cells" {

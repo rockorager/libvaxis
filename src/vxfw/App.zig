@@ -1,6 +1,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
+const builtin = @import("builtin");
 
 const vaxis = @import("../main.zig");
 const vxfw = @import("vxfw.zig");
@@ -380,6 +381,12 @@ fn handleCommand(self: *App, cmds: *vxfw.CommandList) Allocator.Error!void {
                 self.vx.copyToSystemClipboard(self.tty.writer(), self.allocator, content) catch |err| switch (err) {
                     error.OutOfMemory => return Allocator.Error.OutOfMemory,
                     else => std.log.err("copy error: {}", .{err}),
+                };
+            },
+            .request_clipboard => |request| {
+                defer vxfw.freeClipboardRequest(self.allocator, request);
+                self.vx.requestSystemClipboard(self.tty.writer(), request) catch |err| {
+                    std.log.err("clipboard request error: {}", .{err});
                 };
             },
             .set_title => |title| {
@@ -1234,6 +1241,53 @@ test "App keeps the terminal's colors and asks for them again when the color sch
     sink.clearRetainingCapacity();
     try app.queryPalette(&sink.writer);
     try testing.expectEqual(0, sink.written().len);
+}
+
+test "App: widgets can request the clipboard and see a failed read" {
+    const testing = std.testing;
+    const Probe = struct {
+        const Self = @This();
+
+        status: ?vaxis.clipboard.Error.Status = null,
+
+        fn handle(raw: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.Event) anyerror!void {
+            const self: *Self = @ptrCast(@alignCast(raw));
+            switch (event) {
+                .focus_in => try ctx.requestClipboard(.{ .mime = .{ .types = "text/plain" } }),
+                .clipboard_error => |err| self.status = err.status,
+                else => {},
+            }
+        }
+
+        fn draw(_: *anyopaque, _: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
+            return .empty(.{ .userdata = undefined, .drawFn = draw });
+        }
+    };
+    var env = try testing.environ.createMap(testing.allocator);
+    defer env.deinit();
+    var app: App = try .init(testing.io, testing.allocator, &env, &.{});
+    defer app.deinit();
+    app.vx.setPasteAllocator(testing.allocator);
+
+    var probe: Probe = .{};
+    const widget: Widget = .{ .userdata = &probe, .eventHandler = Probe.handle, .drawFn = Probe.draw };
+    var loop: EventLoop = .init(testing.io, &app.tty, &app.vx);
+    var mouse: vxfw.MouseHandler = .init(widget);
+    defer mouse.deinit(testing.allocator);
+    var focus: FocusHandler = .init(testing.allocator, widget);
+    defer focus.deinit(testing.allocator);
+    try focus.path_to_focused.append(testing.allocator, widget);
+    var ctx: vxfw.EventContext = .{ .io = testing.io, .alloc = testing.allocator, .cmds = .empty };
+    defer ctx.cmds.deinit(testing.allocator);
+
+    try loop.postEvent(.focus_in);
+    try loop.postEvent(.{ .clipboard_error = .{ .status = .denied } });
+    try app.dispatchEvents(&loop, &ctx, &mouse, &focus);
+    try testing.expectEqual(0, ctx.cmds.items.len);
+    try testing.expectEqual(.denied, probe.status.?);
+    // Only the Linux test TTY keeps its output.
+    if (builtin.os.tag == .linux)
+        try testing.expect(std.mem.find(u8, app.tty.tty_writer.written(), "\x1b]52;c;?\x1b\\") != null);
 }
 
 test "App: the image loader sends images on screen that the terminal lost" {
