@@ -57,6 +57,10 @@ pub fn main(init: process.Init) !void {
     try writer.flush();
     try vx.queryTerminal(tty.writer(), .fromSeconds(20));
 
+    // Reports resizes on terminals without in-band resize reports
+    try loop.installResizeHandler();
+    defer loop.uninstallResizeHandler();
+
     // Initialize Views
     // - Large Map
     var lg_map_view = try View.init(alloc, .{ .width = lg_map_width, .height = lg_map_height });

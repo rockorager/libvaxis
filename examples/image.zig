@@ -27,6 +27,10 @@ pub fn main(init: std.process.Init) !void {
     try vx.enterAltScreen(tty.writer());
     try vx.queryTerminal(tty.writer(), .fromSeconds(1));
 
+    // Reports resizes on terminals without in-band resize reports
+    try loop.installResizeHandler();
+    defer loop.uninstallResizeHandler();
+
     // Pixels from anywhere, such as an image library or, here, a gradient.
     const w = 256;
     const h = 128;
@@ -39,7 +43,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     const imgs = [_]vaxis.Image{
-        try vx.transmitImage(alloc, tty.writer(), &gradient, w, h, .rgba),
+        try vx.transmit(alloc, tty.writer(), .{ .bytes = &gradient }, .{ .format = .rgba, .width = w, .height = h }),
         try vx.loadImage(alloc, tty.writer(), .{ .path = "examples/vaxis.png" }),
     };
     defer vx.freeImage(tty.writer(), imgs[0].id);

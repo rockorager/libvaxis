@@ -29,6 +29,10 @@ pub fn main(init: std.process.Init) !void {
     try vx.enterAltScreen(tty.writer());
     try vx.queryTerminal(tty.writer(), .fromSeconds(20));
 
+    // Reports resizes on terminals without in-band resize reports
+    try loop.installResizeHandler();
+    defer loop.uninstallResizeHandler();
+
     var text_view: TextView = .{};
     var text_view_buffer: TextView.Buffer = .{};
     defer text_view_buffer.deinit(alloc);
