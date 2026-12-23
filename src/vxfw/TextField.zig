@@ -34,8 +34,12 @@ prev_width: u16 = 0,
 
 previous_val: []const u8 = "",
 
+/// Passed to `onChange` and `onSubmit`
 userdata: ?*anyopaque = null,
+/// Called with the new text after each change. The text is valid only during the call
 onChange: ?*const fn (?*anyopaque, *vxfw.EventContext, []const u8) anyerror!void = null,
+/// Called with the text when the user presses Enter. The field is already empty.
+/// The text is valid only during the call
 onSubmit: ?*const fn (?*anyopaque, *vxfw.EventContext, []const u8) anyerror!void = null,
 
 pub fn init(alloc: Allocator) TextField {
@@ -323,6 +327,7 @@ pub fn clearRetainingCapacity(self: *TextField) void {
     self.reset();
 }
 
+/// Returns the text and clears the field. The caller owns the result
 pub fn toOwnedSlice(self: *TextField) ![]const u8 {
     defer self.reset();
     return self.buf.toOwnedSlice();

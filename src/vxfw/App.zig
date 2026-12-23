@@ -37,9 +37,8 @@ pub const ImageLoader = struct {
     sendFn: *const fn (userdata: *anyopaque, vx: *vaxis.Vaxis, tty: *std.Io.Writer, id: u32) anyerror!void,
 };
 
-/// Create an application. We require stable pointers to do the set up, so this will create an App
-/// object on the heap. Call destroy when the app is complete to reset terminal state and release
-/// resources
+/// Create an application. `buffer` holds terminal output and must outlive the App. Call `deinit` to
+/// reset the terminal and release resources
 // ziglint-ignore: Z023 -- public parameter order
 pub fn init(io: std.Io, allocator: Allocator, env_map: *std.process.Environ.Map, buffer: []u8) !App {
     var tty = try vaxis.Tty.init(io, buffer);
@@ -496,7 +495,7 @@ const FocusHandler = struct {
             return true;
         }
         for (surface.children) |child| {
-            // Add child to list if it is the focused widget or one of it's own children is
+            // Add child to list if it is the focused widget or one of its own children is
             if (try self.childHasFocus(allocator, child.surface)) {
                 try self.path_to_focused.append(allocator, surface.widget);
                 return true;

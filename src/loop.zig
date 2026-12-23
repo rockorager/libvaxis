@@ -28,8 +28,9 @@ pub fn Loop(comptime T: type) type {
         resize_handler_installed: bool = false,
         paused: std.atomic.Value(bool) = .init(false),
 
-        /// Initialize the event loop. This is an intrusive init so that we have
-        /// a stable pointer to register signal callbacks with posix TTYs
+        /// Initialize the event loop. `tty` and `vx` must outlive it. Call
+        /// `installResizeHandler` to get `winsize` events on terminals without
+        /// in-band resize reports.
         pub fn init(io: std.Io, tty: *Tty, vx: *Vaxis) Self {
             return .{
                 .io = io,
@@ -39,6 +40,9 @@ pub fn Loop(comptime T: type) type {
             };
         }
 
+        /// Post a `winsize` event when the terminal's size changes. Does nothing
+        /// while the terminal reports resizes in-band. The loop must not move
+        /// until `uninstallResizeHandler`.
         pub fn installResizeHandler(self: *Self) !void {
             switch (builtin.os.tag) {
                 .windows => {},
@@ -419,7 +423,7 @@ pub fn handleEventGeneric(
                     if (@hasField(Event, "focus_out")) {
                         return self.postEvent(.focus_out);
                     }
-                }, // Unsupported currently
+                },
                 else => {},
             }
         },

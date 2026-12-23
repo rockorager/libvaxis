@@ -114,7 +114,7 @@ pub const Tick = struct {
 };
 
 pub const Command = union(enum) {
-    /// Callback the event with a tick event at the specified deadlline
+    /// Callback the event with a tick event at the specified deadline
     tick: Tick,
     /// Drop a widget's pending ticks
     cancel_ticks: Widget,
@@ -241,7 +241,7 @@ pub const EventContext = struct {
         try self.addCmd(.queue_refresh);
     }
 
-    /// Send a system notification. This function dupes title and body using it's own allocator.
+    /// Send a system notification. This function dupes title and body using self.alloc.
     /// They will be freed once the notification has been sent
     pub fn sendNotification(
         self: *EventContext,
@@ -267,23 +267,23 @@ pub const EventContext = struct {
 };
 
 pub const DrawContext = struct {
-    // Allocator backed by an arena. Widgets do not need to free their own resources, they will be
-    // freed after rendering
+    /// Allocator backed by an arena. Widgets do not need to free their own resources, they will be
+    /// freed after rendering
     arena: Allocator,
-    // Constraints
+    /// Constraints
     min: Size,
     max: MaxSize,
 
-    // Size of a single cell, in pixels
+    /// Size of a single cell, in pixels
     cell_size: Size,
 
-    // Draw images with Unicode placeholders
+    /// Draw images with Unicode placeholders
     image_placeholders: bool = false,
 
-    // The frame's time on the awake clock, the same for every widget
+    /// The frame's time on the awake clock, the same for every widget
     now: std.Io.Timestamp,
 
-    // The terminal's colors, empty if it can't show RGB colors
+    /// The terminal's colors, empty if it can't show RGB colors
     palette: *const vaxis.Palette = &.{},
 
     // Unicode stuff
