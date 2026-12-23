@@ -221,7 +221,7 @@ pub fn fill(self: Window, cell: Cell) void {
         const start = @min(first_row * self.width, self.screen.buf.len);
         const end = @min(start + (@as(usize, @intCast(self.height)) * self.width), self.screen.buf.len);
         @memset(self.screen.buf[start..end], cell);
-        self.screen.stacked.remove(start, end);
+        self.screen.stacked.remove(.{ .row = first_row, .col = 0, .rows = self.height, .cols = self.width });
     } else {
         // Non-contiguous. Iterate over rows an memset
         var row: usize = first_row;
@@ -232,8 +232,13 @@ pub fn fill(self: Window, cell: Cell) void {
             var end = @min(start + self.width, start + (self.screen.width - first_col));
             end = @min(end, self.screen.buf.len);
             @memset(self.screen.buf[start..end], cell);
-            self.screen.stacked.remove(start, end);
         }
+        if (first_row < last_row) self.screen.stacked.remove(.{
+            .row = first_row,
+            .col = first_col,
+            .rows = @as(usize, @intCast(last_row)) - first_row,
+            .cols = self.width,
+        });
     }
 }
 
@@ -543,7 +548,8 @@ pub fn printSegment(self: Window, segment: Segment, opts: PrintOptions) PrintRes
 /// screen and shifts all rows up one)
 pub fn scroll(self: Window, n: u16) void {
     if (n > self.height) return;
-    var row: u16 = @max(self.y_off, 0);
+    const first_row: u16 = @max(self.y_off, 0);
+    var row = first_row;
     const first_col: u16 = @max(self.x_off, 0);
     while (row < self.height - n) : (row += 1) {
         const dst_start = (row * self.screen.width) + first_col;
@@ -552,8 +558,13 @@ pub fn scroll(self: Window, n: u16) void {
         const src_start = ((row + n) * self.screen.width) + first_col;
         const src_end = src_start + self.width;
         @memcpy(self.screen.buf[dst_start..dst_end], self.screen.buf[src_start..src_end]);
-        self.screen.stacked.copy(dst_start, self.screen.stacked, src_start, self.width);
     }
+    self.screen.stacked.copy(first_row, first_col, self.screen.stacked, .{
+        .row = first_row + n,
+        .col = first_col,
+        .rows = (self.height - n) -| first_row,
+        .cols = self.width,
+    });
     const last_row = self.child(.{
         .y_off = self.height - n,
     });
@@ -630,12 +641,12 @@ test "scroll: moves stacked images with their cells" {
         .height = 3,
         .screen = &screen,
     };
-    for ([_]usize{ 1, 6, 11 }, 1..) |index, id|
-        try std.testing.expect(screen.stacked.add(index, .{ .img_id = @intCast(id), .options = .{} }));
+    for ([_][2]usize{ .{ 0, 1 }, .{ 1, 2 }, .{ 2, 3 } }, 1..) |cell, id|
+        try std.testing.expect(screen.stacked.add(cell[0], cell[1], .{ .img_id = @intCast(id), .options = .{} }));
     win.scroll(1);
     try std.testing.expectEqual(2, screen.stacked.items().len);
-    try std.testing.expectEqual(2, screen.stacked.get(2).?.img_id);
-    try std.testing.expectEqual(3, screen.stacked.get(7).?.img_id);
+    try std.testing.expectEqual(2, screen.stacked.get(0, 2).?.img_id);
+    try std.testing.expectEqual(3, screen.stacked.get(1, 3).?.img_id);
 }
 
 test "Window size set" {

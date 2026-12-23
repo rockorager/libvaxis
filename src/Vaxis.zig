@@ -22,6 +22,7 @@ const Shape = Mouse.Shape;
 const CursorPositionRequests = @import("Parser.zig").CursorPositionRequests;
 const Screen = @import("Screen.zig");
 const Cursor = Screen.Cursor;
+const StackedImages = @import("StackedImages.zig");
 const unicode = @import("unicode.zig");
 const Window = @import("Window.zig");
 
@@ -308,7 +309,7 @@ pub fn resize(
         try deletePlacement(tty, cell.image_id, @intCast(i + 1), self.tmux);
     }
     for (self.screen_last.stacked.items()) |entry|
-        try deletePlacement(tty, entry.placement.img_id, self.stackedPlacementId(entry.index), self.tmux);
+        try deletePlacement(tty, entry.placement.img_id, self.stackedPlacementId(self.stackedIndex(entry)), self.tmux);
     const replacements = blk: {
         var screen: Screen = try .init(alloc, winsize);
         errdefer screen.deinit(alloc);
@@ -734,18 +735,18 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
     }
 
     for (self.screen_last.stacked.items()) |entry| {
-        if (self.screen.stacked.get(entry.index)) |placement| {
+        if (self.screen.stacked.get(entry.row, entry.col)) |placement| {
             if (placement.img_id == entry.placement.img_id) continue;
         }
         try startRender.run(self, tty, &cursor_pos, &reposition, &started, &sync_active);
-        try deletePlacement(tty, entry.placement.img_id, self.stackedPlacementId(entry.index), self.tmux);
+        try deletePlacement(tty, entry.placement.img_id, self.stackedPlacementId(self.stackedIndex(entry)), self.tmux);
     }
     for (self.screen.stacked.items()) |entry| {
-        if (self.screen_last.stacked.get(entry.index)) |placement| {
+        if (self.screen_last.stacked.get(entry.row, entry.col)) |placement| {
             if (std.meta.eql(placement, entry.placement)) continue;
         }
         // Draw the cell again to place the image
-        self.screen_last.buf[entry.index].skipped = true;
+        self.screen_last.buf[self.stackedIndex(entry)].skipped = true;
     }
     self.screen_last.stacked = self.screen.stacked;
 
@@ -876,7 +877,7 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
                 last_image_options != self.screen_last.buf[i].image_options)
                 try writePlacement(tty, img, placement_id, sent.quiet(img.img_id), self.tmux);
         }
-        if (self.screen.stacked.get(i)) |img|
+        if (self.stackedAt(i)) |img|
             try writePlacement(tty, img, self.stackedPlacementId(i), sent.quiet(img.img_id), self.tmux);
 
         // something is different, so let's loop through everything and
@@ -1917,6 +1918,17 @@ const SentGraphics = struct {
     }
 };
 
+/// The index of the cell where a stacked image starts.
+fn stackedIndex(self: *const Vaxis, entry: StackedImages.Entry) usize {
+    return @as(usize, entry.row) * self.screen_last.width + entry.col;
+}
+
+/// The stacked image that starts at the cell with an index.
+fn stackedAt(self: *const Vaxis, index: usize) ?Image.Placement {
+    if (self.screen.stacked.items().len == 0) return null;
+    return self.screen.stacked.get(index / self.screen.width, index % self.screen.width);
+}
+
 /// The placement id of a stacked image. The ids of the cells' own images come before it.
 fn stackedPlacementId(self: *const Vaxis, index: usize) u32 {
     return @intCast(self.screen_last.buf.len + index + 1);
@@ -2265,7 +2277,7 @@ fn invalidateImages(self: *Vaxis, first: u32, last: u32) void {
     }
     for (self.screen_last.stacked.items()) |entry| {
         const id = entry.placement.img_id;
-        if (id >= first and id <= last) self.screen_last.buf[entry.index].skipped = true;
+        if (id >= first and id <= last) self.screen_last.buf[self.stackedIndex(entry)].skipped = true;
     }
 }
 
@@ -2668,7 +2680,7 @@ pub fn prettyPrint(self: *Vaxis, tty: *std.Io.Writer) !void {
             else if (self.caps.kitty_graphics and sent.add(virtualKey(img)))
                 try writeVirtualPlacement(tty, img, .all, self.tmux);
         }
-        if (self.screen.stacked.get(i)) |img| try writePlacement(tty, img, null, .all, self.tmux);
+        if (self.stackedAt(i)) |img| try writePlacement(tty, img, null, .all, self.tmux);
 
         // something is different, so let's loop through everything and
         // find out what
@@ -4358,7 +4370,7 @@ test "render: draws stacked images over other images" {
     try vx.render(&writer.writer);
     try expectGraphics(&writer, &.{"a=p,i=5,p=6,C=1,q=1"});
 
-    try std.testing.expect(vx.screen.stacked.add(5, over));
+    try std.testing.expect(vx.screen.stacked.add(1, 1, over));
     try vx.render(&writer.writer);
     try expectGraphics(&writer, &.{ "a=p,i=5,p=6,C=1,q=1", "a=p,i=6,p=14,z=1,C=1,q=1" });
 
@@ -4373,7 +4385,7 @@ test "render: draws stacked images over other images" {
     try vx.render(&writer.writer);
     try expectGraphics(&writer, &.{"a=d,d=i,i=6,p=14,q=2"});
 
-    try std.testing.expect(vx.screen.stacked.add(5, over));
+    try std.testing.expect(vx.screen.stacked.add(1, 1, over));
     try vx.render(&writer.writer);
     writer.clearRetainingCapacity();
     try vx.resize(alloc, &writer.writer, .{ .rows = 3, .cols = 4, .x_pixel = 0, .y_pixel = 0 });

@@ -33,6 +33,7 @@ height_pix: u16 = 0,
 buf: []Cell = &.{},
 /// Images drawn over cells that show another image. Writing a cell removes the parts over it. The
 /// list holds up to 32 images, and any more are not drawn over the lower image.
+/// An image that is partly covered can use up to four places.
 stacked: StackedImages = .{},
 
 cursor: Cursor = .{},
@@ -76,7 +77,7 @@ pub fn writeCell(self: *Screen, col: u16, row: u16, cell: Cell) void {
     const i = (@as(usize, @intCast(row)) * self.width) + col;
     assert(i < self.buf.len);
     self.buf[i] = cell;
-    self.stacked.remove(i, i + 1);
+    if (self.stacked.len > 0) self.stacked.remove(.{ .row = row, .col = col, .rows = 1, .cols = 1 });
 }
 
 pub fn readCell(self: *const Screen, col: u16, row: u16) ?Cell {
