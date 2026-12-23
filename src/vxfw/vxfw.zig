@@ -10,6 +10,7 @@ pub const MouseHandler = @import("MouseHandler.zig");
 
 // Widgets
 pub const Animated = @import("Animated.zig");
+pub const AnimatedImage = @import("AnimatedImage.zig");
 pub const Border = @import("Border.zig");
 pub const Button = @import("Button.zig");
 pub const Center = @import("Center.zig");
