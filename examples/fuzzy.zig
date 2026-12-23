@@ -173,7 +173,7 @@ const Model = struct {
             try self.filtered.append(arena, .{ .text = spans.items });
         }
         self.list_view.scroll.top = 0;
-        self.list_view.scroll.offset = 0;
+        self.list_view.scroll.vertical_offset = 0;
         self.list_view.cursor = 0;
     }
 
