@@ -2792,7 +2792,7 @@ test "c api: image tracking" {
     try vx.resize(gpa, &discard.writer, .{ .rows = 1, .cols = 2, .x_pixel = 0, .y_pixel = 0 });
 
     const id = runtime_reserve_image_id(&runtime);
-    vx.window().writeCell(0, 0, .{ .image = .{ .img_id = id, .options = .{} } });
+    try vx.window().addImage(.{ .img_id = id });
     var ids: ?[*]const u32 = null;
     try testing.expectEqual(1, runtime_missing_images(&runtime, &ids));
     try testing.expectEqual(id, ids.?[0]);

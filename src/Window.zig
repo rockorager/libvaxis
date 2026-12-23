@@ -3,11 +3,14 @@ const std = @import("std");
 const Cell = @import("Cell.zig");
 const Segment = @import("Cell.zig").Segment;
 const gw = @import("gwidth.zig");
+const ImageList = @import("ImageList.zig");
 const Mouse = @import("Mouse.zig");
 const Screen = @import("Screen.zig");
 const unicode = @import("unicode.zig");
 
 const Window = @This();
+
+const log = std.log.scoped(.vaxis);
 
 /// absolute horizontal offset from the screen
 x_off: i17,
@@ -198,6 +201,32 @@ pub fn readCell(self: Window, col: u16, row: u16) ?Cell {
     return self.screen.readCell(@intCast(col + self.x_off), @intCast(row + self.y_off));
 }
 
+/// Draws an image over the window's current cells and images, clipped to the window. The entry's row,
+/// column and clip are relative to the window.
+pub fn addImage(self: Window, entry: ImageList.Entry) std.mem.Allocator.Error!void {
+    var top: i64 = @max(0, self.y_off, @as(i32, self.y_off) - self.parent_y_off);
+    var left: i64 = @max(0, self.x_off, @as(i32, self.x_off) - self.parent_x_off);
+    var bottom: i64 = @min(@as(i32, self.y_off) + self.height, self.screen.height);
+    var right: i64 = @min(@as(i32, self.x_off) + self.width, self.screen.width);
+    if (entry.clip) |clip| {
+        top = @max(top, self.y_off + @as(i64, @intCast(clip.row)));
+        left = @max(left, self.x_off + @as(i64, @intCast(clip.col)));
+        bottom = @min(bottom, self.y_off + @as(i64, @intCast(clip.row + clip.rows)));
+        right = @min(right, self.x_off + @as(i64, @intCast(clip.col + clip.cols)));
+    }
+    if (top >= bottom or left >= right) return;
+    var placed = entry;
+    placed.row += self.y_off;
+    placed.col += self.x_off;
+    placed.clip = .{
+        .row = @intCast(top),
+        .col = @intCast(left),
+        .rows = @intCast(bottom - top),
+        .cols = @intCast(right - left),
+    };
+    try self.screen.addImage(placed);
+}
+
 /// fills the window with the default cell
 pub fn clear(self: Window) void {
     self.fill(.{ .default = true });
@@ -210,6 +239,7 @@ pub fn gwidth(self: Window, str: []const u8) u16 {
 
 /// fills the window with the provided cell
 pub fn fill(self: Window, cell: Cell) void {
+    if (cell.transparent) return;
     if (self.x_off + self.width < 0 or
         self.y_off + self.height < 0 or
         self.screen.width < self.x_off or
@@ -221,7 +251,7 @@ pub fn fill(self: Window, cell: Cell) void {
         const start = @min(first_row * self.width, self.screen.buf.len);
         const end = @min(start + (@as(usize, @intCast(self.height)) * self.width), self.screen.buf.len);
         @memset(self.screen.buf[start..end], cell);
-        self.screen.stacked.remove(.{ .row = first_row, .col = 0, .rows = self.height, .cols = self.width });
+        self.screen.images.erase(start, end);
     } else {
         // Non-contiguous. Iterate over rows an memset
         var row: usize = first_row;
@@ -232,13 +262,8 @@ pub fn fill(self: Window, cell: Cell) void {
             var end = @min(start + self.width, start + (self.screen.width - first_col));
             end = @min(end, self.screen.buf.len);
             @memset(self.screen.buf[start..end], cell);
+            self.screen.images.erase(start, end);
         }
-        if (first_row < last_row) self.screen.stacked.remove(.{
-            .row = first_row,
-            .col = first_col,
-            .rows = @as(usize, @intCast(last_row)) - first_row,
-            .cols = self.width,
-        });
     }
 }
 
@@ -559,16 +584,20 @@ pub fn scroll(self: Window, n: u16) void {
         const src_end = src_start + self.width;
         @memcpy(self.screen.buf[dst_start..dst_end], self.screen.buf[src_start..src_end]);
     }
-    self.screen.stacked.copy(first_row, first_col, self.screen.stacked, .{
-        .row = first_row + n,
-        .col = first_col,
-        .rows = (self.height - n) -| first_row,
-        .cols = self.width,
-    });
+    self.screen.images.copy(
+        self.screen.buf.len,
+        self.screen.width,
+        first_row,
+        first_col,
+        &self.screen.images,
+        self.screen.width,
+        .{ .row = first_row + n, .col = first_col, .rows = (self.height - n) -| first_row, .cols = self.width },
+    ) catch |err| log.warn("couldn't scroll images: {t}", .{err});
     const last_row = self.child(.{
         .y_off = self.height - n,
     });
     last_row.clear();
+    self.screen.images.prune(self.screen.buf, self.screen.width);
 }
 
 /// returns the mouse event if the mouse event occurred within the window. If
@@ -628,7 +657,7 @@ test "Window replaceDefaultColors" {
     }
 }
 
-test "scroll: moves stacked images with their cells" {
+test "scroll: moves images with their cells" {
     const alloc = std.testing.allocator;
     var screen: Screen = try .init(alloc, .{ .rows = 3, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(alloc);
@@ -641,12 +670,77 @@ test "scroll: moves stacked images with their cells" {
         .height = 3,
         .screen = &screen,
     };
-    for ([_][2]usize{ .{ 0, 1 }, .{ 1, 2 }, .{ 2, 3 } }, 1..) |cell, id|
-        try std.testing.expect(screen.stacked.add(cell[0], cell[1], .{ .img_id = @intCast(id), .options = .{} }));
+    for ([_][2]u16{ .{ 0, 1 }, .{ 1, 2 }, .{ 2, 3 } }, 1..) |cell, id|
+        try win.addImage(.{ .img_id = @intCast(id), .row = cell[0], .col = cell[1] });
     win.scroll(1);
-    try std.testing.expectEqual(2, screen.stacked.items().len);
-    try std.testing.expectEqual(2, screen.stacked.get(0, 2).?.img_id);
-    try std.testing.expectEqual(3, screen.stacked.get(1, 3).?.img_id);
+    const pieces = (try screen.images.frame(screen.buf, screen.width, false)).pieces;
+    try std.testing.expectEqual(2, pieces.len);
+    for (pieces, [_][3]u32{ .{ 2, 0, 2 }, .{ 3, 1, 3 } }) |piece, want|
+        try std.testing.expectEqual(want, [_]u32{ piece.img_id, piece.row, piece.col });
+}
+
+fn testWindow(screen: *Screen) Window {
+    return .{
+        .x_off = 0,
+        .y_off = 0,
+        .parent_x_off = 0,
+        .parent_y_off = 0,
+        .width = screen.width,
+        .height = screen.height,
+        .screen = screen,
+    };
+}
+
+test "scroll: keeps one copy of each image" {
+    const alloc = std.testing.allocator;
+    var screen: Screen = try .init(alloc, .{ .rows = 4, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(alloc);
+    const win = testWindow(&screen);
+    for ([_]i32{ 0, -1 }, 1..) |z_index, id| {
+        try win.addImage(.{
+            .img_id = @intCast(id),
+            .rows = 4,
+            .source = .{ .width = 10, .height = 40 },
+            .z_index = z_index,
+        });
+    }
+    for (0..3) |_| win.scroll(1);
+    try std.testing.expectEqual(2, screen.images.entries.items.len);
+    for ((try screen.images.frame(screen.buf, screen.width, false)).pieces) |piece| {
+        try std.testing.expectEqual(0, piece.row);
+        try std.testing.expectEqual(1, piece.rows);
+        try std.testing.expectEqual(30, piece.source.y);
+    }
+}
+
+test "clear: removes images beneath text" {
+    const alloc = std.testing.allocator;
+    var screen: Screen = try .init(alloc, .{ .rows = 1, .cols = 4, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(alloc);
+    const win = testWindow(&screen);
+    try win.addImage(.{ .img_id = 1, .cols = 4, .source = .{ .width = 40, .height = 10 }, .z_index = -1 });
+    win.child(.{ .width = 3 }).clear();
+    const pieces = (try screen.images.frame(screen.buf, screen.width, false)).pieces;
+    try std.testing.expectEqual(1, pieces.len);
+    try std.testing.expectEqual(3, pieces[0].col);
+    win.clear();
+    try std.testing.expectEqual(0, (try screen.images.frame(screen.buf, screen.width, false)).pieces.len);
+}
+
+test "addImage: keeps the image's own clip" {
+    const alloc = std.testing.allocator;
+    var screen: Screen = try .init(alloc, .{ .rows = 1, .cols = 8, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(alloc);
+    const win = testWindow(&screen).child(.{ .x_off = 2, .width = 4 });
+    try win.addImage(.{
+        .img_id = 1,
+        .cols = 6,
+        .source = .{ .width = 60, .height = 10 },
+        .clip = .{ .row = 0, .col = 3, .rows = 1, .cols = 3 },
+    });
+    const pieces = (try screen.images.frame(screen.buf, screen.width, false)).pieces;
+    try std.testing.expectEqual(1, pieces.len);
+    try std.testing.expectEqual([_]u16{ 5, 1, 30 }, [_]u16{ pieces[0].col, pieces[0].cols, pieces[0].source.x });
 }
 
 test "Window size set" {

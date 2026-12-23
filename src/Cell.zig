@@ -1,11 +1,11 @@
 const std = @import("std");
 
-const Image = @import("Image.zig");
-
 char: Character = .{},
 style: Style = .{},
 link: Hyperlink = .{},
-image: ?Image.Placement = null,
+/// Draws nothing, so the text and images below stay visible. In a vxfw surface, this needs
+/// `Surface.transparent`.
+transparent: bool = false,
 default: bool = false,
 /// Set to true if this cell is the last cell printed in a row before wrap. Vaxis will determine if
 /// it should rely on the terminal's autowrap feature which can help with primary screen resizes

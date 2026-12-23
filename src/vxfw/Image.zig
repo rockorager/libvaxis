@@ -1,10 +1,8 @@
 //! An image already sent to the terminal, sized to fit its constraints.
 //! Check caps.kitty_graphics first: without it the widget is blank.
 //!
-//! If DrawContext.image_placeholders is set, the image draws with Unicode
-//! placeholders, which clip and scroll as text does. Otherwise each row shows
-//! a slice of the image, stretched to whole cells. Surface.render clips the
-//! slices to the window and to the surfaces above them.
+//! The image is stretched to whole cells. It draws with Unicode placeholders
+//! if DrawContext.image_placeholders is set.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -45,38 +43,12 @@ fn typeErasedMeasureFn(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!v
 
 pub fn draw(self: *const Image, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
     const size = self.fit(ctx);
-    const surface: vxfw.Surface = try .init(ctx.arena, self.widget(), surfaceSize(size, ctx));
+    var surface: vxfw.Surface = try .init(ctx.arena, self.widget(), surfaceSize(size, ctx));
     if (self.image.id == 0 or size.width == 0 or size.height == 0) return surface;
 
-    if (ctx.image_placeholders) {
-        var screen: vaxis.Screen = undefined;
-        // fit keeps the size within the limits for placeholders
-        self.image.draw(surface.window(ctx, &screen), .{
-            .placeholder = true,
-            .size = .{ .rows = size.height, .cols = size.width },
-        }) catch unreachable;
-        return surface;
-    }
-
-    for (0..size.height) |row| {
-        const top = row * self.image.height / size.height;
-        const bottom = (row + 1) * self.image.height / size.height;
-        surface.writeCell(0, @intCast(row), .{
-            .image = .{
-                .img_id = self.image.id,
-                .options = .{
-                    .clip_region = .{
-                        .x = 0,
-                        .y = @intCast(top),
-                        .width = self.image.width,
-                        // 0 would show the rest of the image
-                        .height = @intCast(@max(bottom - top, 1)),
-                    },
-                    .size = .{ .rows = 1, .cols = size.width },
-                },
-            },
-        });
-    }
+    var entry = self.image.entry(0, 0, size.width, size.height);
+    entry.placeholder = ctx.image_placeholders;
+    try surface.addImage(ctx.arena, entry);
     return surface;
 }
 
@@ -172,30 +144,17 @@ test Image {
     const wide: Image = .{ .image = .init(1, 200, 100) };
     const surface = try wide.widget().draw(ctx);
     try testing.expectEqual(vxfw.Size{ .width = 30, .height = 5 }, surface.size);
-    try testing.expectEqual(20, surface.readCell(0, 4).image.?.options.size.?.cols);
+    try testing.expectEqual(20, surface.imageAt(0, 0).?.cols);
 }
 
-test "Image: each row shows a slice of the image" {
+test "Image: covers its cells with the whole image" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const image: Image = .{ .image = .init(4, 200, 90) };
     const surface = try image.widget().draw(testContext(arena.allocator(), .{ .width = 40 }));
     try testing.expectEqual(vxfw.Size{ .width = 20, .height = 5 }, surface.size);
-    for (0..5) |row| {
-        const placement = surface.readCell(0, row).image.?;
-        try testing.expectEqual(4, placement.img_id);
-        try testing.expectEqual(row * 18, placement.options.clip_region.?.y.?);
-        try testing.expectEqual(18, placement.options.clip_region.?.height.?);
-        try testing.expectEqual(1, placement.options.size.?.rows.?);
-        try testing.expectEqual(20, placement.options.size.?.cols.?);
-        try testing.expectEqual(null, surface.readCell(1, row).image);
-    }
-
-    // A slice is never empty, which would show the whole image
-    const short: Image = .{ .image = .init(4, 10, 2), .scale = 40 };
-    const tall = try short.widget().draw(testContext(arena.allocator(), .{}));
-    try testing.expectEqual(4, tall.size.height);
-    for (0..4) |row| try testing.expectEqual(1, tall.readCell(0, row).image.?.options.clip_region.?.height.?);
+    try testing.expectEqual(1, surface.images.items.len);
+    try testing.expectEqual(vaxis.Image.init(4, 200, 90).entry(0, 0, 20, 5), surface.images.items[0]);
 }
 
 test "Image: draws placeholders" {
@@ -207,11 +166,7 @@ test "Image: draws placeholders" {
     // Containers pass the setting on
     const surface = try image.widget().draw(ctx.withConstraints(ctx.min, ctx.max));
     try testing.expectEqual(vxfw.Size{ .width = 4, .height = 2 }, surface.size);
-    const cell = surface.readCell(3, 1);
-    try testing.expectEqual(0x0100_0101, cell.image.?.img_id);
-    try testing.expectEqual(1, cell.image.?.placeholder.?.row);
-    try testing.expectEqual(3, cell.image.?.placeholder.?.col);
-    try testing.expectEqualStrings("\u{10EEEE}", cell.char.grapheme);
+    try testing.expect(surface.imageAt(0, 0).?.placeholder);
 
     // Placeholders can address 297 cells on each side
     const huge: Image = .{ .image = .init(1, 4000, 100) };
@@ -229,7 +184,7 @@ test "Image: keeps its space while the image has no id" {
     const image: Image = .{ .image = .{ .id = 0, .number = 7, .width = 40, .height = 40 } };
     const surface = try image.widget().draw(testContext(arena.allocator(), .{}));
     try testing.expectEqual(vxfw.Size{ .width = 4, .height = 2 }, surface.size);
-    for (surface.buffer) |cell| try testing.expectEqual(null, cell.image);
+    try testing.expectEqual(0, surface.images.items.len);
 }
 
 test "refAllDecls" {
