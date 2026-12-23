@@ -461,6 +461,9 @@ pub const Surface = struct {
     images: std.ArrayList(vaxis.ImageList.Entry) = .empty,
     /// Time until this surface changes without an event. The app draws a new frame then.
     redraw_after_ms: ?u32 = null,
+    /// How much this surface and its children cover the cells below, from 0 to 1. Images can't blend.
+    /// Above 0, the ones in this surface show in full, and its cells hide the ones below.
+    opacity: f32 = 1,
 
     children: []SubSurface,
 
@@ -604,6 +607,7 @@ pub const Surface = struct {
     ) Allocator.Error!void {
         assert(point.col < self.size.width);
         assert(point.row < self.size.height);
+        if (self.opacity <= 0) return;
         // Add this widget to the hit list if it has an event or capture handler
         if (self.widget.eventHandler != null or self.widget.captureHandler != null)
             try list.append(allocator, .{ .local = point, .widget = self.widget });
@@ -623,6 +627,7 @@ pub const Surface = struct {
     pub fn mouseShape(self: Surface, point: Point) ?vaxis.Mouse.Shape {
         assert(point.col < self.size.width);
         assert(point.row < self.size.height);
+        if (self.opacity <= 0) return null;
         var i = self.children.len;
         while (i > 0) {
             i -= 1;
@@ -655,6 +660,7 @@ pub const Surface = struct {
         };
         if (visible.left >= visible.right or visible.top >= visible.bottom) return null;
         var earliest = self.redraw_after_ms;
+        if (self.opacity <= 0) return earliest;
         for (self.children) |child| {
             const origin = child.origin;
             const next = child.surface.nextRedrawIn(col + origin.col, row + origin.row, visible) orelse continue;
@@ -666,10 +672,12 @@ pub const Surface = struct {
     /// Copies the cells and images of the surface and its children to a window. Later surfaces hide
     /// the parts of images below their cells, except their transparent ones.
     pub fn render(self: Surface, win: vaxis.Window, focused: Widget) void {
-        self.renderClipped(win, focused);
+        self.renderClipped(win, focused, 1);
     }
 
-    fn renderClipped(self: Surface, win: vaxis.Window, focused: Widget) void {
+    fn renderClipped(self: Surface, win: vaxis.Window, focused: Widget, parent_opacity: f32) void {
+        const opacity = parent_opacity * std.math.clamp(self.opacity, 0, 1);
+        if (opacity == 0) return;
         if (@max(
             0,
             -@as(i32, win.x_off),
@@ -703,7 +711,16 @@ pub const Surface = struct {
                     const from_col: usize = @intCast(first_col);
                     const to_col: usize = @intCast(first_col + x_off);
                     const visible = from[from_col..][0..cols];
-                    if (!self.transparent) {
+                    if (opacity < 1 and screen.palette.canBlend()) {
+                        for (visible, to_col..) |cell, col| {
+                            if (cell.transparent) continue;
+                            const under = to[col];
+                            const rest = visible[col - to_col ..];
+                            const keep = showsThrough(under, rest, screen.width_method);
+                            const blended = blendCell(&screen.palette, cell, under, opacity, keep);
+                            screen.writeCell(@intCast(col), @intCast(to_row), blended);
+                        }
+                    } else if (!self.transparent) {
                         @memcpy(to[to_col..][0..cols], visible);
                         const start = to_row * screen.width + to_col;
                         // A wide character in the last column also covers the next one
@@ -732,12 +749,59 @@ pub const Surface = struct {
             std.sort.insertion(SubSurface, self.children, {}, SubSurface.lessThan);
 
         for (self.children) |child|
-            child.surface.renderClipped(child.window(win), focused);
+            child.surface.renderClipped(child.window(win), focused, opacity);
+    }
+
+    /// Whether the character of a cell shows below the start of `over`: blank cells must cover all
+    /// of it
+    fn showsThrough(under: vaxis.Cell, over: []const vaxis.Cell, method: vaxis.gwidth.Method) bool {
+        if (isBlank(under) or under.scale.scale > 1) return false;
+        const char = under.char;
+        const width = if (char.width > 0) char.width else vaxis.gwidth.gwidth(char.grapheme, method);
+        if (width > over.len) return false;
+        for (over[0..@max(width, 1)]) |cell| if (cell.transparent or !isBlank(cell)) return false;
+        return true;
+    }
+
+    fn isBlank(cell: vaxis.Cell) bool {
+        return std.mem.trim(u8, cell.char.grapheme, " ").len == 0 and
+            cell.style.ul_style == .off and !cell.style.strikethrough;
+    }
+
+    /// Blends a cell with the one below it. With `keep`, the character below shows. A cell with an
+    /// unknown color covers the one below it.
+    fn blendCell(
+        palette: *const vaxis.Palette,
+        over: vaxis.Cell,
+        under: vaxis.Cell,
+        opacity: f32,
+        keep: bool,
+    ) vaxis.Cell {
+        const top = palette.flatten(over.style) orelse return over;
+        const bottom = palette.flatten(under.style) orelse return over;
+        var out = if (keep) under else over;
+        out.default = false;
+        out.style = if (keep) bottom else top;
+        out.style.bg = palette.mix(bottom.bg, .bg, top.bg, .bg, opacity) orelse return over;
+        if (isBlank(out)) {
+            out.style.fg = .default;
+            return out;
+        }
+        for ([_]*vaxis.Color{ &out.style.fg, &out.style.ul }) |color| {
+            // A default underline follows the foreground
+            if (color == &out.style.ul and color.* == .default) continue;
+            color.* = (if (keep)
+                palette.mix(color.*, .fg, top.bg, .bg, opacity)
+            else
+                palette.mix(bottom.bg, .bg, color.*, .fg, opacity)) orelse return over;
+        }
+        return out;
     }
 
     /// Adds the secondary cursors of this surface and its children to the window's screen.
     /// `alloc` must be the allocator passed to `Vaxis.resize`.
     pub fn renderSecondaryCursors(self: Surface, alloc: Allocator, win: vaxis.Window) Allocator.Error!void {
+        if (self.opacity <= 0) return;
         for (self.secondary_cursors) |cursor|
             try win.showSecondaryCursor(alloc, cursor.col, cursor.row, cursor.shape);
         for (self.children) |child|
@@ -1356,6 +1420,11 @@ test "Surface: secondary cursors in screen coordinates" {
         &.{.{ .row = 1, .col = 3, .shape = .beam }},
         vx.screen.cursor_secondary.items,
     );
+
+    vx.screen.cursor_secondary.clearRetainingCapacity();
+    children[0].surface.opacity = 0;
+    try root.renderSecondaryCursors(testing.allocator, vx.window());
+    try testing.expectEqual(0, vx.screen.cursor_secondary.items.len);
 }
 
 test "EventContext: commands with an implicit redraw" {
@@ -1468,4 +1537,152 @@ test "Surface: nextRedraw finds the earliest visible change" {
         root.redraw_after_ms = 50;
         try testing.expectEqual(case.want, root.nextRedraw());
     }
+}
+
+test "Surface: opacity blends cells with the cells below" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const text: Text = .{ .text = "" };
+    const palette: vaxis.Palette = .{ .fg = .{ 200, 200, 200 }, .bg = .{ 0, 0, 0 } };
+    const Color = vaxis.Color;
+    const rgb = struct {
+        fn rgb(r: u8, g: u8, b: u8) Color {
+            return .{ .rgb = .{ r, g, b } };
+        }
+
+        fn cell(grapheme: []const u8, style: vaxis.Style) vaxis.Cell {
+            return .{ .char = .{ .grapheme = grapheme }, .style = style };
+        }
+    };
+    const below = comptime rgb.cell("b", .{ .fg = rgb.rgb(100, 0, 0), .bg = rgb.rgb(0, 100, 0), .bold = true });
+    const blank_blue = rgb.cell(" ", .{ .bg = rgb.rgb(0, 0, 200) });
+    const unknown = rgb.cell("t", .{ .fg = .{ .index = 1 } });
+    const Case = struct {
+        top: vaxis.Cell,
+        below: vaxis.Cell = below,
+        opacity: f32 = 0.5,
+        palette: vaxis.Palette = palette,
+        want: vaxis.Cell,
+    };
+    for ([_]Case{
+        .{
+            .top = rgb.cell("t", .{ .fg = rgb.rgb(200, 0, 0), .bg = rgb.rgb(0, 0, 200) }),
+            .want = rgb.cell("t", .{ .fg = rgb.rgb(100, 50, 0), .bg = rgb.rgb(0, 50, 100) }),
+        },
+        .{
+            .top = blank_blue,
+            .want = rgb.cell("b", .{ .fg = rgb.rgb(50, 0, 100), .bg = rgb.rgb(0, 50, 100), .bold = true }),
+        },
+        .{
+            .top = rgb.cell("t", .{ .reverse = true }),
+            .below = .{},
+            .want = rgb.cell("t", .{ .fg = rgb.rgb(0, 0, 0), .bg = rgb.rgb(100, 100, 100) }),
+        },
+        .{ .top = .{}, .below = .{}, .want = .{} },
+        .{
+            .top = rgb.cell(" ", .{ .ul_style = .single }),
+            .below = .{},
+            .want = rgb.cell(" ", .{ .ul_style = .single, .fg = rgb.rgb(100, 100, 100) }),
+        },
+        .{ .top = .{ .transparent = true }, .want = below },
+        .{ .top = unknown, .want = unknown },
+        .{ .top = blank_blue, .palette = .{}, .want = blank_blue },
+        .{ .top = blank_blue, .opacity = 0, .want = below },
+        .{ .top = blank_blue, .opacity = 1, .want = blank_blue },
+        .{ .top = blank_blue, .opacity = 2, .want = blank_blue },
+    }) |case| {
+        var screen: vaxis.Screen = try .init(testing.allocator, .{ .cols = 1, .rows = 1, .x_pixel = 0, .y_pixel = 0 });
+        defer screen.deinit(testing.allocator);
+        screen.palette = case.palette;
+        const win: vaxis.Window = .{
+            .x_off = 0,
+            .y_off = 0,
+            .parent_x_off = 0,
+            .parent_y_off = 0,
+            .width = 1,
+            .height = 1,
+            .screen = &screen,
+        };
+        var child: Surface = try .init(arena.allocator(), text.widget(), .{ .width = 1, .height = 1 });
+        child.buffer[0] = case.top;
+        child.transparent = case.top.transparent;
+        for ([_]bool{ false, true }) |nested| {
+            screen.writeCell(0, 0, case.below);
+            var children = [_]SubSurface{.{ .origin = .{ .row = 0, .col = 0 }, .surface = child }};
+            var root: Surface = child;
+            if (nested) {
+                root.buffer = &.{};
+                root.children = &children;
+            }
+            root.opacity = case.opacity;
+            root.render(win, text.widget());
+            try testing.expectEqualDeep(case.want, screen.readCell(0, 0).?);
+        }
+    }
+}
+
+test "Surface: opacity keeps wide characters below whole" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const text: Text = .{ .text = "" };
+    // The surface over "世", and whether the character still shows
+    for ([_]struct { []const u8, bool }{ .{ "  ", true }, .{ " ", false }, .{ " x", false } }) |case| {
+        const over, const shows = case;
+        var screen: vaxis.Screen = try .init(testing.allocator, .{ .cols = 3, .rows = 1, .x_pixel = 0, .y_pixel = 0 });
+        defer screen.deinit(testing.allocator);
+        screen.palette = .{ .fg = .{ 200, 200, 200 }, .bg = .{ 0, 0, 0 } };
+        screen.writeCell(0, 0, .{ .char = .{ .grapheme = "世", .width = 2 } });
+        const size: Size = .{ .width = @intCast(over.len), .height = 1 };
+        var surface: Surface = try .init(arena.allocator(), text.widget(), size);
+        for (surface.buffer, 0..) |*cell, i| cell.* = .{ .char = .{ .grapheme = over[i..][0..1] } };
+        surface.opacity = 0.5;
+        surface.render(.{
+            .x_off = 0,
+            .y_off = 0,
+            .parent_x_off = 0,
+            .parent_y_off = 0,
+            .width = 3,
+            .height = 1,
+            .screen = &screen,
+        }, text.widget());
+        try testing.expectEqualStrings(if (shows) "世" else " ", screen.readCell(0, 0).?.char.grapheme);
+    }
+}
+
+test "Surface: a surface with no opacity takes no mouse events and causes no redraws below it" {
+    var userdata: u8 = 0;
+    const handler: Widget = .{ .userdata = &userdata, .eventHandler = struct {
+        fn handle(_: *anyopaque, _: *EventContext, _: Event) anyerror!void {}
+    }.handle, .drawFn = undefined, .mouse_shape = .pointer };
+    var leaf: Surface = .empty(handler);
+    leaf.size = .{ .width = 1, .height = 1 };
+    leaf.redraw_after_ms = 10;
+    var inner = [_]SubSurface{.{ .origin = .{ .row = 0, .col = 0 }, .surface = leaf }};
+    var faded = leaf;
+    faded.children = &inner;
+    faded.redraw_after_ms = 40;
+    var outer = [_]SubSurface{.{ .origin = .{ .row = 0, .col = 0 }, .surface = faded }};
+    var root: Surface = .empty(.{ .userdata = &userdata, .drawFn = undefined });
+    root.size = leaf.size;
+    root.children = &outer;
+    var list: std.ArrayList(HitResult) = .empty;
+    defer list.deinit(testing.allocator);
+    for ([_]struct { f32, usize, ?vaxis.Mouse.Shape, ?u32 }{
+        .{ 0, 0, null, 40 },
+        .{ 0.1, 2, .pointer, 10 },
+    }) |case| {
+        const opacity, const hits, const shape, const delay = case;
+        outer[0].surface.opacity = opacity;
+        list.clearRetainingCapacity();
+        try root.hitTest(testing.allocator, &list, .{ .row = 0, .col = 0 });
+        try testing.expectEqual(hits, list.items.len);
+        try testing.expectEqual(shape, root.mouseShape(.{ .row = 0, .col = 0 }));
+        try testing.expectEqual(delay, root.nextRedraw());
+    }
+
+    list.clearRetainingCapacity();
+    outer[0].surface.opacity = 0;
+    try outer[0].surface.hitTest(testing.allocator, &list, .{ .row = 0, .col = 0 });
+    try testing.expectEqual(0, list.items.len);
+    try testing.expectEqual(null, outer[0].surface.mouseShape(.{ .row = 0, .col = 0 }));
 }
