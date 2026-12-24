@@ -676,6 +676,15 @@ Contributions are welcome. Please submit a PR on Github,
 [tangled](https://tangled.sh/@rockorager.dev/libvaxis), or a patch on the
 [mailing list](mailto:~rockorager/libvaxis@lists.sr.ht)
 
+If your change affects users, add it to the `Unreleased` section of
+[CHANGELOG.md](CHANGELOG.md) in the same pull request:
+
+- Use the headings from [Keep a Changelog](https://keepachangelog.com/en/1.1.0/):
+  Added, Changed, Deprecated, Removed, Fixed and Security.
+- Write one line for users of the library, and link the pull request.
+- Start a breaking change with `**Breaking:**`. Show the code before and after
+  the change in the pull request's description.
+
 ## Community
 
 We use [Github Discussions](https://github.com/rockorager/libvaxis/discussions)
