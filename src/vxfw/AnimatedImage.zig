@@ -17,6 +17,8 @@ fallback: ?vxfw.Widget = null,
 max_size: vxfw.MaxSize = .{},
 /// Terminal pixels per image pixel. See `Image.scale`.
 scale: ?f32 = null,
+/// See `Image.z_index`.
+z_index: i32 = 0,
 
 pub fn widget(self: *const AnimatedImage) vxfw.Widget {
     return .{
@@ -49,7 +51,12 @@ pub fn draw(self: *const AnimatedImage, ctx: vxfw.DrawContext) Allocator.Error!v
 }
 
 fn still(self: *const AnimatedImage, image: *const vaxis.AnimatedImage, ctx: vxfw.DrawContext) vxfw.Image {
-    return .{ .image = image.imageAt(ctx.now), .max_size = self.max_size, .scale = self.scale };
+    return .{
+        .image = image.imageAt(ctx.now),
+        .max_size = self.max_size,
+        .scale = self.scale,
+        .z_index = self.z_index,
+    };
 }
 
 const testing = std.testing;
@@ -77,11 +84,12 @@ test AnimatedImage {
         .now = .fromNanoseconds(110 * std.time.ns_per_ms),
     };
     const spinner: vxfw.Spinner = .{ .interval_ms = 1000 };
-    var animated: AnimatedImage = .{ .image = &image, .fallback = spinner.widget() };
+    var animated: AnimatedImage = .{ .image = &image, .fallback = spinner.widget(), .z_index = -1 };
 
     var surface = try animated.widget().draw(ctx);
     try testing.expectEqual(vxfw.Size{ .width = 4, .height = 2 }, surface.size);
     try testing.expectEqual(8, surface.imageAt(0, 0).?.img_id);
+    try testing.expectEqual(-1, surface.imageAt(0, 0).?.z_index);
     try testing.expectEqual(40, surface.nextRedraw());
     try testing.expect(surface.widget.eql(animated.widget()));
     try animated.widget().expectMeasureMatchesDraw(ctx);

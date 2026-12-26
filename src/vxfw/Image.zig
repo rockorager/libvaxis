@@ -19,6 +19,10 @@ max_size: vxfw.MaxSize = .{},
 /// default this is 1, or more when cells are over 20 pixels tall, so images
 /// keep their apparent size on HiDPI displays.
 scale: ?f32 = null,
+/// Below 0, the image shows beneath text drawn after it, through cells with the
+/// default background. The image still covers text drawn before it. With
+/// Unicode placeholders, text drawn after the image hides it.
+z_index: i32 = 0,
 
 /// The cell size when the terminal doesn't report one
 const default_cell: vxfw.Size = .{ .width = 10, .height = 20 };
@@ -48,6 +52,7 @@ pub fn draw(self: *const Image, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surf
 
     var entry = self.image.entry(0, 0, size.width, size.height);
     entry.placeholder = ctx.image_placeholders;
+    entry.z_index = self.z_index;
     try surface.addImage(ctx.arena, entry);
     return surface;
 }
@@ -155,6 +160,14 @@ test "Image: covers its cells with the whole image" {
     try testing.expectEqual(vxfw.Size{ .width = 20, .height = 5 }, surface.size);
     try testing.expectEqual(1, surface.images.items.len);
     try testing.expectEqual(vaxis.Image.init(4, 200, 90).entry(0, 0, 20, 5), surface.images.items[0]);
+}
+
+test "Image: draws at its z-index" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const image: Image = .{ .image = .init(1, 40, 40), .z_index = -1 };
+    const surface = try image.widget().draw(testContext(arena.allocator(), .{}));
+    try testing.expectEqual(-1, surface.imageAt(0, 0).?.z_index);
 }
 
 test "Image: draws placeholders" {
