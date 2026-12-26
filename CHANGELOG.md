@@ -9,6 +9,7 @@ This file lists the notable changes in each release.
 - Add `ScrollBars.marks` to mark items and unloaded content on the vertical scroll
   bar's track.
 - Add `ScrollBars.onMarkClick` to handle a click on a mark.
+- Add `z_index` to `vxfw.Image` and `vxfw.AnimatedImage`.
 
 ## [0.6.0] - 2026-12-23
 
