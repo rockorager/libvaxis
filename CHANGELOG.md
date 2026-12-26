@@ -6,7 +6,9 @@ This file lists the notable changes in each release.
 
 ### Added
 
-- Add `ScrollBars.marks` to mark items on the vertical scroll bar's track.
+- Add `ScrollBars.marks` to mark items and unloaded content on the vertical scroll
+  bar's track.
+- Add `ScrollBars.onMarkClick` to handle a click on a mark.
 
 ## [0.6.0] - 2026-12-23
 

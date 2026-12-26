@@ -53,18 +53,28 @@ vertical_scrollbar_drag_thumb: vaxis.Cell = .{
     .char = .{ .grapheme = "█", .width = 1 },
     .style = .{ .fg = .{ .index = 4 } },
 },
-/// Items to mark on the vertical track, such as search results. A left click on a mark scrolls its
-/// item to the top of the view, or as near as the end of the content allows. Each mark is drawn
-/// where the top of the thumb is after that scroll. When marks share a row, the last one in the
-/// slice is drawn and clicked. The thumb covers the marks beneath it, and a press there drags the
-/// thumb.
+/// Positions to mark on the vertical track, such as search results. A left click on a mark scrolls
+/// its position to the top of the view, or as near as the end of the content allows. For a position
+/// in content that is not loaded, the view shows the nearest loaded rows, unless `onMarkClick` is
+/// set.
+///
+/// Each mark is drawn where the top of the thumb is when the view starts at its position. When marks
+/// share a row, the last one in the slice is drawn and clicked. The thumb covers the marks beneath
+/// it, and a press there drags the thumb.
 ///
 /// Marks need a scroll view with `heights` or a `row_cache`. With a `lazy` cache, their positions
 /// are estimates until the items are drawn.
 ///
 /// The slice must outlive the widget's use of it. The app updates the item indices when it inserts
-/// or removes items, also after `ScrollView.insertedBefore` and `ScrollView.removedBefore`.
+/// or removes items, also after `ScrollView.insertedBefore` and `ScrollView.removedBefore`. It
+/// updates the `before` and `after` fractions when it changes the pending rows.
 marks: []const Mark = &.{},
+/// Called for each left click on a visible mark. `index` is the mark's index in `marks`. For a
+/// loaded item, the view has already scrolled to it. For a position in content that is not loaded,
+/// the view does not move: the app loads the content, then scrolls to it.
+onMarkClick: ?*const fn (userdata: ?*anyopaque, ctx: *vxfw.EventContext, index: usize) anyerror!void = null,
+/// Passed to `onMarkClick`.
+userdata: ?*anyopaque = null,
 /// The cell drawn for the vertical scroll thumb. Replace this to customize the scroll thumb. Must
 /// have a 1 column width.
 horizontal_scrollbar_thumb: vaxis.Cell = .{ .char = .{ .grapheme = "▃", .width = 1 } },
@@ -128,11 +138,21 @@ pub const Inset = struct {
 };
 
 pub const Mark = struct {
-    /// The index of the marked item among the loaded items of the scroll view. A mark past the last
-    /// item is ignored.
-    item: u32,
+    /// The marked place in the content.
+    position: Position,
     /// The cell drawn for the mark. Must have a 1 column width.
     cell: vaxis.Cell,
+
+    pub const Position = union(enum) {
+        /// The index of a loaded item in the scroll view. A mark past the last item is ignored.
+        item: u32,
+        /// A fraction of the rows in `ScrollView.pending_before`, from 0 (its start) to 1 (its
+        /// end). Values outside this range are clamped. Ignored when `pending_before` is 0.
+        before: f32,
+        /// A fraction of the rows in `ScrollView.pending_after`, from 0 (its start) to 1 (its end).
+        /// Values outside this range are clamped. Ignored when `pending_after` is 0.
+        after: f32,
+    };
 };
 
 pub fn widget(self: *ScrollBars) vxfw.Widget {
@@ -389,11 +409,11 @@ pub fn handleEvent(self: *ScrollBars, ctx: *vxfw.EventContext, event: vxfw.Event
                 mouse_row < self.trackHeight())
             {
                 ctx.consumeEvent();
-                if (self.markedItemAt(mouse_row)) |item| {
-                    scroll.top = item;
-                    scroll.vertical_offset = 0;
-                    scroll.pending_lines = 0;
+                if (self.markAt(mouse_row)) |index| {
+                    const position = self.marks[index].position;
+                    if (position == .item or self.onMarkClick == null) self.scrollToMark(position);
                     ctx.redraw = true;
+                    if (self.onMarkClick) |onMarkClick| try onMarkClick(self.userdata, ctx, index);
                     return;
                 }
                 if (mouse_row < self.vertical_thumb_top_row) {
@@ -443,6 +463,7 @@ const Rows = struct {
     view: u32,
     before: u32,
     loaded: u32,
+    after: u32,
     total: u32,
     thumb_height: u32,
 
@@ -460,6 +481,7 @@ const Rows = struct {
             .view = size.height,
             .before = view.pending_before,
             .loaded = loaded,
+            .after = view.pending_after,
             .total = total,
             .thumb_height = @min(thumb_height, track),
         };
@@ -481,21 +503,38 @@ const Rows = struct {
     }
 };
 
-/// The track row of a mark: the top of the thumb after a scroll to the marked item.
+/// The track row of a mark: the top of the thumb when the view starts at the mark's position.
 fn markRow(self: *const ScrollBars, mark: Mark, rows: Rows) ?u32 {
-    if (mark.item >= rows.item_count) return null;
-    return rows.thumbTop(rows.before + self.scroll_view.rowsBefore(mark.item, self.last_view_size.width));
+    const above = switch (mark.position) {
+        .item => |item| above: {
+            if (item >= rows.item_count) return null;
+            break :above rows.before + self.scroll_view.rowsBefore(item, self.last_view_size.width);
+        },
+        .before => |fraction| above: {
+            if (rows.before == 0) return null;
+            break :above fractionOf(rows.before, fraction);
+        },
+        .after => |fraction| above: {
+            if (rows.after == 0) return null;
+            break :above rows.before + rows.loaded + fractionOf(rows.after, fraction);
+        },
+    };
+    return rows.thumbTop(above);
 }
 
-fn markedItemAt(self: *const ScrollBars, track_row: u32) ?u32 {
+fn fractionOf(rows: u32, fraction: f32) u32 {
+    return @intFromFloat(@as(f64, @floatFromInt(rows)) * std.math.clamp(fraction, 0, 1));
+}
+
+/// The index in `marks` of the mark drawn at a track row.
+fn markAt(self: *const ScrollBars, track_row: u32) ?usize {
     if (self.marks.len == 0 or !self.scroll_view.knowsRows()) return null;
     const rows: Rows = .init(&self.scroll_view, self.last_view_size, self.trackHeight());
     if (rows.view == 0 or rows.total <= rows.view) return null;
     var i = self.marks.len;
     while (i > 0) {
         i -= 1;
-        const mark = self.marks[i];
-        if (self.markRow(mark, rows) == track_row) return mark.item;
+        if (self.markRow(self.marks[i], rows) == track_row) return i;
     }
     return null;
 }
@@ -525,16 +564,38 @@ fn dragByRows(self: *ScrollBars, thumb_row: u32) void {
     } else {
         row = target - rows.before;
     }
+    self.scrollToRow(row);
+}
+
+/// Scrolls to a mark's position, or to the nearest loaded rows when it is not loaded.
+fn scrollToMark(self: *ScrollBars, position: Mark.Position) void {
+    const view = &self.scroll_view;
+    view.scroll.vertical_offset = 0;
+    view.scroll.pending_lines = 0;
+    switch (position) {
+        .item => |item| view.scroll.top = item,
+        .before => view.scroll.top = 0,
+        .after => {
+            const loaded = view.rowsBefore(view.itemCount(), self.last_view_size.width);
+            self.scrollToRow(loaded -| self.last_view_size.height);
+        },
+    }
+}
+
+/// Puts a row of the loaded items at the top of the view.
+fn scrollToRow(self: *ScrollBars, row: u32) void {
+    const view = &self.scroll_view;
+    const width = self.last_view_size.width;
 
     // Find the last item that starts at or above the row.
     var lo: u32 = 0;
     var hi: u32 = view.itemCount();
     while (hi - lo > 1) {
         const mid = lo + (hi - lo) / 2;
-        if (view.rowsBefore(mid, size.width) <= row) lo = mid else hi = mid;
+        if (view.rowsBefore(mid, width) <= row) lo = mid else hi = mid;
     }
     view.scroll.top = lo;
-    view.scroll.vertical_offset = @intCast(row - view.rowsBefore(lo, size.width));
+    view.scroll.vertical_offset = @intCast(row - view.rowsBefore(lo, width));
 }
 
 const Thumb = struct { top: u32, height: u32 };
@@ -1218,7 +1279,11 @@ test "ScrollBars marks" {
         }
 
         fn mark(item: u32, grapheme: []const u8) Mark {
-            return .{ .item = item, .cell = .{ .char = .{ .grapheme = grapheme, .width = 1 } } };
+            return markPosition(.{ .item = item }, grapheme);
+        }
+
+        fn markPosition(position: Mark.Position, grapheme: []const u8) Mark {
+            return .{ .position = position, .cell = .{ .char = .{ .grapheme = grapheme, .width = 1 } } };
         }
 
         fn expectTrack(expected: *const [10]u8, surface: vxfw.Surface) !void {
@@ -1245,6 +1310,7 @@ test "ScrollBars marks" {
         }
     };
     const mark = TwoRows.mark;
+    const markPosition = TwoRows.markPosition;
     const expectTrack = TwoRows.expectTrack;
     const press = TwoRows.press;
 
@@ -1324,6 +1390,74 @@ test "ScrollBars marks" {
     try expectTrack("....a.cd.#", try bars.draw(draw_ctx));
     bars.scroll_view.pending_before = 0;
 
+    // Marks in the pending rows. The thumb moves over 9 rows as the content moves over 790.
+    const MarkClicks = struct {
+        bars: *ScrollBars,
+        last: ?usize = null,
+        top: u32 = 0,
+
+        const Self = @This();
+
+        fn onMarkClick(userdata: ?*anyopaque, _: *vxfw.EventContext, index: usize) anyerror!void {
+            const self: *Self = @ptrCast(@alignCast(userdata));
+            self.last = index;
+            self.top = self.bars.scroll_view.scroll.top;
+        }
+    };
+    var clicks: MarkClicks = .{ .bars = &bars };
+    const pending_marks = [_]Mark{
+        markPosition(.{ .before = -1 }, "a"),
+        markPosition(.{ .before = 0.5 }, "b"),
+        mark(0, "c"),
+        markPosition(.{ .after = 0.5 }, "d"),
+        markPosition(.{ .after = 2 }, "e"),
+    };
+    bars.marks = &pending_marks;
+    bars.scroll_view.pending_before = 200;
+    bars.scroll_view.pending_after = 400;
+    bars.scroll_view.scroll = .{ .top = 60, .vertical_offset = 1 };
+    try expectTrack("abc#..d..e", try bars.draw(draw_ctx));
+
+    // Without a callback, a click on a pending mark shows the nearest loaded rows.
+    try press(&bars, 1);
+    try std.testing.expectEqual(0, bars.scroll_view.scroll.top);
+    try std.testing.expectEqual(0, bars.scroll_view.scroll.vertical_offset);
+    try press(&bars, 6);
+    try std.testing.expectEqual(95, bars.scroll_view.scroll.top);
+
+    // With a callback, a click on a pending mark leaves the view in place.
+    bars.onMarkClick = MarkClicks.onMarkClick;
+    bars.userdata = &clicks;
+    bars.scroll_view.scroll = .{ .top = 60, .vertical_offset = 1 };
+    _ = try bars.draw(draw_ctx);
+    for ([_]usize{ 1, 3 }, [_]i16{ 1, 6 }) |index, row| {
+        try press(&bars, row);
+        try std.testing.expectEqual(index, clicks.last);
+        try std.testing.expectEqual(60, bars.scroll_view.scroll.top);
+        try std.testing.expectEqual(1, bars.scroll_view.scroll.vertical_offset);
+    }
+
+    // A click on a loaded mark scrolls before the callback.
+    try press(&bars, 2);
+    try std.testing.expectEqual(2, clicks.last);
+    try std.testing.expectEqual(0, clicks.top);
+    try std.testing.expectEqual(0, bars.scroll_view.scroll.top);
+
+    // A click beside the marks does not call the callback.
+    clicks.last = null;
+    try press(&bars, 8);
+    try std.testing.expectEqual(null, clicks.last);
+
+    // A pending mark needs pending rows on its side.
+    bars.scroll_view.pending_after = 0;
+    bars.scroll_view.scroll = .{ .top = 95 };
+    try expectTrack("a.b.c....#", try bars.draw(draw_ctx));
+    bars.scroll_view.pending_before = 0;
+    try expectTrack("c........#", try bars.draw(draw_ctx));
+    bars.marks = &marks;
+    bars.onMarkClick = null;
+    bars.userdata = null;
+
     // Without row positions, there are no marks to draw or click.
     bars.scroll_view.scroll = .{};
     bars.scroll_view.heights = null;
@@ -1339,6 +1473,35 @@ test "ScrollBars marks" {
     bars.scroll_view.scroll = .{};
     bars.scroll_view.row_cache = &cache;
     try expectTrack("#...c.d..e", try bars.draw(draw_ctx));
+
+    // A click on a mark after a last item taller than the view shows the item's last rows.
+    const TallItem = struct {
+        fn rowsBefore(_: *const anyopaque, idx: u32, _: u16) u32 {
+            return idx * 100;
+        }
+    };
+    const after_mark = [_]Mark{markPosition(.{ .after = 1 }, "a")};
+    var one_item_bars: ScrollBars = .{
+        .scroll_view = .{
+            .children = .{ .slice = items[0..1] },
+            .heights = .{ .userdata = &items, .rowsBeforeFn = TallItem.rowsBefore },
+            .pending_after = 100,
+        },
+        .draw_horizontal_scrollbar = false,
+        .marks = &after_mark,
+    };
+    _ = try one_item_bars.draw(draw_ctx);
+    try press(&one_item_bars, 9);
+    try std.testing.expectEqual(0, one_item_bars.scroll_view.scroll.top);
+    try std.testing.expectEqual(90, one_item_bars.scroll_view.scroll.vertical_offset);
+
+    // Loaded rows that do not fill the view stay at its top.
+    one_item_bars.scroll_view.heights.?.rowsBeforeFn = TwoRows.rowsBefore;
+    one_item_bars.scroll_view.scroll = .{};
+    _ = try one_item_bars.draw(draw_ctx);
+    try press(&one_item_bars, 9);
+    try std.testing.expectEqual(0, one_item_bars.scroll_view.scroll.top);
+    try std.testing.expectEqual(0, one_item_bars.scroll_view.scroll.vertical_offset);
 
     // Content that fits the view has no track.
     bars.scroll_view.children = .{ .slice = items[0..5] };
