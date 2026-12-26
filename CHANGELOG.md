@@ -11,6 +11,11 @@ This file lists the notable changes in each release.
 - Add `ScrollBars.onMarkClick` to handle a click on a mark.
 - Add `z_index` to `vxfw.Image` and `vxfw.AnimatedImage`.
 
+### Fixed
+
+- Draw overlapping images in order when they are beneath text or their z-indexes
+  are close together.
+
 ## [0.6.0] - 2026-12-23
 
 The [release notes](https://github.com/rockorager/libvaxis/releases/tag/v0.6.0)

@@ -350,7 +350,7 @@ pub fn frame(
         any_placeholder = any_placeholder or entry.placeholder;
     }
     self.prune(cells, width);
-    self.raise();
+    self.separate();
 
     if (any_placeholder) {
         if (self.placeholders.len == 0) self.placeholders = try self.alloc.alloc(u32, cells.len);
@@ -380,20 +380,33 @@ pub fn prune(self: *ImageList, cells: []const Cell, width: usize) void {
     }
 }
 
-/// Raises the z-index of images over others with the same or a lower one, since terminals order
-/// images with equal z-indexes by id.
-fn raise(self: *ImageList) void {
+/// Separates the z-indexes of overlapping images, since terminals order images with equal z-indexes
+/// by id. Negative z-indexes go down, so that the images stay beneath text.
+fn separate(self: *ImageList) void {
     const entries = self.entries.items;
-    for (entries, 0..) |*entry, i| {
-        entry.drawn_z = entry.z_index;
-        const area = entry.area() orelse continue;
-        for (entries[0..i]) |*below| {
-            if (below.placeholder != entry.placeholder or (below.z_index < 0) != (entry.z_index < 0)) continue;
-            if (below.drawn_z < entry.drawn_z or below.z_index > entry.z_index) continue;
-            const other = below.area() orelse continue;
-            if (area.overlap(other) != null) entry.drawn_z = below.drawn_z +| 1;
+    for (entries) |*entry| entry.drawn_z = entry.z_index;
+    var changed = true;
+    while (changed) {
+        changed = false;
+        for (entries, 0..) |*later, i| {
+            for (entries[0..i]) |*earlier| {
+                if (earlier.placeholder != later.placeholder) continue;
+                if ((earlier.z_index < 0) != (later.z_index < 0)) continue;
+                const above, const below = if (earlier.z_index > later.z_index)
+                    .{ earlier, later }
+                else
+                    .{ later, earlier };
+                if (above.drawn_z > below.drawn_z) continue;
+                const area = above.area() orelse continue;
+                const other = below.area() orelse continue;
+                if (area.overlap(other) == null) continue;
+                const moved = if (above.z_index < 0) below else above;
+                const z = if (above.z_index < 0) above.drawn_z -| 1 else below.drawn_z +| 1;
+                if (moved.drawn_z == z) continue;
+                moved.drawn_z = z;
+                changed = true;
+            }
         }
-        if (entry.z_index < 0) entry.drawn_z = @min(entry.drawn_z, -1);
     }
 }
 
@@ -496,14 +509,20 @@ test "frame: a hidden image is removed and the others keep their hidden cells" {
 
 test "frame: a later image is over an earlier one with the same z-index" {
     const cells: [4]Cell = @splat(.{});
-    var list = try testList(4);
-    defer list.deinit();
-    try list.add(4, .{ .img_id = 9, .cols = 4 });
-    try list.add(4, .{ .img_id = 5, .cols = 2 });
-    try list.add(4, .{ .img_id = 7, .cols = 1 });
-    try list.add(4, .{ .img_id = 8, .cols = 1, .z_index = -3 });
-    const pieces = (try list.frame(&cells, 4, false)).pieces;
-    for ([_]i32{ 0, 1, 2, -3 }, pieces) |z, piece| try testing.expectEqual(z, piece.z_index);
+    const cases = [_]struct { z: []const i32, want: []const i32 }{
+        .{ .z = &.{ 0, 0, 0, -3 }, .want = &.{ 0, 1, 2, -3 } },
+        .{ .z = &.{ 1, 0, 0 }, .want = &.{ 2, 0, 1 } },
+        .{ .z = &.{ -1, -1, -1 }, .want = &.{ -3, -2, -1 } },
+        .{ .z = &.{ -1, -1, -2, 0 }, .want = &.{ -2, -1, -3, 0 } },
+    };
+    for (cases) |case| {
+        var list = try testList(4);
+        defer list.deinit();
+        for (case.z, 0..) |z, i| try list.add(4, .{ .img_id = @intCast(9 - i), .cols = 4, .z_index = z });
+        const pieces = (try list.frame(&cells, 4, false)).pieces;
+        try testing.expectEqual(case.want.len, pieces.len);
+        for (case.want, pieces) |want, piece| try testing.expectEqual(want, piece.z_index);
+    }
 }
 
 test "frame: only cells with a background hide an image beneath text" {
