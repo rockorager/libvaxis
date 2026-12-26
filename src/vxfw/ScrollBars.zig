@@ -53,6 +53,18 @@ vertical_scrollbar_drag_thumb: vaxis.Cell = .{
     .char = .{ .grapheme = "█", .width = 1 },
     .style = .{ .fg = .{ .index = 4 } },
 },
+/// Items to mark on the vertical track, such as search results. A left click on a mark scrolls its
+/// item to the top of the view, or as near as the end of the content allows. Each mark is drawn
+/// where the top of the thumb is after that scroll. When marks share a row, the last one in the
+/// slice is drawn and clicked. The thumb covers the marks beneath it, and a press there drags the
+/// thumb.
+///
+/// Marks need a scroll view with `heights` or a `row_cache`. With a `lazy` cache, their positions
+/// are estimates until the items are drawn.
+///
+/// The slice must outlive the widget's use of it. The app updates the item indices when it inserts
+/// or removes items, also after `ScrollView.insertedBefore` and `ScrollView.removedBefore`.
+marks: []const Mark = &.{},
 /// The cell drawn for the vertical scroll thumb. Replace this to customize the scroll thumb. Must
 /// have a 1 column width.
 horizontal_scrollbar_thumb: vaxis.Cell = .{ .char = .{ .grapheme = "▃", .width = 1 } },
@@ -113,6 +125,14 @@ is_dragging_horizontal_thumb: bool = false,
 pub const Inset = struct {
     top: u16 = 0,
     bottom: u16 = 0,
+};
+
+pub const Mark = struct {
+    /// The index of the marked item among the loaded items of the scroll view. A mark past the last
+    /// item is ignored.
+    item: u32,
+    /// The cell drawn for the mark. Must have a 1 column width.
+    cell: vaxis.Cell,
 };
 
 pub fn widget(self: *ScrollBars) vxfw.Widget {
@@ -369,6 +389,13 @@ pub fn handleEvent(self: *ScrollBars, ctx: *vxfw.EventContext, event: vxfw.Event
                 mouse_row < self.trackHeight())
             {
                 ctx.consumeEvent();
+                if (self.markedItemAt(mouse_row)) |item| {
+                    scroll.top = item;
+                    scroll.vertical_offset = 0;
+                    scroll.pending_lines = 0;
+                    ctx.redraw = true;
+                    return;
+                }
                 if (mouse_row < self.vertical_thumb_top_row) {
                     if (scroll.top == 0 and scroll.vertical_offset == 0) return;
                     scroll.pending_lines -|= @intCast(page_rows);
@@ -411,6 +438,7 @@ fn trackHeight(self: *const ScrollBars) u16 {
 }
 
 const Rows = struct {
+    item_count: u32,
     track: u32,
     view: u32,
     before: u32,
@@ -419,13 +447,15 @@ const Rows = struct {
     thumb_height: u32,
 
     fn init(view: *const vxfw.ScrollView, size: vxfw.Size, track: u32) Rows {
-        const loaded = view.rowsBefore(view.itemCount(), size.width);
+        const item_count = view.itemCount();
+        const loaded = view.rowsBefore(item_count, size.width);
         const total = view.pending_before + loaded + view.pending_after;
         const thumb_height: u32 = if (total == 0)
             track
         else
             @intCast(@max(1, @as(u64, size.height) * track / total));
         return .{
+            .item_count = item_count,
             .track = track,
             .view = size.height,
             .before = view.pending_before,
@@ -450,6 +480,25 @@ const Rows = struct {
         return @intCast(@as(u64, thumb_top) * (self.total - self.view) / self.travel());
     }
 };
+
+/// The track row of a mark: the top of the thumb after a scroll to the marked item.
+fn markRow(self: *const ScrollBars, mark: Mark, rows: Rows) ?u32 {
+    if (mark.item >= rows.item_count) return null;
+    return rows.thumbTop(rows.before + self.scroll_view.rowsBefore(mark.item, self.last_view_size.width));
+}
+
+fn markedItemAt(self: *const ScrollBars, track_row: u32) ?u32 {
+    if (self.marks.len == 0 or !self.scroll_view.knowsRows()) return null;
+    const rows: Rows = .init(&self.scroll_view, self.last_view_size, self.trackHeight());
+    if (rows.view == 0 or rows.total <= rows.view) return null;
+    var i = self.marks.len;
+    while (i > 0) {
+        i -= 1;
+        const mark = self.marks[i];
+        if (self.markRow(mark, rows) == track_row) return mark.item;
+    }
+    return null;
+}
 
 /// Moves the view to the content at a dragged thumb position. Inside a pending extent, the view
 /// shows the nearest loaded rows and `demand.seek` holds the target.
@@ -597,9 +646,12 @@ pub fn draw(self: *ScrollBars, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surfa
     // 4. Draw the vertical scroll bar.
 
     if (self.draw_vertical_scrollbar) vertical: {
-        const thumb: Thumb = if (self.scroll_view.knowsRows()) rows: {
+        const known_rows: ?Rows = if (self.scroll_view.knowsRows())
+            .init(&self.scroll_view, scroll_view_surface.size, self.trackHeight())
+        else
+            null;
+        const thumb: Thumb = if (known_rows) |rows| rows: {
             const view = &self.scroll_view;
-            const rows: Rows = .init(view, scroll_view_surface.size, self.trackHeight());
             if (rows.view == 0 or rows.total <= rows.view) break :vertical;
             const offset: u32 = @intCast(@max(view.scroll.vertical_offset, 0));
             const above = rows.before + view.rowsBefore(view.scroll.top, scroll_view_surface.size.width) + offset;
@@ -622,6 +674,13 @@ pub fn draw(self: *ScrollBars, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surfa
                 .height = self.trackHeight(),
             },
         );
+
+        if (known_rows) |rows| {
+            for (self.marks) |mark| {
+                const row = self.markRow(mark, rows) orelse continue;
+                scroll_bar.writeCell(0, @intCast(row), mark.cell);
+            }
+        }
 
         const thumb_end_row = thumb_top + thumb_height;
         for (thumb_top..thumb_end_row) |row| {
@@ -1150,6 +1209,141 @@ test "ScrollBars with pending rows" {
     surface = try bars.draw(draw_ctx);
     try std.testing.expectEqual(0, surface.children[0].surface.size.height);
     try std.testing.expectEqual(0, bars.vertical_thumb_bottom_row);
+}
+
+test "ScrollBars marks" {
+    const TwoRows = struct {
+        fn rowsBefore(_: *const anyopaque, idx: u32, _: u16) u32 {
+            return idx * 2;
+        }
+
+        fn mark(item: u32, grapheme: []const u8) Mark {
+            return .{ .item = item, .cell = .{ .char = .{ .grapheme = grapheme, .width = 1 } } };
+        }
+
+        fn expectTrack(expected: *const [10]u8, surface: vxfw.Surface) !void {
+            try std.testing.expectEqual(2, surface.children.len);
+            var actual: [10]u8 = undefined;
+            for (&actual, 0..) |*char, row| {
+                const grapheme = surface.children[1].surface.readCell(0, row).char.grapheme;
+                char.* = if (std.mem.eql(u8, grapheme, " ")) '.' else grapheme[0];
+            }
+            try std.testing.expectEqualStrings(expected, &actual);
+        }
+
+        fn press(bars: *ScrollBars, row: i16) !void {
+            var ctx: vxfw.EventContext = .{ .io = std.testing.io, .alloc = std.testing.allocator, .cmds = .empty };
+            defer ctx.cmds.deinit(std.testing.allocator);
+            try bars.handleEvent(&ctx, .{ .mouse = .{
+                .col = 4,
+                .row = row,
+                .button = .left,
+                .type = .press,
+                .mods = .{},
+            } });
+            try std.testing.expect(ctx.consume_event);
+        }
+    };
+    const mark = TwoRows.mark;
+    const expectTrack = TwoRows.expectTrack;
+    const press = TwoRows.press;
+
+    const text: vxfw.Text = .{ .text = "a\nb" };
+    const items: [100]vxfw.Widget = @splat(text.widget());
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    vxfw.DrawContext.init(.unicode);
+    const draw_ctx: vxfw.DrawContext = .{
+        .arena = arena.allocator(),
+        .min = .{},
+        .max = .{ .width = 5, .height = 10 },
+        .now = .zero,
+        .cell_size = .{ .width = 10, .height = 20 },
+    };
+
+    // The thumb is one row high and moves over 9 rows as the content moves over 190. Item 100 is
+    // past the end.
+    const marks = [_]Mark{ mark(0, "a"), mark(48, "b"), mark(50, "c"), mark(70, "d"), mark(99, "e"), mark(100, "f") };
+    var bars: ScrollBars = .{
+        .scroll_view = .{
+            .children = .{ .slice = &items },
+            .heights = .{ .userdata = &items, .rowsBeforeFn = TwoRows.rowsBefore },
+        },
+        .draw_horizontal_scrollbar = false,
+        .vertical_scrollbar_thumb = .{ .char = .{ .grapheme = "#", .width = 1 } },
+        .marks = &marks,
+    };
+    try expectTrack("#...c.d..e", try bars.draw(draw_ctx));
+
+    // A click on a shared row scrolls to the last mark's item. The thumb moves onto the mark.
+    bars.scroll_view.scroll.vertical_offset = 1;
+    bars.scroll_view.scroll.pending_lines = 3;
+    try press(&bars, 4);
+    try std.testing.expectEqual(50, bars.scroll_view.scroll.top);
+    try std.testing.expectEqual(0, bars.scroll_view.scroll.vertical_offset);
+    try std.testing.expectEqual(0, bars.scroll_view.scroll.pending_lines);
+    try expectTrack("a...#.d..e", try bars.draw(draw_ctx));
+    try std.testing.expectEqual(50, bars.scroll_view.scroll.top);
+
+    // A press on the thumb starts a drag, also above a mark.
+    try press(&bars, 4);
+    try std.testing.expect(bars.is_dragging_vertical_thumb);
+    try std.testing.expectEqual(50, bars.scroll_view.scroll.top);
+    bars.endVerticalDrag();
+    bars.is_hovering_vertical_thumb = false;
+
+    // A click beside the marks moves one page.
+    try press(&bars, 5);
+    try std.testing.expectEqual(10, bars.scroll_view.scroll.pending_lines);
+    _ = try bars.draw(draw_ctx);
+    try std.testing.expectEqual(55, bars.scroll_view.scroll.top);
+
+    // A click on a mark in the last page shows the end of the content.
+    try press(&bars, 9);
+    try expectTrack("a...c.d..#", try bars.draw(draw_ctx));
+    try std.testing.expectEqual(95, bars.scroll_view.scroll.top);
+
+    // A click on a mark above the thumb also scrolls to its item.
+    try press(&bars, 4);
+    try std.testing.expectEqual(50, bars.scroll_view.scroll.top);
+    try std.testing.expectEqual(0, bars.scroll_view.scroll.pending_lines);
+
+    // The track ends above the horizontal bar.
+    bars.draw_horizontal_scrollbar = true;
+    const short_track = (try bars.draw(draw_ctx)).children[1].surface;
+    try std.testing.expectEqual(9, short_track.size.height);
+    try std.testing.expectEqualStrings("e", short_track.readCell(0, 8).char.grapheme);
+    try press(&bars, 8);
+    try std.testing.expectEqual(99, bars.scroll_view.scroll.top);
+    bars.draw_horizontal_scrollbar = false;
+
+    // Pending rows move the marks.
+    bars.scroll_view.scroll = .{ .top = 95 };
+    bars.scroll_view.pending_before = 200;
+    try expectTrack("....a.cd.#", try bars.draw(draw_ctx));
+    bars.scroll_view.pending_before = 0;
+
+    // Without row positions, there are no marks to draw or click.
+    bars.scroll_view.scroll = .{};
+    bars.scroll_view.heights = null;
+    bars.estimated_content_height = 200;
+    try expectTrack("#.........", try bars.draw(draw_ctx));
+    try press(&bars, 4);
+    try std.testing.expectEqual(0, bars.scroll_view.scroll.top);
+    try std.testing.expectEqual(10, bars.scroll_view.scroll.pending_lines);
+
+    var cache: ScrollView.RowCache = .init(std.testing.allocator);
+    defer cache.deinit();
+    cache.mode = .eager;
+    bars.scroll_view.scroll = .{};
+    bars.scroll_view.row_cache = &cache;
+    try expectTrack("#...c.d..e", try bars.draw(draw_ctx));
+
+    // Content that fits the view has no track.
+    bars.scroll_view.children = .{ .slice = items[0..5] };
+    const surface = try bars.draw(draw_ctx);
+    try std.testing.expectEqual(1, surface.children.len);
 }
 
 test "refAllDecls" {

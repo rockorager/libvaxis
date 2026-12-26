@@ -4,6 +4,10 @@ This file lists the notable changes in each release.
 
 ## [Unreleased]
 
+### Added
+
+- Add `ScrollBars.marks` to mark items on the vertical scroll bar's track.
+
 ## [0.6.0] - 2026-12-23
 
 The [release notes](https://github.com/rockorager/libvaxis/releases/tag/v0.6.0)
