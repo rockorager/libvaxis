@@ -15,6 +15,8 @@ This file lists the notable changes in each release.
 
 - Draw overlapping images in order when they are beneath text or their z-indexes
   are close together.
+- Stop the `Terminal` widget from panicking on a CSI parameter that does not fit
+  in its type, such as the `CSI 9999999 D` that neofetch sends.
 
 ## [0.6.0] - 2026-12-23
 
