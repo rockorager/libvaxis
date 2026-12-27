@@ -1,3 +1,5 @@
+const std = @import("std");
+
 /// Control bytes. See man 7 ascii
 pub const C0 = enum(u8) {
     NUL = 0x00,
@@ -104,7 +106,7 @@ pub fn ParamIterator(T: type) type {
                 const b = self.bytes[self.idx];
                 switch (b) {
                     0x30...0x39 => {
-                        val = (val * 10) + (b - 0x30);
+                        val = (val *| 10) +| (b - 0x30);
                         if (self.idx == self.bytes.len - 1) return val;
                     },
                     ':', ';' => {
@@ -131,4 +133,18 @@ pub fn ParamIterator(T: type) type {
             return i >= n;
         }
     };
+}
+
+test "ParamIterator saturates values that do not fit in T" {
+    // neofetch moves the cursor with `CSI 9999999 D`, which is larger than a u16
+    const csi: Csi = .{ .final = 'D', .params = "9999999" };
+    var iter = csi.iterator(u16);
+    try std.testing.expectEqual(@as(?u16, std.math.maxInt(u16)), iter.next());
+    try std.testing.expectEqual(@as(?u16, null), iter.next());
+
+    const sgr: Csi = .{ .final = 'm', .params = "300;7" };
+    var small = sgr.iterator(u8);
+    try std.testing.expectEqual(@as(?u8, std.math.maxInt(u8)), small.next());
+    try std.testing.expectEqual(@as(?u8, 7), small.next());
+    try std.testing.expectEqual(@as(?u8, null), small.next());
 }

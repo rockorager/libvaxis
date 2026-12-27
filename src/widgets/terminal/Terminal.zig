@@ -555,7 +555,7 @@ fn runParser(self: *Terminal) !void {
                             self.back_screen.width - 1;
                         self.back_screen.cursor.col = @min(
                             self.back_screen.cursor.col + max_end,
-                            self.back_screen.cursor.col + n,
+                            self.back_screen.cursor.col +| n,
                         );
                     },
                     // Repeat Previous Character

@@ -351,12 +351,12 @@ pub fn cursorRight(self: *Screen, n: u16) void {
     self.cursor.pending_wrap = false;
     if (self.withinScrollingRegion())
         self.cursor.col = @min(
-            self.cursor.col + n,
+            self.cursor.col +| n,
             self.scrolling_region.right,
         )
     else
         self.cursor.col = @min(
-            self.cursor.col + n,
+            self.cursor.col +| n,
             self.width - 1,
         );
 }
@@ -535,4 +535,22 @@ test "init cleans up allocation failures" {
         testInitAllocationFailures,
         .{},
     );
+}
+
+test "cursorRight saturates instead of overflowing" {
+    var screen: Screen = try .init(std.testing.allocator, 80, 24);
+    defer screen.deinit(std.testing.allocator);
+
+    screen.cursor.col = 1;
+    screen.cursorRight(std.math.maxInt(u16));
+    try std.testing.expectEqual(@as(u16, 79), screen.cursor.col);
+}
+
+test "sgr saturates parameters that do not fit in a u8" {
+    var screen: Screen = try .init(std.testing.allocator, 3, 2);
+    defer screen.deinit(std.testing.allocator);
+
+    // 300 does not fit in a u8, and the parameters after it are still applied
+    screen.sgr(.{ .final = 'm', .params = "300;1" });
+    try std.testing.expect(screen.cursor.style.bold);
 }
