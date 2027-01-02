@@ -389,6 +389,12 @@ test "a failed send sends the whole animation again" {
         .height = 1,
     });
     defer anim.deinit(&term.vx, testing.allocator);
+
+    // Compressed frames allocate, so the failing allocator can interrupt the
+    // send part way through
+    term.vx.markImagesMissing();
+    term.out.clearRetainingCapacity();
+    try anim.send(&term.vx, testing.allocator, tty, &test_frames, .{ .compress = true });
     const loaded = try testing.allocator.dupe(u8, term.out.written());
     defer testing.allocator.free(loaded);
 
@@ -397,7 +403,7 @@ test "a failed send sends the whole animation again" {
     while (true) : (failures += 1) {
         var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = failures });
         term.out.clearRetainingCapacity();
-        anim.send(&term.vx, failing.allocator(), tty, &test_frames, .{}) catch |err| {
+        anim.send(&term.vx, failing.allocator(), tty, &test_frames, .{ .compress = true }) catch |err| {
             try testing.expectEqual(error.OutOfMemory, err);
             try testing.expect(!term.vx.hasImage(anim.ids[0]));
             continue;

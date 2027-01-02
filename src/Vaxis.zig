@@ -1555,7 +1555,7 @@ fn takeImageId(self: *Vaxis) u32 {
 
 /// Transmit an image. For `.rgb` and `.rgba`, the data is `width` by `height`
 /// pixels with no padding between rows. The terminal decodes the image; vaxis
-/// does not. Allocates for base64 encoding and compression.
+/// does not. Allocates only to compress, when `compress` is set.
 pub fn transmit(
     self: *Vaxis,
     alloc: std.mem.Allocator,
@@ -1569,24 +1569,21 @@ pub fn transmit(
         return error.InvalidImageId;
 
     var t = self.transmission(opts);
-    const payload = try encodePayload(alloc, source, &t, opts.format, opts.width, opts.height, opts.compress);
-    defer payload.deinit(alloc);
-    return self.sendTransmission(tty, t, payload.encoded, opts);
+    const payload = try preparePayload(source, &t, opts.format, opts.width, opts.height, opts.compress);
+    return self.sendTransmission(alloc, tty, t, payload, opts);
 }
 
 const Payload = struct {
-    encoded: []const u8,
-    owned: bool,
-
-    fn deinit(self: Payload, alloc: std.mem.Allocator) void {
-        if (self.owned) alloc.free(self.encoded);
-    }
+    data: []const u8,
+    /// Whether `data` is already base64-encoded
+    base64: bool = false,
+    /// Whether `data` is raw bytes to compress before sending
+    compress: bool = false,
 };
 
-/// Checks the data's size, sets the transmission's medium and compression
-/// keys, and returns the data as base64
-fn encodePayload(
-    alloc: std.mem.Allocator,
+/// Checks the data's size and sets the transmission's medium and compression
+/// keys. The data stays in place and is encoded while it is written.
+fn preparePayload(
     source: TransmitSource,
     t: *kitty.Transmission,
     format: Image.TransmitFormat,
@@ -1596,7 +1593,7 @@ fn encodePayload(
 ) !Payload {
     if (compress and source != .bytes) return error.CompressionNeedsBytes;
     const raw: []const u8 = switch (source) {
-        .base64 => |encoded| return .{ .encoded = encoded, .owned = false },
+        .base64 => |encoded| return .{ .data = encoded, .base64 = true },
         .bytes => |bytes| blk: {
             if (format != .png) {
                 const bytes_per_pixel: usize = if (format == .rgb) 3 else 4;
@@ -1617,27 +1614,101 @@ fn encodePayload(
         },
     };
 
-    var compressed: std.Io.Writer.Allocating = .init(alloc);
-    defer compressed.deinit();
-    const data = if (compress) blk: {
-        t.compression = .zlib;
-        if (format == .png) t.size = std.math.cast(u32, raw.len) orelse return error.ImageTooLarge;
-        const history = try alloc.alloc(u8, std.compress.flate.max_window_len);
-        defer alloc.free(history);
-        // The compressor writes its header before the writer can grow
-        try compressed.ensureUnusedCapacity(64);
-        // Too large for the stack
-        const zlib = try alloc.create(std.compress.flate.Compress);
-        defer alloc.destroy(zlib);
-        zlib.* = try .init(&compressed.writer, history, .zlib, .default);
-        try zlib.writer.writeAll(raw);
-        try zlib.finish();
-        break :blk compressed.written();
-    } else raw;
+    if (!compress) return .{ .data = raw };
+    t.compression = .zlib;
+    if (format == .png) t.size = std.math.cast(u32, raw.len) orelse return error.ImageTooLarge;
+    return .{ .data = raw, .compress = true };
+}
 
-    const encoded = try alloc.alloc(u8, base64Encoder.calcSize(data.len));
-    _ = base64Encoder.encode(encoded, data);
-    return .{ .encoded = encoded, .owned = true };
+/// Compresses raw bytes into a streaming base64 chunk writer, through a small
+/// stack buffer, so the compressed payload is never held in memory whole.
+const CompressedPayload = struct {
+    chunks: kitty.Base64ChunkWriter,
+    sink: Sink,
+    /// Compressor output buffer, drained into the chunk writer. The compressor
+    /// requires more than 8 bytes.
+    buffer: [4096]u8 = undefined,
+    history: []u8,
+    zlib: *std.compress.flate.Compress,
+    alloc: std.mem.Allocator,
+
+    const Sink = struct {
+        writer: std.Io.Writer,
+        chunks: *kitty.Base64ChunkWriter,
+
+        fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+            const self: *Sink = @fieldParentPtr("writer", w);
+            const buffered = w.buffer[0..w.end];
+            try self.chunks.write(buffered);
+            w.end = 0;
+            var consumed: usize = 0;
+            for (data, 0..) |bytes, i| {
+                const times = if (i + 1 == data.len) splat else 1;
+                for (0..times) |_| {
+                    try self.chunks.write(bytes);
+                    consumed += bytes.len;
+                }
+            }
+            return consumed;
+        }
+    };
+
+    fn init(self: *CompressedPayload, alloc: std.mem.Allocator, cmd: kitty.Command, tty: *std.Io.Writer) !void {
+        self.alloc = alloc;
+        self.chunks = .init(cmd, tty);
+        self.sink = .{
+            .chunks = &self.chunks,
+            .writer = .{
+                .vtable = &.{ .drain = Sink.drain },
+                .buffer = &self.buffer,
+            },
+        };
+        self.history = try alloc.alloc(u8, std.compress.flate.max_window_len);
+        errdefer alloc.free(self.history);
+        // Too large for the stack
+        self.zlib = try alloc.create(std.compress.flate.Compress);
+        errdefer alloc.destroy(self.zlib);
+        self.zlib.* = try .init(&self.sink.writer, self.history, .zlib, .default);
+    }
+
+    fn deinit(self: *CompressedPayload) void {
+        self.alloc.destroy(self.zlib);
+        self.alloc.free(self.history);
+        self.* = undefined;
+    }
+
+    fn write(self: *CompressedPayload, raw: []const u8) !void {
+        try self.zlib.writer.writeAll(raw);
+        try self.zlib.finish();
+        try self.sink.writer.flush();
+        try self.chunks.finish();
+    }
+};
+
+fn writePayload(
+    self: *Vaxis,
+    alloc: ?std.mem.Allocator,
+    tty: *std.Io.Writer,
+    cmd: kitty.Command,
+    payload: Payload,
+    batch: bool,
+) !void {
+    var stream: CompressedPayload = undefined;
+    if (payload.compress) {
+        assert(alloc != null);
+        try stream.init(alloc.?, cmd, tty);
+    }
+    defer if (payload.compress) stream.deinit();
+
+    if (batch) try self.beginSync(tty);
+    if (payload.compress) {
+        try stream.write(payload.data);
+    } else if (payload.base64) {
+        try cmd.writeChunked(tty, payload.data);
+    } else {
+        try cmd.writeBase64Chunked(tty, payload.data);
+    }
+    if (!batch) try tty.flush();
 }
 
 pub const FrameOptions = struct {
@@ -1670,7 +1741,7 @@ pub const FrameOptions = struct {
 
 /// Adds an animation frame to an image, or changes one. Errors arrive as
 /// `graphics_reply` events. Check caps.kitty_graphics_features.animation
-/// first. Allocates for base64 encoding and compression.
+/// first. Allocates only to compress, when `compress` is set.
 pub fn addFrame(
     self: *Vaxis,
     alloc: std.mem.Allocator,
@@ -1695,8 +1766,7 @@ pub fn addFrame(
         .background = opts.background,
         .gap = opts.gap,
     };
-    const payload = try encodePayload(
-        alloc,
+    const payload = try preparePayload(
         source,
         &frame.transmission,
         opts.format,
@@ -1704,11 +1774,8 @@ pub fn addFrame(
         opts.height,
         opts.compress,
     );
-    defer payload.deinit(alloc);
     const cmd: kitty.Command = .{ .op = .{ .frame = frame }, .image_id = img.id, .quiet = .ok, .tmux = self.tmux };
-    if (opts.batch) try self.beginSync(tty);
-    try cmd.writeChunked(tty, payload.encoded);
-    if (!opts.batch) try tty.flush();
+    try self.writePayload(alloc, tty, cmd, payload, opts.batch);
 }
 
 pub const AnimationOptions = struct {
@@ -1777,16 +1844,15 @@ fn transmission(self: *const Vaxis, opts: TransmitOptions) kitty.Transmission {
 
 fn sendTransmission(
     self: *Vaxis,
+    alloc: ?std.mem.Allocator,
     tty: *std.Io.Writer,
     t: kitty.Transmission,
-    encoded: []const u8,
+    payload: Payload,
     opts: TransmitOptions,
 ) !Image {
-    if (opts.batch) try self.beginSync(tty);
     if (opts.number) |number| {
         const cmd: kitty.Command = .{ .op = .{ .transmit = t }, .image_number = number, .tmux = self.tmux };
-        try cmd.writeChunked(tty, encoded);
-        if (!opts.batch) try tty.flush();
+        try self.writePayload(alloc, tty, cmd, payload, opts.batch);
         return .{ .id = 0, .number = number, .width = opts.width, .height = opts.height };
     }
     const id = opts.id orelse self.takeImageId();
@@ -1796,8 +1862,7 @@ fn sendTransmission(
         .image_id = id,
         .quiet = opts.quiet,
     };
-    try cmd.writeChunked(tty, encoded);
-    if (!opts.batch) try tty.flush();
+    try self.writePayload(alloc, tty, cmd, payload, opts.batch);
     // The terminal deletes the placements of an image that is sent again
     if (opts.id != null) self.invalidateImage(id);
     self.image_tracker.markSent(id);
@@ -1857,7 +1922,7 @@ pub fn transmitPreEncodedImage(
 ) !Image {
     if (!self.caps.kitty_graphics) return error.NoGraphicsCapability;
     const opts: TransmitOptions = .{ .format = format, .width = width, .height = height };
-    return self.sendTransmission(tty, self.transmission(opts), bytes, opts);
+    return self.sendTransmission(null, tty, self.transmission(opts), .{ .data = bytes, .base64 = true }, opts);
 }
 
 /// Transmit an image: for `.png`, `bytes` is a PNG file, and for `.rgb` and
@@ -5897,4 +5962,118 @@ test "pushTitle and popTitle: save and restore the window title" {
     try vx.resetState(&counting.writer);
     try std.testing.expectEqual(1, counting.drains);
     try std.testing.expectEqual(3, std.mem.count(u8, writer.written(), "\x1b[23;2t"));
+}
+
+test "transmit and addFrame: streaming base64 matches full encoding" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.caps.kitty_graphics = true;
+    vx.next_img_id = 0x0100_0101;
+
+    const sizes = [_]usize{ 0, 1, 2, 3, 3071, 3072, 3073, 6144, 6145 };
+    var raw: [6145]u8 = undefined;
+    for (&raw, 0..) |*byte, i| byte.* = @truncate(i *% 31 +% 7);
+    const img: Image = .init(5, 1, 1);
+
+    // The old full-payload encoding, as the reference output
+    const Reference = struct {
+        fn encode(allocator: std.mem.Allocator, data: []const u8, compress: bool) ![]u8 {
+            var compressed: std.Io.Writer.Allocating = .init(allocator);
+            defer compressed.deinit();
+            const bytes = if (compress) blk: {
+                const history = try allocator.alloc(u8, std.compress.flate.max_window_len);
+                defer allocator.free(history);
+                try compressed.ensureUnusedCapacity(64);
+                const zlib = try allocator.create(std.compress.flate.Compress);
+                defer allocator.destroy(zlib);
+                zlib.* = try .init(&compressed.writer, history, .zlib, .default);
+                try zlib.writer.writeAll(data);
+                try zlib.finish();
+                break :blk compressed.written();
+            } else data;
+            const encoded = try allocator.alloc(u8, base64Encoder.calcSize(bytes.len));
+            _ = base64Encoder.encode(encoded, bytes);
+            return encoded;
+        }
+    };
+
+    for ([_]bool{ false, true }) |tmux| {
+        vx.tmux = tmux;
+        for ([_]bool{ false, true }) |compress| {
+            for (sizes) |size| {
+                const data = raw[0..size];
+                const encoded = try Reference.encode(alloc, data, compress);
+                defer alloc.free(encoded);
+
+                var expected: std.Io.Writer.Allocating = .init(alloc);
+                defer expected.deinit();
+                const transmit_cmd: kitty.Command = .{
+                    .op = .{ .transmit = .{
+                        .format = .png,
+                        .size = if (compress) @intCast(size) else null,
+                        .compression = if (compress) .zlib else null,
+                    } },
+                    .image_id = 0x0100_0101,
+                    .quiet = .ok,
+                    .tmux = tmux,
+                };
+                try transmit_cmd.writeChunked(&expected.writer, encoded);
+                writer.clearRetainingCapacity();
+                _ = try vx.transmit(alloc, &writer.writer, .{ .bytes = data }, .{
+                    .format = .png,
+                    .width = 1,
+                    .height = 1,
+                    .compress = compress,
+                    .id = 0x0100_0101,
+                });
+                try std.testing.expectEqualStrings(expected.written(), writer.written());
+
+                expected.clearRetainingCapacity();
+                const frame_cmd: kitty.Command = .{
+                    .op = .{ .frame = .{
+                        .transmission = .{
+                            .format = .png,
+                            .size = if (compress) @intCast(size) else null,
+                            .compression = if (compress) .zlib else null,
+                        },
+                        .gap = 40,
+                    } },
+                    .image_id = img.id,
+                    .quiet = .ok,
+                    .tmux = tmux,
+                };
+                try frame_cmd.writeChunked(&expected.writer, encoded);
+                writer.clearRetainingCapacity();
+                try vx.addFrame(alloc, &writer.writer, img, .{ .bytes = data }, .{
+                    .format = .png,
+                    .width = 1,
+                    .height = 1,
+                    .compress = compress,
+                    .gap = 40,
+                });
+                try std.testing.expectEqualStrings(expected.written(), writer.written());
+            }
+        }
+    }
+
+    // Uncompressed raw bytes are encoded while writing, with no heap allocation
+    var failing: std.testing.FailingAllocator = .init(alloc, .{ .fail_index = 0 });
+    writer.clearRetainingCapacity();
+    _ = try vx.transmit(failing.allocator(), &writer.writer, .{ .bytes = raw[0..3073] }, .{
+        .format = .png,
+        .width = 1,
+        .height = 1,
+        .id = 0x0100_0101,
+    });
+    writer.clearRetainingCapacity();
+    try vx.addFrame(failing.allocator(), &writer.writer, img, .{ .bytes = raw[0..3073] }, .{
+        .format = .png,
+        .width = 1,
+        .height = 1,
+    });
 }
