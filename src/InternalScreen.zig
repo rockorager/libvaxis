@@ -152,6 +152,11 @@ row_hashes_known: bool = false,
 placements: std.ArrayList(Placed) = .empty,
 /// Scratch for the placements of the next frame
 next_placements: std.ArrayList(Placed) = .empty,
+/// Scratch to match the placements of the next frame with those on screen: the first index in
+/// `placements` of each piece and of each image, and for each index the next one like it
+piece_heads: std.AutoHashMapUnmanaged(ImageList.Piece, usize) = .empty,
+image_heads: std.AutoHashMapUnmanaged(u32, usize) = .empty,
+placement_links: std.ArrayList(usize) = .empty,
 last_placement_id: u32 = 0,
 
 /// Whether a cell can have `skip` set

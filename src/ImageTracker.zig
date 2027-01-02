@@ -29,6 +29,8 @@ const Entry = struct {
 entries: std.array_hash_map.Auto(u32, Entry) = .empty,
 /// The last result of `missing`, with room for every entry
 missing_ids: std.ArrayList(u32) = .empty,
+/// How many entries are released
+released_count: usize = 0,
 
 pub fn deinit(self: *ImageTracker, alloc: Allocator) void {
     self.entries.deinit(alloc);
@@ -40,11 +42,13 @@ pub fn deinit(self: *ImageTracker, alloc: Allocator) void {
 pub fn release(self: *ImageTracker, id: u32) void {
     const entry = self.entries.getPtr(id) orelse return;
     if (!entry.in_terminal) return self.remove(id);
+    if (!entry.released) self.released_count += 1;
     entry.released = true;
 }
 
 /// A released image to free and `remove`
 pub fn nextReleased(self: *const ImageTracker) ?u32 {
+    if (self.released_count == 0) return null;
     for (self.entries.keys(), self.entries.values()) |id, entry| if (entry.released) return id;
     return null;
 }
@@ -56,11 +60,14 @@ pub fn ensureUnusedCapacity(self: *ImageTracker, alloc: Allocator) Allocator.Err
 }
 
 pub fn add(self: *ImageTracker, id: u32) void {
-    self.entries.putAssumeCapacity(id, .{});
+    const slot = self.entries.getOrPutAssumeCapacity(id);
+    if (slot.found_existing) self.released_count -= @intFromBool(slot.value_ptr.released);
+    slot.value_ptr.* = .{};
 }
 
 pub fn remove(self: *ImageTracker, id: u32) void {
-    _ = self.entries.swapRemove(id);
+    const removed = self.entries.fetchSwapRemove(id) orelse return;
+    self.released_count -= @intFromBool(removed.value.released);
 }
 
 pub fn has(self: *const ImageTracker, id: u32) bool {
@@ -98,7 +105,10 @@ pub fn missing(self: *ImageTracker, images: *const ImageList, cells: []const Cel
     if (self.entries.count() == 0) return &.{};
     for (self.entries.values()) |*entry| entry.shown = false;
     for (images.entries.items, 0..) |entry, i| {
-        if (images.isVisible(i, cells, width)) self.show(entry.img_id);
+        const tracked = self.entries.getPtr(entry.img_id) orelse continue;
+        if (tracked.shown or tracked.released or !images.isVisible(i, cells, width)) continue;
+        tracked.shown = true;
+        if (!tracked.sent and !tracked.gave_up) self.missing_ids.appendAssumeCapacity(entry.img_id);
     }
     for (self.entries.values()) |*entry| {
         if (entry.shown) continue;
@@ -106,13 +116,6 @@ pub fn missing(self: *ImageTracker, images: *const ImageList, cells: []const Cel
         entry.gave_up = false;
     }
     return self.missing_ids.items;
-}
-
-fn show(self: *ImageTracker, id: u32) void {
-    const entry = self.entries.getPtr(id) orelse return;
-    if (entry.shown or entry.released) return;
-    entry.shown = true;
-    if (!entry.sent and !entry.gave_up) self.missing_ids.appendAssumeCapacity(id);
 }
 
 /// Returns whether the reply reports an evicted image to send again
@@ -191,4 +194,27 @@ test "markAllMissing: every image is missing again" {
     try testing.expectEqualSlices(u32, &.{}, try missingOf(&tracker, &.{ 1, 2 }));
     tracker.markAllMissing();
     try testing.expectEqualSlices(u32, &.{ 1, 2 }, try missingOf(&tracker, &.{ 1, 2 }));
+}
+
+test "nextReleased: counts each released image once" {
+    var tracker: ImageTracker = .{};
+    defer tracker.deinit(testing.allocator);
+    for (1..4) |id| {
+        try tracker.ensureUnusedCapacity(testing.allocator);
+        tracker.add(@intCast(id));
+        tracker.markSent(@intCast(id));
+    }
+    try testing.expectEqual(null, tracker.nextReleased());
+    tracker.release(2);
+    tracker.release(2);
+    tracker.release(3);
+    try testing.expectEqual(2, tracker.released_count);
+    // A freed image is removed when released again
+    tracker.markFreed(3, 3);
+    tracker.release(3);
+    try testing.expectEqual(2, tracker.nextReleased());
+    tracker.remove(2);
+    tracker.remove(2);
+    try testing.expectEqual(null, tracker.nextReleased());
+    try testing.expectEqual(0, tracker.released_count);
 }

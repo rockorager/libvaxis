@@ -191,11 +191,34 @@ pieces: std.ArrayList(Piece) = .empty,
 placeholders: []u32 = &.{},
 /// The pieces that can still grow down, one per run of visible cells in the last row
 open: std.ArrayList(Area) = .empty,
+/// Scratch for `visibleParts`: the indexes in `open` of the runs of the previous and current row,
+/// by column
+above: std.ArrayList(usize) = .empty,
+below: std.ArrayList(usize) = .empty,
+/// Scratch for `separate`
+ranked: std.ArrayList(Ranked) = .empty,
+/// Scratch for `prune`: how many of the entries before each index are kept
+kept_before: std.ArrayList(u32) = .empty,
+
+/// An entry on screen, to be ordered by z-index
+const Ranked = struct {
+    z_index: i32,
+    index: usize,
+    area: Area,
+
+    fn lessThan(_: void, a: Ranked, b: Ranked) bool {
+        return a.z_index < b.z_index or (a.z_index == b.z_index and a.index < b.index);
+    }
+};
 
 pub fn deinit(self: *ImageList) void {
     self.entries.deinit(self.alloc);
     self.pieces.deinit(self.alloc);
     self.open.deinit(self.alloc);
+    self.above.deinit(self.alloc);
+    self.below.deinit(self.alloc);
+    self.ranked.deinit(self.alloc);
+    self.kept_before.deinit(self.alloc);
     self.alloc.free(self.hidden);
     self.alloc.free(self.erased);
     self.alloc.free(self.placeholders);
@@ -350,7 +373,7 @@ pub fn frame(
         any_placeholder = any_placeholder or entry.placeholder;
     }
     self.prune(cells, width);
-    self.separate();
+    try self.separate();
 
     if (any_placeholder) {
         if (self.placeholders.len == 0) self.placeholders = try self.alloc.alloc(u32, cells.len);
@@ -373,39 +396,73 @@ pub fn frame(
 
 /// Removes the entries that no cell shows
 pub fn prune(self: *ImageList, cells: []const Cell, width: usize) void {
-    var i = self.entries.items.len;
-    while (i > 0) {
-        i -= 1;
-        if (!self.isVisible(i, cells, width)) self.remove(i);
+    const len = self.entries.items.len;
+    if (len == 0) return;
+    // Without memory for the scratch, remove one entry at a time
+    self.kept_before.resize(self.alloc, len + 1) catch {
+        var i = len;
+        while (i > 0) {
+            i -= 1;
+            if (!self.isVisible(i, cells, width)) self.remove(i);
+        }
+        return;
+    };
+    // Removing later entries does not change what shows an earlier one, so every entry can be
+    // checked before any is removed
+    const kept_before = self.kept_before.items;
+    var kept: u32 = 0;
+    for (kept_before[0..len], 0..) |*before, i| {
+        before.* = kept;
+        kept += @intFromBool(self.isVisible(i, cells, width));
     }
+    kept_before[len] = kept;
+    if (kept == len) return;
+
+    for (0..len) |i| {
+        if (kept_before[i + 1] != kept_before[i]) self.entries.items[kept_before[i]] = self.entries.items[i];
+    }
+    self.entries.shrinkRetainingCapacity(kept);
+    for (self.hidden) |*count| count.* = kept_before[count.*];
+    for (self.erased) |*count| count.* = kept_before[count.*];
 }
 
 /// Separates the z-indexes of overlapping images, since terminals order images with equal z-indexes
 /// by id. Negative z-indexes go down, so that the images stay beneath text.
-fn separate(self: *ImageList) void {
+fn separate(self: *ImageList) Allocator.Error!void {
     const entries = self.entries.items;
-    for (entries) |*entry| entry.drawn_z = entry.z_index;
-    var changed = true;
-    while (changed) {
-        changed = false;
-        for (entries, 0..) |*later, i| {
-            for (entries[0..i]) |*earlier| {
-                if (earlier.placeholder != later.placeholder) continue;
-                if ((earlier.z_index < 0) != (later.z_index < 0)) continue;
-                const above, const below = if (earlier.z_index > later.z_index)
-                    .{ earlier, later }
-                else
-                    .{ later, earlier };
-                if (above.drawn_z > below.drawn_z) continue;
-                const area = above.area() orelse continue;
-                const other = below.area() orelse continue;
-                if (area.overlap(other) == null) continue;
-                const moved = if (above.z_index < 0) below else above;
-                const z = if (above.z_index < 0) above.drawn_z -| 1 else below.drawn_z +| 1;
-                if (moved.drawn_z == z) continue;
-                moved.drawn_z = z;
-                changed = true;
-            }
+    self.ranked.clearRetainingCapacity();
+    try self.ranked.ensureTotalCapacity(self.alloc, entries.len);
+    for (entries, 0..) |*entry, i| {
+        entry.drawn_z = entry.z_index;
+        const area = entry.area() orelse continue;
+        self.ranked.appendAssumeCapacity(.{ .z_index = entry.z_index, .index = i, .area = area });
+    }
+    // From bottom to top: by z-index, then in the order added
+    const ranked = self.ranked.items;
+    std.mem.sortUnstable(Ranked, ranked, {}, Ranked.lessThan);
+    var negative: usize = 0;
+    while (negative < ranked.len and ranked[negative].z_index < 0) negative += 1;
+
+    // Each image above 0 goes over the ones below it, whose z-indexes are final by then
+    for (negative..ranked.len) |i| {
+        const above = &entries[ranked[i].index];
+        for (ranked[negative..i]) |other| {
+            const below = &entries[other.index];
+            if (below.placeholder != above.placeholder) continue;
+            if (ranked[i].area.overlap(other.area) == null) continue;
+            above.drawn_z = @max(above.drawn_z, below.drawn_z +| 1);
+        }
+    }
+    // Each image beneath text goes under the ones above it, from the top down
+    var i = negative;
+    while (i > 0) {
+        i -= 1;
+        const below = &entries[ranked[i].index];
+        for (ranked[i + 1 .. negative]) |other| {
+            const above = &entries[other.index];
+            if (below.placeholder != above.placeholder) continue;
+            if (ranked[i].area.overlap(other.area) == null) continue;
+            below.drawn_z = @min(below.drawn_z, above.drawn_z -| 1);
         }
     }
 }
@@ -433,24 +490,54 @@ fn placePlaceholders(
 /// columns in consecutive rows are one rectangle. Valid until the next call.
 pub fn visibleParts(self: *ImageList, index: usize, cells: []const Cell, width: usize) Allocator.Error![]const Area {
     self.open.clearRetainingCapacity();
+    self.above.clearRetainingCapacity();
     const entry = &self.entries.items[index];
     const area = visibleArea(entry, cells.len, width) orelse return &.{};
+    const end = area.col + area.cols;
     for (area.row..area.row + area.rows) |row| {
-        const end = area.col + area.cols;
-        var col = area.col;
-        while (col < end) {
-            while (col < end and !self.shows(entry, index, cells, row * width + col)) col += 1;
-            const start = col;
-            while (col < end and self.shows(entry, index, cells, row * width + col)) col += 1;
-            if (col == start) break;
-            for (self.open.items) |*piece| {
-                if (piece.row + piece.rows != row or piece.col != start or piece.cols != col - start) continue;
-                piece.rows += 1;
-                break;
-            } else try self.open.append(self.alloc, .{ .row = row, .col = start, .rows = 1, .cols = col - start });
+        self.below.clearRetainingCapacity();
+        // The next run of `above` that can grow into this row
+        var next: usize = 0;
+        // Above text, only `hidden` matters, and most rows have nothing over them
+        if (entry.z_index >= 0 and allShown(self.hidden[row * width + area.col ..][0..area.cols], index)) {
+            try self.addRun(row, area.col, area.cols, &next);
+        } else {
+            var col = area.col;
+            // The cell that ends a run is hidden, so the increment skips it
+            while (col < end) : (col += 1) {
+                if (!self.shows(entry, index, cells, row * width + col)) continue;
+                const start = col;
+                col += 1;
+                while (col < end and self.shows(entry, index, cells, row * width + col)) col += 1;
+                try self.addRun(row, start, col - start, &next);
+            }
         }
+        std.mem.swap(std.ArrayList(usize), &self.above, &self.below);
     }
     return self.open.items;
+}
+
+fn allShown(hidden: []const u32, index: usize) bool {
+    var most: u32 = 0;
+    for (hidden) |count| most = @max(most, count);
+    return most <= index;
+}
+
+/// Grows the piece of the previous row with the same columns, or starts a new one. Runs of a row
+/// must be added from left to right.
+fn addRun(self: *ImageList, row: usize, col: usize, cols: usize, next: *usize) Allocator.Error!void {
+    const above = self.above.items;
+    const open = self.open.items;
+    while (next.* < above.len and open[above[next.*]].col < col) next.* += 1;
+    if (next.* < above.len) {
+        const piece = &open[above[next.*]];
+        if (piece.col == col and piece.cols == cols) {
+            piece.rows += 1;
+            return self.below.append(self.alloc, above[next.*]);
+        }
+    }
+    try self.below.append(self.alloc, open.len);
+    try self.open.append(self.alloc, .{ .row = row, .col = col, .rows = 1, .cols = cols });
 }
 
 const testing = std.testing;
@@ -642,5 +729,71 @@ test "copy: moves images with the cells over them" {
         try testing.expectEqual(w[0], p.col);
         try testing.expectEqual(w[1], p.cols);
         try testing.expectEqual(w[2], p.source.y);
+    }
+}
+
+test "frame: a chain of overlapping images beneath text" {
+    const cells: [40]Cell = @splat(.{});
+    var list = try testList(40);
+    defer list.deinit();
+    // Each image overlaps the next, and later ones are above
+    for (0..32) |i| try list.add(40, .{ .img_id = @intCast(i + 1), .col = @intCast(i), .cols = 2, .z_index = -1 });
+    _ = try list.frame(&cells, 40, false);
+    for (list.entries.items, 0..) |entry, i| try testing.expectEqual(@as(i32, @intCast(i)) - 32, entry.drawn_z);
+}
+
+test "frame: separated z-indexes saturate" {
+    const cells: [4]Cell = @splat(.{});
+    const min = std.math.minInt(i32);
+    const max = std.math.maxInt(i32);
+    const cases = [_]struct { z: []const i32, want: []const i32 }{
+        .{ .z = &.{ min, min, min + 1 }, .want = &.{ min, min, min + 1 } },
+        .{ .z = &.{ max, max - 1, max }, .want = &.{ max, max - 1, max } },
+    };
+    for (cases) |case| {
+        var list = try testList(4);
+        defer list.deinit();
+        for (case.z, 0..) |z, i| try list.add(4, .{ .img_id = @intCast(i + 1), .cols = 4, .z_index = z });
+        _ = try list.frame(&cells, 4, false);
+        for (case.want, list.entries.items) |want, entry| try testing.expectEqual(want, entry.drawn_z);
+    }
+}
+
+test "prune: removes the same entries and cells as removing one at a time" {
+    var prng: std.Random.DefaultPrng = .init(2);
+    const random = prng.random();
+    const width = 8;
+    var cells: [width * 6]Cell = @splat(.{});
+    for (&cells) |*cell| {
+        if (random.boolean()) cell.style.bg = .{ .index = 1 };
+    }
+    for (0..200) |_| {
+        var lists: [2]ImageList = .{ try testList(cells.len), try testList(cells.len) };
+        defer for (&lists) |*list| list.deinit();
+        for (1..9) |id| {
+            const entry: Entry = .{
+                .img_id = @intCast(id),
+                .row = random.intRangeAtMost(i32, -2, 6),
+                .col = random.intRangeAtMost(i32, -2, 8),
+                .cols = random.intRangeAtMost(u16, 1, 3),
+                .z_index = random.intRangeAtMost(i32, -1, 0),
+            };
+            const start = random.uintLessThan(usize, cells.len);
+            const end = random.intRangeAtMost(usize, start, cells.len);
+            const erase_cells = random.uintLessThan(u8, 4) == 0 and end - start < cells.len;
+            for (&lists) |*list| {
+                try list.add(cells.len, entry);
+                if (erase_cells) list.erase(start, end) else list.hide(start, end);
+            }
+        }
+        lists[0].prune(&cells, width);
+        var i = lists[1].entries.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (!lists[1].isVisible(i, &cells, width)) lists[1].remove(i);
+        }
+        try testing.expectEqualDeep(lists[1].entries.items, lists[0].entries.items);
+        try testing.expectEqualSlices(u32, lists[1].hidden, lists[0].hidden);
+        try testing.expectEqualSlices(u32, lists[1].erased, lists[0].erased);
     }
 }

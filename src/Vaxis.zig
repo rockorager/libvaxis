@@ -1921,16 +1921,39 @@ fn graphicsFormat(format: Image.TransmitFormat) kitty.Format {
 /// Gives each piece a placement id in `next_placements`. A piece keeps the id of its image on screen,
 /// so that the terminal moves or changes the placement instead of drawing a new one.
 fn assignPlacements(self: *Vaxis, pieces: []const ImageList.Piece) std.mem.Allocator.Error!void {
-    const last = self.screen_last.placements.items;
-    const next = &self.screen_last.next_placements;
+    const screen = &self.screen_last;
+    const arena = screen.arena.allocator();
+    const last = screen.placements.items;
+    const next = &screen.next_placements;
     next.clearRetainingCapacity();
-    try next.ensureTotalCapacity(self.screen_last.arena.allocator(), pieces.len);
+    try next.ensureTotalCapacity(arena, pieces.len);
+    // Reserve before marking any placement as kept
+    const count = std.math.cast(u32, last.len) orelse return error.OutOfMemory;
+    try screen.piece_heads.ensureTotalCapacity(arena, count);
+    try screen.image_heads.ensureTotalCapacity(arena, count);
+    try screen.placement_links.resize(arena, last.len);
+    const links = screen.placement_links.items;
+
+    // Most pieces are where they were, so the index is built only when one is not
+    var indexed = false;
     for (pieces, 0..) |piece, i| {
         const found = if (i < last.len and !last[i].kept and std.meta.eql(last[i].piece, piece))
             i
-        else for (last, 0..) |placed, n| {
-            if (!placed.kept and std.meta.eql(placed.piece, piece)) break n;
-        } else null;
+        else found: {
+            if (!indexed) {
+                indexed = true;
+                screen.piece_heads.clearRetainingCapacity();
+                var n = last.len;
+                while (n > 0) {
+                    n -= 1;
+                    if (last[n].kept) continue;
+                    const head = screen.piece_heads.getOrPutAssumeCapacity(last[n].piece);
+                    links[n] = if (head.found_existing) head.value_ptr.* else last.len;
+                    head.value_ptr.* = n;
+                }
+            }
+            break :found firstUnkept(last, links, screen.piece_heads.getPtr(piece));
+        };
         if (found) |n| {
             last[n].kept = true;
             next.appendAssumeCapacity(.{
@@ -1940,14 +1963,34 @@ fn assignPlacements(self: *Vaxis, pieces: []const ImageList.Piece) std.mem.Alloc
             });
         } else next.appendAssumeCapacity(.{ .piece = piece, .placement_id = 0, .stale = true });
     }
+    indexed = false;
     for (next.items) |*placed| {
         if (placed.placement_id != 0) continue;
-        placed.placement_id = for (last) |*old| {
-            if (old.kept or old.piece.img_id != placed.piece.img_id) continue;
-            old.kept = true;
-            break old.placement_id;
-        } else self.screen_last.nextPlacementId();
+        if (!indexed) {
+            indexed = true;
+            screen.image_heads.clearRetainingCapacity();
+            var n = last.len;
+            while (n > 0) {
+                n -= 1;
+                if (last[n].kept) continue;
+                const head = screen.image_heads.getOrPutAssumeCapacity(last[n].piece.img_id);
+                links[n] = if (head.found_existing) head.value_ptr.* else last.len;
+                head.value_ptr.* = n;
+            }
+        }
+        placed.placement_id = if (firstUnkept(last, links, screen.image_heads.getPtr(placed.piece.img_id))) |n| id: {
+            last[n].kept = true;
+            break :id last[n].placement_id;
+        } else screen.nextPlacementId();
     }
+}
+
+/// The first placement that is not kept in the chain that starts at `head`. Moves `head` there, as
+/// a kept placement stays kept.
+fn firstUnkept(last: []const InternalScreen.Placed, links: []const usize, head: ?*usize) ?usize {
+    const first = head orelse return null;
+    while (first.* < last.len and last[first.*].kept) first.* = links[first.*];
+    return if (first.* < last.len) first.* else null;
 }
 
 /// Moves the cursor. `from` is its row, and is updated.
@@ -1996,10 +2039,16 @@ fn nonZero(value: u16) ?u32 {
 /// The image ids and virtual placements one frame has sent. Once the table is
 /// full, new keys count as unsent every time.
 const SentGraphics = struct {
-    keys: [256]u64 = @splat(0),
+    /// Zeroed by the first `add`, since most frames send nothing
+    keys: [256]u64 = undefined,
+    empty: bool = true,
 
     /// Adds a nonzero key. Returns false if the frame already has it.
     fn add(self: *SentGraphics, key: u64) bool {
+        if (self.empty) {
+            @memset(&self.keys, 0);
+            self.empty = false;
+        }
         const start = std.hash.int(key) % self.keys.len;
         for (0..self.keys.len) |n| {
             const slot = &self.keys[(start + n) % self.keys.len];
@@ -3676,6 +3725,60 @@ test "render: wide scaled text covers twice its width" {
     // The fourth column is covered, the fifth is not
     try std.testing.expect(std.mem.find(u8, writer.written(), "x") == null);
     try std.testing.expect(std.mem.find(u8, writer.written(), "y") != null);
+}
+
+test "assignPlacements: moved, repeated and new pieces keep placement ids in order" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+
+    const piece = struct {
+        fn at(img_id: u32, col: u16) ImageList.Piece {
+            return .{
+                .img_id = img_id,
+                .row = 0,
+                .col = col,
+                .rows = 1,
+                .cols = 1,
+                .source = .{},
+                .sizing = .cells,
+                .offset_x = 0,
+                .offset_y = 0,
+                .z_index = 0,
+            };
+        }
+    }.at;
+    const frames = [_]struct { pieces: []const ImageList.Piece, ids: []const u32 }{
+        .{
+            .pieces = &.{ piece(1, 0), piece(1, 1), piece(2, 0), piece(1, 0), piece(1, 0) },
+            .ids = &.{ 1, 2, 3, 4, 5 },
+        },
+        // Equal pieces match in order, and the rest of an image's ids are reused in order
+        .{
+            .pieces = &.{ piece(1, 9), piece(1, 0), piece(1, 8), piece(2, 5), piece(2, 6), piece(1, 0) },
+            .ids = &.{ 2, 1, 5, 3, 6, 4 },
+        },
+        // A piece in its old position keeps that id, over an earlier equal one
+        .{ .pieces = &.{ piece(1, 7), piece(1, 0) }, .ids = &.{ 2, 1 } },
+    };
+    for (frames) |frame| {
+        try vx.assignPlacements(frame.pieces);
+        const next = vx.screen_last.next_placements.items;
+        try std.testing.expectEqual(frame.ids.len, next.len);
+        for (frame.ids, frame.pieces, next) |id, want, placed| {
+            try std.testing.expectEqual(id, placed.placement_id);
+            try std.testing.expectEqual(want, placed.piece);
+        }
+        std.mem.swap(
+            std.ArrayList(InternalScreen.Placed),
+            &vx.screen_last.placements,
+            &vx.screen_last.next_placements,
+        );
+    }
 }
 
 test "render: scaled text hides the images below it" {
