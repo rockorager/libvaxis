@@ -778,11 +778,25 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         try startRender.run(self, tty, &cursor_pos, &reposition, &started, &sync_active);
     }
 
-    const can_skip = !self.refresh and frame.placeholders.len == 0;
+    const can_skip = !self.refresh;
+    // The first placeholder cell at or after `i`. Those are left to the loop below.
+    var next_placeholder: usize = 0;
     var i: usize = 0;
     while (i < self.screen.buf.len) {
         if (can_skip) {
-            const unchanged = unchangedCells(self.screen_last.buf[i..], self.screen.buf[i..]);
+            var skip_end = self.screen.buf.len;
+            if (frame.placeholders.len > 0) {
+                if (next_placeholder <= i)
+                    next_placeholder = std.mem.findNonePos(u32, frame.placeholders, i, &.{0}) orelse skip_end;
+                skip_end = next_placeholder;
+            }
+            const unchanged = unchangedCells(
+                self.screen_last.buf[i..],
+                self.screen.buf[i..],
+                skip_end - i,
+                if (col < self.screen.width) col else 0,
+                self.screen.width,
+            );
             if (unchanged > 0) {
                 i += unchanged;
                 // `col` can be past the end of the row
@@ -912,156 +926,160 @@ pub fn render(self: *Vaxis, tty: *std.Io.Writer) !void {
         // something is different, so let's loop through everything and
         // find out what
 
-        // foreground
         // Placeholder colors hold image ids, so they are sent even with
         // NO_COLOR, and reset before the next cell
         if (self.caps.no_color and prev_virtual and !virtual)
             try tty.writeAll(ctlseqs.fg_reset ++ ctlseqs.ul_reset);
         prev_virtual = virtual;
-        if (self.caps.no_color and virtual or !self.caps.no_color and !Cell.Color.eql(cursor.fg, cell.style.fg)) {
-            switch (cell.style.fg) {
-                .default => try tty.writeAll(ctlseqs.fg_reset),
-                .index => |idx| {
-                    switch (idx) {
-                        0...7 => try tty.print(ctlseqs.fg_base, .{idx}),
-                        8...15 => try tty.print(ctlseqs.fg_bright, .{idx - 8}),
-                        else => {
-                            switch (self.sgr) {
-                                .standard => try tty.print(ctlseqs.fg_indexed, .{idx}),
-                                .legacy => try tty.print(ctlseqs.fg_indexed_legacy, .{idx}),
-                            }
-                        },
-                    }
-                },
-                .rgb => |rgb| {
-                    switch (self.sgr) {
-                        .standard => try tty.print(ctlseqs.fg_rgb, .{ rgb[0], rgb[1], rgb[2] }),
-                        .legacy => try tty.print(ctlseqs.fg_rgb_legacy, .{ rgb[0], rgb[1], rgb[2] }),
-                    }
-                },
+        // Most cells have the style of the cell before them. With NO_COLOR, placeholder
+        // colors are sent even then.
+        if (self.caps.no_color and virtual or !Style.eql(cursor, cell.style)) {
+            // foreground
+            if (self.caps.no_color and virtual or !self.caps.no_color and !Cell.Color.eql(cursor.fg, cell.style.fg)) {
+                switch (cell.style.fg) {
+                    .default => try tty.writeAll(ctlseqs.fg_reset),
+                    .index => |idx| {
+                        switch (idx) {
+                            0...7 => try tty.print(ctlseqs.fg_base, .{idx}),
+                            8...15 => try tty.print(ctlseqs.fg_bright, .{idx - 8}),
+                            else => {
+                                switch (self.sgr) {
+                                    .standard => try tty.print(ctlseqs.fg_indexed, .{idx}),
+                                    .legacy => try tty.print(ctlseqs.fg_indexed_legacy, .{idx}),
+                                }
+                            },
+                        }
+                    },
+                    .rgb => |rgb| {
+                        switch (self.sgr) {
+                            .standard => try tty.print(ctlseqs.fg_rgb, .{ rgb[0], rgb[1], rgb[2] }),
+                            .legacy => try tty.print(ctlseqs.fg_rgb_legacy, .{ rgb[0], rgb[1], rgb[2] }),
+                        }
+                    },
+                }
             }
-        }
-        // background
-        if (!self.caps.no_color and !Cell.Color.eql(cursor.bg, cell.style.bg)) {
-            switch (cell.style.bg) {
-                .default => try tty.writeAll(ctlseqs.bg_reset),
-                .index => |idx| {
-                    switch (idx) {
-                        0...7 => try tty.print(ctlseqs.bg_base, .{idx}),
-                        8...15 => try tty.print(ctlseqs.bg_bright, .{idx - 8}),
-                        else => {
-                            switch (self.sgr) {
-                                .standard => try tty.print(ctlseqs.bg_indexed, .{idx}),
-                                .legacy => try tty.print(ctlseqs.bg_indexed_legacy, .{idx}),
-                            }
-                        },
-                    }
-                },
-                .rgb => |rgb| {
-                    switch (self.sgr) {
-                        .standard => try tty.print(ctlseqs.bg_rgb, .{ rgb[0], rgb[1], rgb[2] }),
-                        .legacy => try tty.print(ctlseqs.bg_rgb_legacy, .{ rgb[0], rgb[1], rgb[2] }),
-                    }
-                },
+            // background
+            if (!self.caps.no_color and !Cell.Color.eql(cursor.bg, cell.style.bg)) {
+                switch (cell.style.bg) {
+                    .default => try tty.writeAll(ctlseqs.bg_reset),
+                    .index => |idx| {
+                        switch (idx) {
+                            0...7 => try tty.print(ctlseqs.bg_base, .{idx}),
+                            8...15 => try tty.print(ctlseqs.bg_bright, .{idx - 8}),
+                            else => {
+                                switch (self.sgr) {
+                                    .standard => try tty.print(ctlseqs.bg_indexed, .{idx}),
+                                    .legacy => try tty.print(ctlseqs.bg_indexed_legacy, .{idx}),
+                                }
+                            },
+                        }
+                    },
+                    .rgb => |rgb| {
+                        switch (self.sgr) {
+                            .standard => try tty.print(ctlseqs.bg_rgb, .{ rgb[0], rgb[1], rgb[2] }),
+                            .legacy => try tty.print(ctlseqs.bg_rgb_legacy, .{ rgb[0], rgb[1], rgb[2] }),
+                        }
+                    },
+                }
             }
-        }
-        // underline color
-        if (self.caps.no_color and virtual or !self.caps.no_color and !Cell.Color.eql(cursor.ul, cell.style.ul)) {
-            switch (cell.style.ul) {
-                .default => try tty.writeAll(ctlseqs.ul_reset),
-                .index => |idx| {
-                    switch (self.sgr) {
-                        .standard => try tty.print(ctlseqs.ul_indexed, .{idx}),
-                        .legacy => try tty.print(ctlseqs.ul_indexed_legacy, .{idx}),
-                    }
-                },
-                .rgb => |rgb| {
-                    if (self.enable_workarounds)
-                        try tty.print(ctlseqs.ul_rgb_conpty, .{ rgb[0], rgb[1], rgb[2] })
-                    else switch (self.sgr) {
-                        .standard => try tty.print(ctlseqs.ul_rgb, .{ rgb[0], rgb[1], rgb[2] }),
-                        .legacy => try tty.print(ctlseqs.ul_rgb_legacy, .{ rgb[0], rgb[1], rgb[2] }),
-                    }
-                },
+            // underline color
+            if (self.caps.no_color and virtual or !self.caps.no_color and !Cell.Color.eql(cursor.ul, cell.style.ul)) {
+                switch (cell.style.ul) {
+                    .default => try tty.writeAll(ctlseqs.ul_reset),
+                    .index => |idx| {
+                        switch (self.sgr) {
+                            .standard => try tty.print(ctlseqs.ul_indexed, .{idx}),
+                            .legacy => try tty.print(ctlseqs.ul_indexed_legacy, .{idx}),
+                        }
+                    },
+                    .rgb => |rgb| {
+                        if (self.enable_workarounds)
+                            try tty.print(ctlseqs.ul_rgb_conpty, .{ rgb[0], rgb[1], rgb[2] })
+                        else switch (self.sgr) {
+                            .standard => try tty.print(ctlseqs.ul_rgb, .{ rgb[0], rgb[1], rgb[2] }),
+                            .legacy => try tty.print(ctlseqs.ul_rgb_legacy, .{ rgb[0], rgb[1], rgb[2] }),
+                        }
+                    },
+                }
             }
-        }
-        // underline style
-        if (cursor.ul_style != cell.style.ul_style) {
-            const seq = switch (cell.style.ul_style) {
-                .off => ctlseqs.ul_off,
-                .single => ctlseqs.ul_single,
-                .double => ctlseqs.ul_double,
-                .curly => ctlseqs.ul_curly,
-                .dotted => ctlseqs.ul_dotted,
-                .dashed => ctlseqs.ul_dashed,
-            };
-            try tty.writeAll(seq);
-        }
-        // bold
-        if (cursor.bold != cell.style.bold) {
-            const seq = switch (cell.style.bold) {
-                true => ctlseqs.bold_set,
-                false => ctlseqs.bold_dim_reset,
-            };
-            try tty.writeAll(seq);
-            if (cell.style.dim) {
-                try tty.writeAll(ctlseqs.dim_set);
+            // underline style
+            if (cursor.ul_style != cell.style.ul_style) {
+                const seq = switch (cell.style.ul_style) {
+                    .off => ctlseqs.ul_off,
+                    .single => ctlseqs.ul_single,
+                    .double => ctlseqs.ul_double,
+                    .curly => ctlseqs.ul_curly,
+                    .dotted => ctlseqs.ul_dotted,
+                    .dashed => ctlseqs.ul_dashed,
+                };
+                try tty.writeAll(seq);
             }
-        }
-        // dim
-        if (cursor.dim != cell.style.dim) {
-            const seq = switch (cell.style.dim) {
-                true => ctlseqs.dim_set,
-                false => ctlseqs.bold_dim_reset,
-            };
-            try tty.writeAll(seq);
-            if (cell.style.bold) {
-                try tty.writeAll(ctlseqs.bold_set);
+            // bold
+            if (cursor.bold != cell.style.bold) {
+                const seq = switch (cell.style.bold) {
+                    true => ctlseqs.bold_set,
+                    false => ctlseqs.bold_dim_reset,
+                };
+                try tty.writeAll(seq);
+                if (cell.style.dim) {
+                    try tty.writeAll(ctlseqs.dim_set);
+                }
             }
-        }
-        // dim
-        if (cursor.italic != cell.style.italic) {
-            const seq = switch (cell.style.italic) {
-                true => ctlseqs.italic_set,
-                false => ctlseqs.italic_reset,
-            };
-            try tty.writeAll(seq);
-        }
-        // dim
-        if (cursor.blink != cell.style.blink) {
-            const seq = switch (cell.style.blink) {
-                true => ctlseqs.blink_set,
-                false => ctlseqs.blink_reset,
-            };
-            try tty.writeAll(seq);
-        }
-        // reverse
-        if (cursor.reverse != cell.style.reverse) {
-            const seq = switch (cell.style.reverse) {
-                true => ctlseqs.reverse_set,
-                false => ctlseqs.reverse_reset,
-            };
-            try tty.writeAll(seq);
-        }
-        // invisible
-        if (cursor.invisible != cell.style.invisible) {
-            const seq = switch (cell.style.invisible) {
-                true => ctlseqs.invisible_set,
-                false => ctlseqs.invisible_reset,
-            };
-            try tty.writeAll(seq);
-        }
-        // strikethrough
-        if (cursor.strikethrough != cell.style.strikethrough) {
-            const seq = switch (cell.style.strikethrough) {
-                true => ctlseqs.strikethrough_set,
-                false => ctlseqs.strikethrough_reset,
-            };
-            try tty.writeAll(seq);
+            // dim
+            if (cursor.dim != cell.style.dim) {
+                const seq = switch (cell.style.dim) {
+                    true => ctlseqs.dim_set,
+                    false => ctlseqs.bold_dim_reset,
+                };
+                try tty.writeAll(seq);
+                if (cell.style.bold) {
+                    try tty.writeAll(ctlseqs.bold_set);
+                }
+            }
+            // dim
+            if (cursor.italic != cell.style.italic) {
+                const seq = switch (cell.style.italic) {
+                    true => ctlseqs.italic_set,
+                    false => ctlseqs.italic_reset,
+                };
+                try tty.writeAll(seq);
+            }
+            // dim
+            if (cursor.blink != cell.style.blink) {
+                const seq = switch (cell.style.blink) {
+                    true => ctlseqs.blink_set,
+                    false => ctlseqs.blink_reset,
+                };
+                try tty.writeAll(seq);
+            }
+            // reverse
+            if (cursor.reverse != cell.style.reverse) {
+                const seq = switch (cell.style.reverse) {
+                    true => ctlseqs.reverse_set,
+                    false => ctlseqs.reverse_reset,
+                };
+                try tty.writeAll(seq);
+            }
+            // invisible
+            if (cursor.invisible != cell.style.invisible) {
+                const seq = switch (cell.style.invisible) {
+                    true => ctlseqs.invisible_set,
+                    false => ctlseqs.invisible_reset,
+                };
+                try tty.writeAll(seq);
+            }
+            // strikethrough
+            if (cursor.strikethrough != cell.style.strikethrough) {
+                const seq = switch (cell.style.strikethrough) {
+                    true => ctlseqs.strikethrough_set,
+                    false => ctlseqs.strikethrough_reset,
+                };
+                try tty.writeAll(seq);
+            }
         }
 
         // url
-        if (!std.mem.eql(u8, link.uri, cell.link.uri)) {
+        if ((link.uri.len > 0 or cell.link.uri.len > 0) and !std.mem.eql(u8, link.uri, cell.link.uri)) {
             var ps = cell.link.params;
             if (cell.link.uri.len == 0) {
                 // Empty out the params no matter what if we don't have
@@ -2094,19 +2112,47 @@ const Shift = struct {
     rows: i32,
 };
 
-/// Counts the cells at the start of `new` that need no drawing. Stops at wide and scaled cells,
-/// which affect the cells around them.
-fn unchangedCells(last: []const InternalScreen.InternalCell, new: []const Cell) usize {
-    for (last, new, 0..) |*last_cell, *cell, i| {
-        if (cell.char.width != 1 or
-            !cell.scale.eql(.{}) or
-            last_cell.skipped or
-            last_cell.skip or
-            last_cell.image_stale or
-            last_cell.virtualKey() != 0 or
-            !last_cell.eql(cell)) return i;
+/// Whether the last frame already shows `cell`, and it affects no other cell
+inline fn isUnchanged(last: *const InternalScreen.InternalCell, cell: *const Cell) bool {
+    const unscaled: u15 = @bitCast(Cell.Scale{});
+    // An image cell is drawn again, since its placement can change
+    return @as(u15, @bitCast(cell.scale)) == unscaled and
+        !last.skipped and
+        !last.skip and
+        last.image_id == 0 and
+        !last.image_stale and
+        // Render compares every cell on every frame, and a call here costs more than the compare
+        @call(.always_inline, InternalScreen.InternalCell.eql, .{ last, cell });
+}
+
+/// Counts the cells at the start of `new` that need no drawing, looking at the first `limit`. `col`
+/// is the column of the first one. Stops at scaled cells, which affect the cells around them. The
+/// count includes the cells a wide character covers, so it can be more than `limit`.
+fn unchangedCells(
+    last: []const InternalScreen.InternalCell,
+    new: []const Cell,
+    limit: usize,
+    col: usize,
+    columns: usize,
+) usize {
+    var i: usize = 0;
+    while (i < limit) {
+        // Most cells are one column wide. A loop of their own keeps its stride constant.
+        i += for (last[i..limit], new[i..limit], 0..) |*last_cell, *cell, n| {
+            if (cell.char.width != 1 or !isUnchanged(last_cell, cell)) break n;
+        } else return limit;
+        const width = new[i].char.width;
+        // A width of 0 has to be measured, which the caller does
+        if (width < 2 or !isUnchanged(&last[i], &new[i])) break;
+        // A wide character that crosses the end of a row moves the cells after it
+        if ((col + i) % columns + width > columns) break;
+        // Covered cells must already be marked, as drawing this cell would mark them
+        for (last[i + 1 .. @min(i + width, last.len)]) |*covered| {
+            if (!covered.skipped) return i;
+        }
+        i += width;
     }
-    return new.len;
+    return i;
 }
 
 /// Finds rows of the last frame that the new frame shows moved up or down, when scrolling the
@@ -2224,7 +2270,9 @@ fn lastRowHash(cells: []const InternalScreen.InternalCell) ?u64 {
 /// Without graphics, placeholder cells are spaces, since the terminal would
 /// show U+10EEEE as a missing glyph
 fn writeGrapheme(tty: *std.Io.Writer, cell: *const Cell, blank: bool) std.Io.Writer.Error!void {
-    try tty.writeAll(if (blank) " " else cell.char.grapheme);
+    const text = if (blank) " " else cell.char.grapheme;
+    // Most graphemes are one byte, which `writeByte` copies without a call
+    if (text.len == 1) try tty.writeByte(text[0]) else try tty.writeAll(text);
 }
 
 fn deletePlacement(tty: *std.Io.Writer, image_id: u32, placement_id: u32, tmux: bool) std.Io.Writer.Error!void {
@@ -3613,6 +3661,147 @@ test "render: skips unchanged cells after a wide character that crosses the end 
     win.writeCell(6, 1, .{ .char = .{ .grapheme = "Q" } });
     try vx.render(&writer.writer);
     try std.testing.expect(std.mem.find(u8, writer.written(), "\x1b[2;6HQ") != null);
+}
+
+/// Renders a frame and checks every byte of it
+fn expectFrame(vx: *Vaxis, writer: *std.Io.Writer.Allocating, expected: []const u8) !void {
+    writer.clearRetainingCapacity();
+    try vx.render(&writer.writer);
+    try std.testing.expectEqualStrings(expected, writer.written());
+}
+
+test "render: exact bytes for styled, wide, linked and refreshed cells with ConPTY" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.state.alt_screen = true;
+    vx.enable_workarounds = true;
+    try vx.resize(alloc, &writer.writer, .{ .rows = 3, .cols = 6, .x_pixel = 0, .y_pixel = 0 });
+
+    const win = vx.window();
+    const style: Style = .{ .fg = .{ .index = 1 }, .ul = .{ .rgb = .{ 1, 2, 3 } }, .ul_style = .curly, .bold = true };
+    win.writeCell(0, 0, .{ .char = .{ .grapheme = "a" }, .style = style });
+    win.writeCell(1, 0, .{ .char = .{ .grapheme = "b" }, .style = style });
+    win.writeCell(2, 0, .{ .char = .{ .grapheme = "中", .width = 2 } });
+    win.writeCell(4, 0, .{ .char = .{ .grapheme = "é" }, .link = .{ .uri = "https://example.com" } });
+    // Crosses the end of the row, so the next row is drawn one column to the left
+    win.writeCell(5, 1, .{ .char = .{ .grapheme = "界", .width = 2 } });
+    win.writeCell(3, 2, .{ .char = .{ .grapheme = "y" } });
+    try expectFrame(&vx, &writer, "\x1b[?25l\x1b[H\x1b[m\x1b[1;1H" ++
+        "\x1b[31m\x1b[58:2::1:2:3m\x1b[4:3m\x1b[1mab\x1b[39m\x1b[59m" ++
+        "\x1b[24m\x1b[22m中\x1b]8;;https://example.com\x1b\\é\x1b]8;;\x1b\\ \x1b[2;1H     界" ++
+        "\x1b[3;1H  y  \x1b[?2026l");
+    try expectFrame(&vx, &writer, "\x1b[?2026h\x1b[?25l\x1b[H\x1b[m\x1b[3;2H y\x1b[?2026l");
+
+    win.writeCell(5, 2, .{ .char = .{ .grapheme = "Q" }, .style = .{ .reverse = true } });
+    try expectFrame(&vx, &writer, "\x1b[?2026h\x1b[?25l\x1b[H\x1b[m\x1b[3;2H y\x1b[3;5H\x1b[7mQ\x1b[?2026l");
+
+    vx.queueRefresh();
+    try expectFrame(&vx, &writer, "\x1b[?2026h\x1b[?25l\x1b[H\x1b[m\x1b[1;1H" ++
+        "\x1b[31m\x1b[58:2::1:2:3m\x1b[4:3m\x1b[1mab" ++
+        "\x1b[39m\x1b[59m\x1b[24m\x1b[22m中\x1b]8;;https://example.com\x1b\\é\x1b]8;;\x1b\\ " ++
+        "\x1b[2;1H     界\x1b[3;1H  y \x1b[7mQ\x1b[?2026l");
+    try expectFrame(&vx, &writer, "\x1b[?2026h\x1b[?25l\x1b[H\x1b[m\x1b[3;2H y \x1b[7mQ\x1b[?2026l");
+
+    // A refresh keeps the last frame up to date
+    win.writeCell(1, 0, .{ .char = .{ .grapheme = "c" }, .style = style });
+    vx.queueRefresh();
+    try vx.render(&writer.writer);
+    try expectFrame(&vx, &writer, "\x1b[?2026h\x1b[?25l\x1b[H\x1b[m\x1b[3;2H y \x1b[7mQ\x1b[?2026l");
+    win.writeCell(1, 0, .{ .char = .{ .grapheme = "b" }, .style = style });
+    try expectFrame(&vx, &writer, "\x1b[?2026h\x1b[?25l\x1b[H\x1b[m\x1b[1;2H" ++
+        "\x1b[31m\x1b[58:2::1:2:3m\x1b[4:3m\x1b[1mb" ++
+        "\x1b[3;2H\x1b[39m\x1b[59m\x1b[24m\x1b[22m y \x1b[7mQ\x1b[?2026l");
+}
+
+test "render: exact bytes around placeholders in tmux with NO_COLOR" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.state.alt_screen = true;
+    vx.caps.kitty_graphics = true;
+    vx.caps.no_color = true;
+    vx.tmux = true;
+    try vx.resize(alloc, &writer.writer, .{ .rows = 2, .cols = 6, .x_pixel = 60, .y_pixel = 40 });
+
+    const win = vx.window();
+    win.fill(.{ .char = .{ .grapheme = "z" } });
+    const img: Image = .init(0x0102_0304, 10, 10);
+    try img.draw(win.child(.{ .x_off = 2 }), .{ .size = .{ .rows = 1, .cols = 2 } });
+    try expectFrame(&vx, &writer, "\x1b[?25l\x1b[H\x1b[m\x1b[1;1Hzz\x1bPtmux;\x1b" ++
+        "\x1b_Ga=p,i=16909060,p=8389122,r=1,c=2,U=1,q=1\x1b\x1b\\\x1b\\\x1b[38:2:2:3:4m" ++
+        "\x1b[58:2::128:2:2m\u{10eeee}\u{305}\u{305}\u{30d}\x1b[38:2:2:3:4m" ++
+        "\x1b[58:2::128:2:2m\u{10eeee}\u{305}\u{30d}\u{30d}\x1b[39m\x1b[59mzz\x1b[2;1Hzzzzzz" ++
+        "\x1b[?2026l");
+    try expectFrame(&vx, &writer, "");
+
+    // Unchanged cells on both sides of the image are skipped
+    win.writeCell(0, 0, .{ .char = .{ .grapheme = "A" } });
+    win.writeCell(5, 0, .{ .char = .{ .grapheme = "B" } });
+    try img.draw(win.child(.{ .x_off = 2 }), .{ .size = .{ .rows = 1, .cols = 2 } });
+    try expectFrame(&vx, &writer, "\x1b[?2026h\x1b[?25l\x1b[H\x1b[m\x1b[1;1HA\x1b[1;6HB\x1b[?2026l");
+
+    // The image is gone
+    win.writeCell(2, 0, .{ .char = .{ .grapheme = "C" } });
+    win.writeCell(3, 0, .{ .char = .{ .grapheme = "D" } });
+    try expectFrame(&vx, &writer, "\x1b[?2026h\x1b[?25l\x1b[H\x1b[m\x1b[1;3HCD\x1bPtmux;\x1b" ++
+        "\x1b_Ga=d,d=i,i=16909060,p=8389122,q=2\x1b\x1b\\\x1b\\\x1b[?2026l");
+}
+
+test "render: exact bytes for a scrolled frame" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.state.alt_screen = true;
+    try vx.resize(alloc, &writer.writer, .{ .rows = 6, .cols = 5, .x_pixel = 0, .y_pixel = 0 });
+
+    writeRows(&vx, &.{ "head", "one", "two", "three", "four", "five" });
+    try vx.render(&writer.writer);
+    writeRows(&vx, &.{ "head", "two", "three", "four", "five", "six" });
+    try expectFrame(&vx, &writer, "\x1b[?2026h\x1b[?25l\x1b[H\x1b[m\x1b[2;6r\x1b[1S\x1b[r\x1b[6;1Hsix\x1b[?2026l");
+    try expectFrame(&vx, &writer, "");
+}
+
+test "render: a refresh after a row-end wide character writes image cells again" {
+    const alloc = std.testing.allocator;
+    var env_map = try std.testing.environ.createMap(alloc);
+    defer env_map.deinit();
+    var vx: Vaxis = try .init(std.testing.io, alloc, &env_map, .{});
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    defer writer.deinit();
+    defer vx.deinit(alloc, &writer.writer);
+    vx.state.alt_screen = true;
+    vx.caps.kitty_graphics = true;
+    try vx.resize(alloc, &writer.writer, .{ .rows = 3, .cols = 4, .x_pixel = 40, .y_pixel = 60 });
+
+    // The wide character shifts the rows after it, so the last frame is stored one cell back
+    const win = vx.window();
+    win.writeCell(3, 0, .{ .char = .{ .grapheme = "中", .width = 2 } });
+    const img: Image = .init(0x0102_0304, 10, 10);
+    try img.draw(win.child(.{ .x_off = 1, .y_off = 1 }), .{
+        .placeholder = true,
+        .size = .{ .rows = 1, .cols = 2 },
+    });
+    // A second refresh has to leave the same last frame as the first, with the same image cells
+    var ids: [2][12]u32 = undefined;
+    for (&ids) |*frame_ids| {
+        vx.queueRefresh();
+        try vx.render(&writer.writer);
+        for (frame_ids, vx.screen_last.buf) |*id, *cell| id.* = cell.image_id;
+    }
+    try std.testing.expectEqualSlices(u32, &ids[0], &ids[1]);
 }
 
 test "render: sends the mouse shape by name" {
