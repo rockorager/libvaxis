@@ -105,7 +105,12 @@ pub fn draw(self: *Button, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
     const center: Center = .{ .child = text.widget() };
     const surf = try center.draw(ctx);
 
-    const button_surf: vxfw.Surface = try .initWithChildren(ctx.arena, self.widget(), surf.size, surf.children);
+    const button_surf: vxfw.Surface = .{
+        .size = surf.size,
+        .widget = self.widget(),
+        .buffer = try ctx.arena.alloc(vaxis.Cell, @as(usize, surf.size.width) * surf.size.height),
+        .children = surf.children,
+    };
     @memset(button_surf.buffer, .{ .style = style });
     return button_surf;
 }
@@ -212,6 +217,10 @@ test Button {
     // The label should be centered
     try std.testing.expectEqual(1, surface.children[0].origin.row);
     try std.testing.expectEqual(1, surface.children[0].origin.col);
+
+    // The whole button area has the button style
+    for (surface.buffer) |cell|
+        try std.testing.expectEqualDeep(vaxis.Cell{ .style = button.style.default }, cell);
 }
 
 test "refAllDecls" {

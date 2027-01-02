@@ -46,7 +46,12 @@ pub fn draw(self: *const Spinner, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Su
         .height = @max(1, ctx.min.height),
     };
 
-    var surface: vxfw.Surface = try .init(ctx.arena, self.widget(), size);
+    var surface: vxfw.Surface = .{
+        .size = size,
+        .widget = self.widget(),
+        .buffer = try ctx.arena.alloc(vaxis.Cell, @as(usize, size.width) * size.height),
+        .children = &.{},
+    };
     @memset(surface.buffer, .{ .style = self.style });
 
     if (!self.active or self.frames.len == 0) return surface;
@@ -103,6 +108,21 @@ test Spinner {
     }
     try std.testing.expectEqualStrings("◓", dots.grapheme(.fromNanoseconds(std.time.ns_per_s)));
     try std.testing.expectEqual(1000, dots.nextStep(.fromNanoseconds(std.time.ns_per_s)));
+
+    // The whole surface has the spinner style, including cells after the grapheme.
+    const style: vaxis.Style = .{ .fg = .{ .index = 2 }, .bold = true };
+    const styled: Spinner = .{ .style = style };
+    ctx.min = .{ .width = 3, .height = 2 };
+    const surface = try styled.widget().draw(ctx);
+    try std.testing.expectEqual(vxfw.Size{ .width = 3, .height = 2 }, surface.size);
+    for (surface.buffer, 0..) |cell, i| {
+        if (i == 0) {
+            try std.testing.expectEqualStrings(styled.grapheme(ctx.now), cell.char.grapheme);
+            try std.testing.expectEqualDeep(style, cell.style);
+        } else {
+            try std.testing.expectEqualDeep(vaxis.Cell{ .style = style }, cell);
+        }
+    }
 }
 
 test "refAllDecls" {

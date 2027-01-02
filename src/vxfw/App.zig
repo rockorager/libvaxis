@@ -9,6 +9,13 @@ const vxfw = @import("vxfw.zig");
 const EventLoop = vaxis.Loop(vxfw.Event);
 const Widget = vxfw.Widget;
 
+/// How much of the frame arena to keep allocated between frames. Reusing the
+/// blocks avoids returning them to the OS and faulting them back in on every
+/// layout, while keeping an oversized frame from staying resident. A 160x48
+/// ScrollView of RichText reaches about 3.3 MiB, so 8 MiB leaves headroom for
+/// larger terminals; a smaller screen retains only its own high water mark.
+const frame_arena_retain_limit: usize = 8 * 1024 * 1024;
+
 const App = @This();
 
 io: std.Io,
@@ -152,8 +159,8 @@ pub fn run(self: *App, widget: Widget, opts: Options) anyerror!void {
         // Check if we need a redraw
         if (!ctx.redraw) continue;
         ctx.redraw = false;
-        // Clear the arena.
-        _ = arena.reset(.free_all);
+        // Reuse the arena blocks between frames.
+        _ = arena.reset(.{ .retain_with_limit = frame_arena_retain_limit });
         // Assert that we have handled all commands
         assert(ctx.cmds.items.len == 0);
 
@@ -468,8 +475,8 @@ const FocusHandler = struct {
 
     /// Update the focus list
     fn update(self: *FocusHandler, allocator: Allocator, surface: vxfw.Surface) Allocator.Error!void {
-        // clear path
-        self.path_to_focused.clearAndFree(allocator);
+        // Clear the path, keeping its capacity for the next frame.
+        self.path_to_focused.clearRetainingCapacity();
 
         // Find the path to the focused widget. This builds a list that has the first element as the
         // focused widget, and walks backward to the root.
@@ -606,6 +613,60 @@ test "a focus request made while handling focus_in is applied" {
     try app.updateFocus(&ctx, &focus);
     try testing.expect(!ctx.redraw);
     try testing.expectEqual(@as(?Widget, null), app.wants_focus);
+}
+
+test "the frame arena keeps capacity between frames and stays bounded" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    _ = try alloc.alloc(u8, 1024);
+    const capacity = arena.queryCapacity();
+    try std.testing.expect(capacity >= 1024);
+    try std.testing.expect(arena.reset(.{ .retain_with_limit = frame_arena_retain_limit }));
+    try std.testing.expectEqual(capacity, arena.queryCapacity());
+
+    _ = try alloc.alloc(u8, frame_arena_retain_limit + 4096);
+    try std.testing.expect(arena.reset(.{ .retain_with_limit = frame_arena_retain_limit }));
+    try std.testing.expect(arena.queryCapacity() <= frame_arena_retain_limit);
+}
+
+test "FocusHandler update reuses its path capacity" {
+    const Node = struct {
+        const Self = @This();
+
+        marker: u8 = 0,
+
+        fn draw(_: *anyopaque, _: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
+            unreachable;
+        }
+
+        fn widget(self: *Self) Widget {
+            return .{ .userdata = self, .drawFn = draw };
+        }
+    };
+    var root: Node = .{ .marker = 1 };
+    var leaf: Node = .{ .marker = 2 };
+    var children = [_]vxfw.SubSurface{.{
+        .origin = .{ .row = 0, .col = 0 },
+        .surface = vxfw.Surface.empty(leaf.widget()),
+    }};
+    var surface: vxfw.Surface = .empty(root.widget());
+    surface.children = &children;
+
+    var handler: FocusHandler = .init(std.testing.allocator, root.widget());
+    defer handler.deinit(std.testing.allocator);
+    handler.focused_widget = leaf.widget();
+    try handler.update(std.testing.allocator, surface);
+    try std.testing.expectEqual(2, handler.path_to_focused.items.len);
+    const capacity = handler.path_to_focused.capacity;
+    try std.testing.expect(capacity >= 2);
+
+    // The next frame fits in the retained path, so it must not allocate.
+    var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .fail_index = 0 });
+    try handler.update(failing.allocator(), surface);
+    try std.testing.expectEqual(2, handler.path_to_focused.items.len);
+    try std.testing.expectEqual(capacity, handler.path_to_focused.capacity);
 }
 
 test "FocusHandler: a FlexColumn child below the last row keeps focus" {
