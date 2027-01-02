@@ -3,10 +3,14 @@
 //! comment starts with the protocol key it sets.
 
 const std = @import("std");
+const base64Encoder = std.base64.standard.Encoder;
 const Writer = std.Io.Writer;
 
 /// The most payload bytes one escape sequence carries
 pub const max_chunk_len = 4096;
+
+/// The most raw bytes whose base64 encoding fits in one chunk
+const raw_chunk_len = max_chunk_len / 4 * 3;
 
 /// a: what a command does
 pub const Action = enum(u8) {
@@ -509,16 +513,30 @@ pub const Command = struct {
 
         try self.writeSequence(w, true, payload[0..max_chunk_len]);
         // Later chunks carry only m and q, and a=f for frame data
-        const rest: Command = .{
-            .op = if (self.op == .frame) .{ .frame = .{} } else .{ .transmit = .{} },
-            .quiet = self.quiet,
-            .tmux = self.tmux,
-        };
+        const rest = self.continuation();
         var i: usize = max_chunk_len;
         while (i < payload.len) : (i += max_chunk_len) {
             const end = @min(i + max_chunk_len, payload.len);
             try rest.writeSequence(w, end < payload.len, payload[i..end]);
         }
+    }
+
+    /// Writes the command with `data` base64-encoded while it is written,
+    /// split into chunks of at most max_chunk_len bytes. The output is the
+    /// same as `writeChunked` with the base64 encoding of `data`, without
+    /// encoding or copying the whole payload first.
+    pub fn writeBase64Chunked(self: Command, w: *Writer, data: []const u8) Writer.Error!void {
+        var stream: Base64ChunkWriter = .init(self, w);
+        try stream.write(data);
+        try stream.finish();
+    }
+
+    fn continuation(self: Command) Command {
+        return .{
+            .op = if (self.op == .frame) .{ .frame = .{} } else .{ .transmit = .{} },
+            .quiet = self.quiet,
+            .tmux = self.tmux,
+        };
     }
 
     fn writeSequence(self: Command, w: *Writer, more: ?bool, payload: ?[]const u8) Writer.Error!void {
@@ -575,6 +593,55 @@ pub const Command = struct {
 
         if (self.quiet) |q| try k.int('q', @backingInt(q));
         if (more) |m| try k.int('m', @intFromBool(m));
+    }
+};
+
+/// Streams raw bytes as a command's base64 payload chunks through a stack
+/// buffer. Call `write` for each piece of raw data, then `finish` once.
+pub const Base64ChunkWriter = struct {
+    cmd: Command,
+    w: *Writer,
+    /// Raw bytes not written yet. A full chunk waits for the next byte, so
+    /// the last chunk knows whether it sets m.
+    buf: [raw_chunk_len]u8 = undefined,
+    len: usize = 0,
+    /// Whether the first chunk, which carries the command's keys, was written
+    started: bool = false,
+
+    pub fn init(cmd: Command, w: *Writer) Base64ChunkWriter {
+        return .{ .cmd = cmd, .w = w };
+    }
+
+    /// Writes raw bytes that extend the payload
+    pub fn write(self: *Base64ChunkWriter, data: []const u8) Writer.Error!void {
+        var rest = data;
+        while (rest.len > 0) {
+            if (self.len == raw_chunk_len) {
+                // Another byte follows, so the full chunk is not the last
+                try self.emit(true);
+                self.started = true;
+                self.len = 0;
+            }
+            const n = @min(raw_chunk_len - self.len, rest.len);
+            @memcpy(self.buf[self.len..][0..n], rest[0..n]);
+            self.len += n;
+            rest = rest[n..];
+        }
+    }
+
+    /// Writes the remaining bytes as the last chunk
+    pub fn finish(self: *Base64ChunkWriter) Writer.Error!void {
+        try self.emit(if (self.started) false else null);
+    }
+
+    fn emit(self: *Base64ChunkWriter, more: ?bool) Writer.Error!void {
+        var encoded_buf: [max_chunk_len]u8 = undefined;
+        const encoded = base64Encoder.encode(&encoded_buf, self.buf[0..self.len]);
+        if (!self.started) {
+            try self.cmd.writeSequence(self.w, more, encoded);
+            return;
+        }
+        try self.cmd.continuation().writeSequence(self.w, more, encoded);
     }
 };
 
@@ -1040,6 +1107,73 @@ test "writeChunked" {
         &.{ "a=f,f=32,i=3,z=40,q=1,m=1", "a=f,q=1,m=1", "a=f,q=1,m=0" },
         &.{ 4096, 4096, 1 },
     );
+}
+
+test "writeBase64Chunked: byte-identical to writeChunked" {
+    const sizes = [_]usize{ 0, 1, 2, 3, 3071, 3072, 3073, 6144, 6145 };
+    var raw: [6145]u8 = undefined;
+    for (&raw, 0..) |*byte, i| byte.* = @truncate(i *% 31 +% 7);
+
+    const commands = [_]Command{
+        .{ .op = .{ .transmit = .{ .format = .png } }, .image_id = 3, .quiet = .ok },
+        .{ .op = .{ .frame = .{ .transmission = .{ .format = .png }, .gap = 40 } }, .image_id = 3, .quiet = .ok },
+    };
+    for (commands) |base_cmd| {
+        for ([_]bool{ false, true }) |tmux| {
+            var cmd = base_cmd;
+            cmd.tmux = tmux;
+            for (sizes) |size| {
+                const data = raw[0..size];
+                var encoded_buf: [8196]u8 = undefined;
+                const encoded = encoded_buf[0..base64Encoder.calcSize(data.len)];
+                _ = base64Encoder.encode(encoded, data);
+
+                var expected_buf: [16 * 1024]u8 = undefined;
+                var expected: Writer = .fixed(&expected_buf);
+                try cmd.writeChunked(&expected, encoded);
+
+                var got_buf: [16 * 1024]u8 = undefined;
+                var got: Writer = .fixed(&got_buf);
+                try cmd.writeBase64Chunked(&got, data);
+
+                try testing.expectEqualStrings(expected.buffered(), got.buffered());
+            }
+        }
+    }
+}
+
+test "Base64ChunkWriter: incremental writes split at any point" {
+    const sizes = [_]usize{ 0, 1, 2, 3, 3071, 3072, 3073, 6144, 6145 };
+    const steps = [_]usize{ 1, 2, 7, 3065, 3071, 1, 3072, 3, 4096 };
+    var raw: [6145]u8 = undefined;
+    for (&raw, 0..) |*byte, i| byte.* = @truncate(i *% 29 +% 11);
+
+    const cmd: Command = .{
+        .op = .{ .frame = .{ .transmission = .{ .format = .rgba }, .gap = 20 } },
+        .image_id = 4,
+        .quiet = .all,
+        .tmux = true,
+    };
+    for (sizes) |size| {
+        const data = raw[0..size];
+        var expected_buf: [16 * 1024]u8 = undefined;
+        var expected: Writer = .fixed(&expected_buf);
+        try cmd.writeBase64Chunked(&expected, data);
+
+        var got_buf: [16 * 1024]u8 = undefined;
+        var got: Writer = .fixed(&got_buf);
+        var stream: Base64ChunkWriter = .init(cmd, &got);
+        var pos: usize = 0;
+        var step: usize = 0;
+        while (pos < data.len) : (step += 1) {
+            const n = @min(steps[step % steps.len], data.len - pos);
+            try stream.write(data[pos..][0..n]);
+            pos += n;
+        }
+        try stream.finish();
+
+        try testing.expectEqualStrings(expected.buffered(), got.buffered());
+    }
 }
 
 test "Reply.parse" {
