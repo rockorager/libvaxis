@@ -340,8 +340,13 @@ fn parsePaste(self: *Parser, input: []const u8) !Result {
     const is_marker = rest.len > 0 and std.mem.eql(u8, rest[0..len], ctlseqs.bp_end[0..len]);
 
     if (is_marker and rest.len >= ctlseqs.bp_end.len) {
-        try paste.text.appendSlice(paste.alloc, input[0..esc]);
-        const text = try paste.text.toOwnedSlice(paste.alloc);
+        // A paste that arrives whole needs only an exact copy.
+        const text = if (paste.text.items.len == 0)
+            try paste.alloc.dupe(u8, input[0..esc])
+        else blk: {
+            try paste.text.appendSlice(paste.alloc, input[0..esc]);
+            break :blk try paste.text.toOwnedSlice(paste.alloc);
+        };
         self.paste = null;
         return .{
             .event = .{ .paste = text },
@@ -373,29 +378,65 @@ fn parseOscStart(self: *Parser, input: []const u8, alloc: ?std.mem.Allocator) !R
     return .{ .event = null, .n = n };
 }
 
+const OscTerminator = union(enum) {
+    /// BEL at this index; the sequence is consumed through `i + 1`.
+    bel: usize,
+    /// ESC at this index followed by `\\`; consumed through `i + 2`.
+    st: usize,
+    /// Bare ESC not followed by `\\`: the malformed OSC ends before it.
+    bare_esc: usize,
+    /// ESC at this index at the end of the input: wait for the next byte.
+    trailing_esc: usize,
+    /// No BEL or ESC in the input.
+    none,
+};
+
+/// Locates the first BEL or ESC from `start` in a single forward pass, so the
+/// cost is bounded by this sequence, not by what follows it in the buffer. It
+/// checks 16 bytes at a time because a large OSC 52 reply has a long body.
+fn findOscTerminator(input: []const u8, start: usize) OscTerminator {
+    const Chunk = @Vector(16, u8);
+    var i = start;
+    const found: usize = found: {
+        while (i + 16 <= input.len) : (i += 16) {
+            const chunk: Chunk = input[i..][0..16].*;
+            const hits = (chunk == @as(Chunk, @splat(0x07))) | (chunk == @as(Chunk, @splat(0x1b)));
+            if (std.simd.firstTrue(hits)) |offset| break :found i + offset;
+        }
+        while (i < input.len) : (i += 1) {
+            if (input[i] == 0x07 or input[i] == 0x1b) break :found i;
+        }
+        return .none;
+    };
+    if (input[found] == 0x07) return .{ .bel = found };
+    if (found + 1 == input.len) return .{ .trailing_esc = found };
+    if (input[found + 1] == '\\') return .{ .st = found };
+    return .{ .bare_esc = found };
+}
+
 /// Collects the rest of an OSC sequence, and parses it once its terminator
 /// arrives.
 fn parseOscRest(self: *Parser, input: []const u8) !Result {
     std.debug.assert(input.len > 0);
     const osc = &self.osc.?;
-    const end: usize = for (input, 0..) |c, i| switch (c) {
-        0x07 => break i + 1,
-        0x1b => {
-            if (i + 1 == input.len) {
-                try self.collectOsc(input[0..i]);
-                return .{ .event = null, .n = i };
-            }
-            if (input[i + 1] == '\\') break i + 2;
+    const end: usize, const bel_terminated: bool = switch (findOscTerminator(input, 0)) {
+        .bel => |i| .{ i + 1, true },
+        .st => |i| .{ i + 2, false },
+        .bare_esc => |i| {
             // ESC not followed by \ ends the malformed OSC and begins a new
             // sequence.
             osc.bytes.deinit(osc.alloc);
             self.osc = null;
             return .{ .event = null, .n = i };
         },
-        else => {},
-    } else {
-        try self.collectOsc(input);
-        return .{ .event = null, .n = input.len };
+        .trailing_esc => |i| {
+            try self.collectOsc(input[0..i]);
+            return .{ .event = null, .n = i };
+        },
+        .none => {
+            try self.collectOsc(input);
+            return .{ .event = null, .n = input.len };
+        },
     };
 
     defer {
@@ -404,7 +445,7 @@ fn parseOscRest(self: *Parser, input: []const u8) !Result {
     }
     try self.collectOsc(input[0..end]);
     if (osc.dropped) return .{ .event = null, .n = end };
-    const result = try self.parseOsc(osc.bytes.items, osc.alloc);
+    const result = try self.parseOscComplete(osc.bytes.items, bel_terminated, osc.alloc);
     return .{ .event = result.event, .n = end };
 }
 
@@ -419,10 +460,11 @@ fn collectOsc(self: *Parser, bytes: []const u8) !void {
     try osc.bytes.appendSlice(osc.alloc, bytes);
 }
 
-/// Reads one packet of a clipboard read reply, and returns the event once the
-/// reply is complete. A packet is `key=value:key=value;payload`, and the
-/// payload and the mime and pw values are base64.
-fn parseClipboard(self: *Parser, body: []const u8, alloc: std.mem.Allocator) !?Event {
+/// Reads one OSC 5522 packet: `key=value:key=value;payload`, where the
+/// payload, mime and pw values are base64. Parses the metadata once for
+/// write replies, read replies and their DATA packets, and decodes DATA
+/// payloads straight into their destination item without a temporary copy.
+fn parseClipboard5522(self: *Parser, body: []const u8, paste_allocator: ?std.mem.Allocator) !?Event {
     const meta_end = std.mem.findScalar(u8, body, ';') orelse body.len;
     const payload = if (meta_end < body.len) body[meta_end + 1 ..] else "";
     var kind: []const u8 = "";
@@ -441,7 +483,24 @@ fn parseClipboard(self: *Parser, body: []const u8, alloc: std.mem.Allocator) !?E
         if (std.mem.eql(u8, key, "pw")) password = value;
         if (std.mem.eql(u8, key, "loc") and std.mem.eql(u8, value, "primary")) location = .primary;
     }
+
+    if (std.mem.eql(u8, kind, "write")) {
+        const statuses = [_]struct { []const u8, clipboard.WriteStatus }{
+            .{ "DONE", .done },
+            .{ "EPERM", .denied },
+            .{ "EBUSY", .busy },
+            .{ "ENOSYS", .unavailable },
+            .{ "EIO", .io },
+            .{ "EINVAL", .invalid },
+            .{ "EFBIG", .too_large },
+        };
+        for (statuses) |entry| {
+            if (std.mem.eql(u8, status, entry[0])) return .{ .clipboard_write = entry[1] };
+        }
+        return .{ .clipboard_write = .unknown };
+    }
     if (!std.mem.eql(u8, kind, "read")) return null;
+    const alloc = paste_allocator orelse return null;
 
     if (std.mem.eql(u8, status, "OK")) {
         self.endClipboardRead();
@@ -454,36 +513,67 @@ fn parseClipboard(self: *Parser, body: []const u8, alloc: std.mem.Allocator) !?E
         if (read.password == null) {
             if (password) |pw| read.password = decodeBase64(alloc, pw) catch null;
         }
-        const data = decodeBase64(alloc, payload) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => {
-                self.endClipboardRead();
-                return null;
-            },
+        const decoder = &std.base64.standard.Decoder;
+        // Check the decoded size before allocating. A malformed payload length
+        // abandons the read just as a failed decode does.
+        const data_len = decoder.calcSizeForSlice(payload) catch {
+            self.endClipboardRead();
+            return null;
         };
-        defer alloc.free(data);
-        const mime_name = decodeBase64(alloc, mime orelse "") catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => {
-                self.endClipboardRead();
-                return null;
-            },
-        };
-        read.size += data.len;
-        if (read.size > self.paste_limit) {
-            alloc.free(mime_name);
+        if (read.size > self.paste_limit or data_len > self.paste_limit - read.size) {
             const loc = read.location;
             self.endClipboardRead();
             return .{ .clipboard_error = .{ .location = loc, .status = .too_large } };
         }
+
+        // Small MIME names decode on the stack so repeating the same MIME
+        // across DATA packets stays allocation-free.
+        const mime_text = mime orelse "";
+        const mime_len = decoder.calcSizeForSlice(mime_text) catch {
+            self.endClipboardRead();
+            return null;
+        };
+        var stack_mime: [128]u8 = undefined;
+        var heap_mime: ?[]u8 = null;
+        defer if (heap_mime) |m| alloc.free(m);
+        const mime_slice: []const u8 = blk: {
+            if (mime_len <= stack_mime.len) {
+                const buf = stack_mime[0..mime_len];
+                decoder.decode(buf, mime_text) catch {
+                    self.endClipboardRead();
+                    return null;
+                };
+                break :blk buf;
+            }
+            const buf = try alloc.alloc(u8, mime_len);
+            heap_mime = buf;
+            decoder.decode(buf, mime_text) catch {
+                self.endClipboardRead();
+                return null;
+            };
+            break :blk buf;
+        };
         const items = read.items.items;
-        if (items.len > 0 and std.mem.eql(u8, items[items.len - 1].mime, mime_name)) {
-            alloc.free(mime_name);
-        } else {
-            errdefer alloc.free(mime_name);
-            try read.items.append(alloc, .{ .mime = mime_name });
+        const append_item = items.len == 0 or !std.mem.eql(u8, items[items.len - 1].mime, mime_slice);
+        if (append_item) {
+            const owned = heap_mime orelse try alloc.dupe(u8, mime_slice);
+            heap_mime = null;
+            read.items.append(alloc, .{ .mime = owned }) catch |err| {
+                alloc.free(owned);
+                return err;
+            };
         }
-        try read.items.items[read.items.items.len - 1].data.appendSlice(alloc, data);
+
+        // Decode directly into the item's buffer, growing it once.
+        const item = &read.items.items[read.items.items.len - 1];
+        const start = item.data.items.len;
+        try item.data.resize(alloc, start + data_len);
+        decoder.decode(item.data.items[start..][0..data_len], payload) catch {
+            item.data.items.len = start;
+            self.endClipboardRead();
+            return null;
+        };
+        read.size += data_len;
         return null;
     }
     if (std.mem.eql(u8, status, "DONE")) {
@@ -519,36 +609,6 @@ fn parseClipboard(self: *Parser, body: []const u8, alloc: std.mem.Allocator) !?E
     else
         .unknown;
     return .{ .clipboard_error = .{ .location = location, .status = status_kind } };
-}
-
-/// Returns the status of a clipboard write reply, or null when `body` is not
-/// one
-fn parseClipboardWrite(body: []const u8) ?clipboard.WriteStatus {
-    const meta_end = std.mem.findScalar(u8, body, ';') orelse body.len;
-    var is_write = false;
-    var status: []const u8 = "";
-    var pairs = std.mem.splitScalar(u8, body[0..meta_end], ':');
-    while (pairs.next()) |pair| {
-        const eq = std.mem.findScalar(u8, pair, '=') orelse continue;
-        const key = pair[0..eq];
-        const value = pair[eq + 1 ..];
-        if (std.mem.eql(u8, key, "type")) is_write = std.mem.eql(u8, value, "write");
-        if (std.mem.eql(u8, key, "status")) status = value;
-    }
-    if (!is_write) return null;
-    const statuses = [_]struct { []const u8, clipboard.WriteStatus }{
-        .{ "DONE", .done },
-        .{ "EPERM", .denied },
-        .{ "EBUSY", .busy },
-        .{ "ENOSYS", .unavailable },
-        .{ "EIO", .io },
-        .{ "EINVAL", .invalid },
-        .{ "EFBIG", .too_large },
-    };
-    for (statuses) |entry| {
-        if (std.mem.eql(u8, status, entry[0])) return entry[1];
-    }
-    return .unknown;
 }
 
 fn endClipboardRead(self: *Parser) void {
@@ -617,6 +677,15 @@ inline fn parseGround(input: []const u8) !Result {
     std.debug.assert(input.len > 0);
 
     const b = input[0];
+    // Printable ASCII is its own grapheme unless the next byte is non-ASCII:
+    // a combining mark, ZWJ or prepend character can still join it, so every
+    // other case keeps the UTF-8 and grapheme iterators.
+    if (b >= 0x20 and b <= 0x7e and (input.len == 1 or input[1] < 0x80)) {
+        return .{
+            .event = .{ .key_press = .{ .codepoint = b, .text = input[0..1] } },
+            .n = 1,
+        };
+    }
     var n: usize = 1;
     // ground state generates keypresses when parsing input. We
     // generally get ascii characters, but anything less than
@@ -641,7 +710,22 @@ inline fn parseGround(input: []const u8) !Result {
         0x7F => .{ .codepoint = Key.backspace },
         else => blk: {
             switch (utf8Start(input)) {
-                .whole => {},
+                .whole => |len| {
+                    // A single whole codepoint cannot combine with another:
+                    // skip the iterators when the input ends with it.
+                    if (input.len == len) {
+                        return .{
+                            .event = .{
+                                .key_press = .{
+                                    // ziglint-ignore: Z011 -- std has no replacement
+                                    .codepoint = std.unicode.utf8Decode(input[0..len]) catch unreachable,
+                                    .text = input[0..len],
+                                },
+                            },
+                            .n = len,
+                        };
+                    }
+                },
                 // Wait for the rest rather than emit a part of a character.
                 .partial => return .{ .event = null, .n = 0 },
                 .malformed => |len| {
@@ -867,38 +951,27 @@ fn parseOsc(self: *Parser, input: []const u8, paste_allocator: ?std.mem.Allocato
             .n = 0,
         };
     }
-    var bel_terminated: bool = false;
-    // end is the index of the terminating byte(s) (either the last byte of an
-    // ST or BEL)
-    const end: usize = blk: {
-        // Find the first terminator: BEL (0x07) or ST (ESC \), whichever comes
-        // first. A bare ESC that is not part of an ST begins a new sequence, so
-        // we must stop rather than consume into it.
-        var i: usize = 2;
-        while (i < input.len) : (i += 1) {
-            switch (input[i]) {
-                0x07 => {
-                    bel_terminated = true;
-                    break :blk i + 1;
-                },
-                0x1b => {
-                    if (i + 1 >= input.len) return .{ .event = null, .n = 0 };
-                    if (input[i + 1] == 0x5c) break :blk i + 2;
-                    // ESC not followed by \: the OSC was never terminated and a
-                    // new escape sequence has begun. Consume the malformed OSC
-                    // prefix and leave the ESC for the next parse call.
-                    return .{ .event = null, .n = i };
-                },
-                else => {},
-            }
-        }
-        // No terminator yet: wait for more input.
-        return .{ .event = null, .n = 0 };
-    };
+    switch (findOscTerminator(input, 2)) {
+        .bel => |i| return self.parseOscComplete(input[0 .. i + 1], true, paste_allocator),
+        .st => |i| return self.parseOscComplete(input[0 .. i + 2], false, paste_allocator),
+        // ESC not followed by \: the OSC was never terminated and a new
+        // escape sequence has begun. Consume the malformed OSC prefix and
+        // leave the ESC for the next parse call.
+        .bare_esc => |i| return .{ .event = null, .n = i },
+        // No terminator yet, or a trailing ESC that may still become ST.
+        .trailing_esc, .none => return .{ .event = null, .n = 0 },
+    }
+}
 
-    // The complete OSC sequence
-    const sequence = input[0..end];
-
+/// Parses a complete OSC sequence whose terminator is already known:
+/// `sequence` includes the BEL or ESC \ terminator.
+fn parseOscComplete(
+    self: *Parser,
+    sequence: []const u8,
+    bel_terminated: bool,
+    paste_allocator: ?std.mem.Allocator,
+) !Result {
+    if (sequence.len < 3) return .{ .event = null, .n = sequence.len };
     const null_event: Result = .{ .event = null, .n = sequence.len };
 
     // the end of the payload, exclusive of the terminator. Searches and
@@ -979,12 +1052,8 @@ fn parseOsc(self: *Parser, input: []const u8, paste_allocator: ?std.mem.Allocato
         },
         5522 => {
             const body = sequence[semicolon_idx + 1 .. payload_end];
-            if (parseClipboardWrite(body)) |status| {
-                return .{ .event = .{ .clipboard_write = status }, .n = sequence.len };
-            }
-            const alloc = paste_allocator orelse return null_event;
             return .{
-                .event = try self.parseClipboard(body, alloc),
+                .event = try self.parseClipboard5522(body, paste_allocator),
                 .n = sequence.len,
             };
         },
@@ -2940,4 +3009,315 @@ test "parse: unterminated dcs does not swallow the next sequence" {
     try testing.expectEqual(@as(?Event, null), result.event);
     const next = try parser.parse(input[8..], null);
     try testing.expectEqual(@as(?Event, .cap_kitty_keyboard), next.event);
+}
+
+/// The iterator-based ground path that the fast paths replace, kept in tests
+/// to compare their results against it.
+fn referenceGround(input: []const u8) !Result {
+    const b = input[0];
+    var n: usize = 1;
+    const key: Key = switch (b) {
+        0x00 => .{ .codepoint = '@', .mods = .{ .ctrl = true } },
+        0x08 => .{ .codepoint = Key.backspace },
+        0x09 => .{ .codepoint = Key.tab },
+        0x0A => .{ .codepoint = 'j', .mods = .{ .ctrl = true } },
+        0x0D => .{ .codepoint = Key.enter },
+        0x01...0x07,
+        0x0B...0x0C,
+        0x0E...0x1A,
+        => .{ .codepoint = b + 0x60, .mods = .{ .ctrl = true } },
+        0x1B => .{ .codepoint = Key.escape },
+        0x7F => .{ .codepoint = Key.backspace },
+        else => blk: {
+            switch (utf8Start(input)) {
+                .whole => {},
+                .partial => return .{ .event = null, .n = 0 },
+                .malformed => |len| {
+                    n = len;
+                    break :blk .{ .codepoint = 0xFFFD, .text = input[0..n] };
+                },
+            }
+            var iter = uucode.utf8.Iterator.init(input);
+            const first_cp = iter.next() orelse return error.InvalidUTF8;
+            n = std.unicode.utf8CodepointSequenceLength(first_cp) catch return error.InvalidUTF8;
+            var code = first_cp;
+            var grapheme_iter = uucode.grapheme.Iterator(uucode.utf8.Iterator).init(.init(input));
+            var grapheme_len: usize = 0;
+            var cp_count: usize = 0;
+            while (grapheme_iter.nextCodePoint()) |result| {
+                cp_count += 1;
+                if (result.is_break) {
+                    grapheme_len = grapheme_iter.i;
+                    break;
+                }
+            }
+            if (grapheme_len > 0) {
+                n = grapheme_len;
+                if (cp_count > 1) code = Key.multicodepoint;
+            }
+            break :blk .{ .codepoint = code, .text = input[0..n] };
+        },
+    };
+    return .{ .event = .{ .key_press = key }, .n = n };
+}
+
+fn expectGroundMatchesReference(input: []const u8) !void {
+    const got = try parseGround(input);
+    const want = try referenceGround(input);
+    try testing.expectEqual(want.n, got.n);
+    if (want.event == null) {
+        try testing.expect(got.event == null);
+        return;
+    }
+    const wk = want.event.?.key_press;
+    const gk = got.event.?.key_press;
+    try testing.expectEqual(wk.codepoint, gk.codepoint);
+    try testing.expectEqual(wk.mods, gk.mods);
+    try testing.expectEqual(wk.shifted_codepoint, gk.shifted_codepoint);
+    try testing.expectEqual(wk.base_layout_codepoint, gk.base_layout_codepoint);
+    if (wk.text) |want_text| {
+        try testing.expect(gk.text != null);
+        try testing.expectEqualStrings(want_text, gk.text.?);
+    } else try testing.expect(gk.text == null);
+}
+
+test "parse: ground fast paths agree with the iterator path" {
+    // Every single byte.
+    for (0..256) |b| {
+        const input = [1]u8{@intCast(b)};
+        try expectGroundMatchesReference(&input);
+    }
+    // Every lead byte with representative ASCII, control, continuation,
+    // combining and prepend followers covers the ASCII guard and malformed
+    // sequences.
+    const follow = [_]u8{
+        0x00, 0x07, 0x0a, 0x1b, 0x20, 'a',  0x7e, 0x7f, 0x80, 0xbf,
+        0xc2, 0xcc, 0xd8, 0xe2, 0xed, 0xf0, 0xff,
+    };
+    for (0..256) |lead| {
+        if (lead == 0x1b) continue;
+        for (follow) |second| {
+            const input = [2]u8{ @intCast(lead), second };
+            try expectGroundMatchesReference(&input);
+        }
+    }
+    // Full sequences: combining marks, prepend characters, emoji graphemes,
+    // malformed maximal subparts, partial reads and control keys.
+    const corpus = [_][]const u8{
+        "a",
+        "ab",
+        "a\xcc\x81",
+        "\xd8\x80a",
+        "\xd8\x80",
+        "\xd8\x80ab",
+        "e\xcc\x81x",
+        "\xf0\x9f\x99\x82",
+        "\xf0\x9f\x99\x82a",
+        "\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x9a\x80",
+        "\xf0\x9f\x87\xba\xf0\x9f\x87\xb8",
+        "\xf0\x9f\x91\x8b\xf0\x9f\x8f\xbf",
+        "\xe2\x9d\xa4\xef\xb8\x8e",
+        "1\xef\xb8\x8f\xe2\x83\xa3",
+        "\xc3\xa9",
+        "\xe4\xb8\xad",
+        "\xc3",
+        "\xe4",
+        "\xe4\xb8",
+        "\xf0\x9f",
+        "\xf0\x9f\x98",
+        "\xc3\r",
+        "\xe2\x82(",
+        "\xed\xa0\x80",
+        "\xff",
+        "\x80",
+        "a\x80",
+        "\x1c",
+        "\x1c\x1d",
+        "\x1b",
+        "\x00",
+        "\x01",
+        "\x0a",
+        "\x7f",
+        "\xe4\xb8\xadZ",
+        "a\xcc\x81b",
+    };
+    for (corpus) |input| try expectGroundMatchesReference(input);
+}
+
+test "parse: ground fast paths cover ascii, combining, prepend, emoji, malformed and partial" {
+    // Printable ASCII does not wait for or join a following ASCII byte.
+    for ([_][]const u8{ "a", "ab", " ~" }) |input| {
+        const result = try parseGround(input);
+        try testing.expectEqual(@as(usize, 1), result.n);
+        try testing.expectEqual(@as(u21, input[0]), result.event.?.key_press.codepoint);
+        try testing.expectEqualStrings(input[0..1], result.event.?.key_press.text.?);
+    }
+    // A combining mark joins the ASCII in front of it.
+    {
+        const result = try parseGround("a\xcc\x81");
+        try testing.expectEqual(@as(usize, 3), result.n);
+        try testing.expectEqual(Key.multicodepoint, result.event.?.key_press.codepoint);
+        try testing.expectEqualStrings("a\xcc\x81", result.event.?.key_press.text.?);
+    }
+    // A prepend character joins the following ASCII byte; alone it is a
+    // single codepoint.
+    {
+        const joined = try parseGround("\xd8\x80a");
+        try testing.expectEqual(@as(usize, 3), joined.n);
+        try testing.expectEqual(Key.multicodepoint, joined.event.?.key_press.codepoint);
+        try testing.expectEqualStrings("\xd8\x80a", joined.event.?.key_press.text.?);
+        const lone = try parseGround("\xd8\x80");
+        try testing.expectEqual(@as(usize, 2), lone.n);
+        try testing.expectEqual(@as(u21, 0x0600), lone.event.?.key_press.codepoint);
+        try testing.expectEqualStrings("\xd8\x80", lone.event.?.key_press.text.?);
+    }
+    // A single whole UTF-8 codepoint skips the iterators.
+    const singles = [_]struct { []const u8, u21 }{
+        .{ "\xc3\xa9", 0xe9 },
+        .{ "\xe4\xb8\xad", 0x4e2d },
+        .{ "\xf0\x9f\x99\x82", 0x1f642 },
+    };
+    for (singles) |entry| {
+        const result = try parseGround(entry[0]);
+        try testing.expectEqual(entry[0].len, result.n);
+        try testing.expectEqual(entry[1], result.event.?.key_press.codepoint);
+        try testing.expectEqualStrings(entry[0], result.event.?.key_press.text.?);
+    }
+    // Emoji sequences stay multi-codepoint graphemes.
+    for ([_][]const u8{ "👩‍🚀", "🇺🇸", "👋🏿", "❤️", "1️⃣" }) |input| {
+        const result = try parseGround(input);
+        try testing.expectEqual(input.len, result.n);
+        try testing.expectEqual(Key.multicodepoint, result.event.?.key_press.codepoint);
+        try testing.expectEqualStrings(input, result.event.?.key_press.text.?);
+    }
+    // Malformed input yields replacement text for its maximal subpart.
+    {
+        const result = try parseGround("\xc3\r");
+        try testing.expectEqual(@as(usize, 1), result.n);
+        try testing.expectEqual(@as(u21, 0xFFFD), result.event.?.key_press.codepoint);
+        try testing.expectEqualStrings("\xc3", result.event.?.key_press.text.?);
+    }
+    // A partial UTF-8 read waits for the rest.
+    for ([_][]const u8{ "\xe4", "\xe4\xb8", "\xf0\x9f", "\xf0\x9f\x98" }) |prefix| {
+        const result = try parseGround(prefix);
+        try testing.expectEqual(@as(usize, 0), result.n);
+        try testing.expectEqual(@as(?Event, null), result.event);
+    }
+}
+
+test "parse: osc 5522 data decodes directly into items" {
+    const alloc = testing.allocator_instance.allocator();
+    var parser: Parser = .{};
+    defer parser.deinit();
+    var events: [1]Event = undefined;
+
+    // Packets carry independently padded base64 chunks. Repeated MIME appends
+    // to the same item; a new MIME starts a second item.
+    const count = try parseAll(&parser, "\x1b]5522;type=read:status=OK:loc=primary\x1b\\" ++
+        "\x1b]5522;status=DATA:type=read:mime=dGV4dC9wbGFpbg==;YQ==\x1b\\" ++
+        "\x1b]5522;type=read:status=DATA:mime=dGV4dC9wbGFpbg==;YWI=\x1b\\" ++
+        "\x1b]5522;type=read:status=DATA:mime=dGV4dC9wbGFpbg==;YWJj\x1b\\" ++
+        "\x1b]5522;type=read:status=DATA:mime=dGV4dC9wbGFpbg==;YWJjZA==\x1b\\" ++
+        "\x1b]5522;type=read:status=DATA:mime=dGV4dC9odG1s;PGI+\x1b\\" ++
+        "\x1b]5522;type=read:status=DATA:mime=dGV4dC9odG1s;PC9iPg==\x1b\\" ++
+        "\x1b]5522;type=read:status=DONE\x1b\\", alloc, &events);
+    try testing.expectEqual(1, count);
+    const contents = events[0].clipboard;
+    defer contents.deinit(alloc);
+    try testing.expectEqual(.primary, contents.location);
+    try testing.expectEqual(2, contents.items.len);
+    try testing.expectEqualStrings("text/plain", contents.items[0].mime);
+    try testing.expectEqualStrings("aababcabcd", contents.get("text/plain").?);
+    try testing.expectEqualStrings("text/html", contents.items[1].mime);
+    try testing.expectEqualStrings("<b></b>", contents.get("text/html").?);
+}
+
+test "parse: osc 5522 malformed base64 abandons the read and recovers" {
+    const alloc = testing.allocator_instance.allocator();
+    var parser: Parser = .{};
+    defer parser.deinit();
+    var events: [1]Event = undefined;
+
+    // Invalid characters and invalid padding both abandon the read; the
+    // packets after the failure are consumed without an event.
+    for ([_][]const u8{ "!!!!", "abc", "YQ=" }) |bad| {
+        var input: std.ArrayList(u8) = .empty;
+        defer input.deinit(alloc);
+        try input.appendSlice(alloc, "\x1b]5522;type=read:status=OK\x1b\\" ++
+            "\x1b]5522;type=read:status=DATA:mime=dGV4dC9wbGFpbg==;YQ==\x1b\\" ++
+            "\x1b]5522;type=read:status=DATA:mime=dGV4dC9wbGFpbg==;");
+        try input.appendSlice(alloc, bad);
+        try input.appendSlice(alloc, "\x1b\\\x1b]5522;type=read:status=DONE\x1b\\");
+        try testing.expectEqual(0, try parseAll(&parser, input.items, alloc, &events));
+        try testing.expect(parser.clipboard_read == null);
+    }
+    // A malformed MIME name abandons the read the same way.
+    for ([_][]const u8{ "!!!!", "abc" }) |bad_mime| {
+        var input: std.ArrayList(u8) = .empty;
+        defer input.deinit(alloc);
+        try input.appendSlice(alloc, "\x1b]5522;type=read:status=OK\x1b\\" ++
+            "\x1b]5522;type=read:status=DATA:mime=");
+        try input.appendSlice(alloc, bad_mime);
+        try input.appendSlice(alloc, ";YQ==\x1b\\\x1b]5522;type=read:status=DONE\x1b\\");
+        try testing.expectEqual(0, try parseAll(&parser, input.items, alloc, &events));
+        try testing.expect(parser.clipboard_read == null);
+    }
+    // A new read parses normally after the failures.
+    const count = try parseAll(&parser, "\x1b]5522;type=read:status=OK\x1b\\" ++
+        "\x1b]5522;type=read:status=DATA:mime=dGV4dC9wbGFpbg==;cmVjb3ZlcmVk\x1b\\" ++
+        "\x1b]5522;type=read:status=DONE\x1b\\", alloc, &events);
+    try testing.expectEqual(1, count);
+    const contents = events[0].clipboard;
+    defer contents.deinit(alloc);
+    try testing.expectEqualStrings("recovered", contents.get("text/plain").?);
+}
+
+test "parse: osc 5522 paste_limit boundary and recovery" {
+    const alloc = testing.allocator_instance.allocator();
+    var parser: Parser = .{ .paste_limit = 4 };
+    defer parser.deinit();
+    var events: [1]Event = undefined;
+
+    // Data exactly at the limit is kept.
+    try testing.expectEqual(0, try parseAll(&parser, "\x1b]5522;type=read:status=OK\x1b\\" ++
+        "\x1b]5522;type=read:status=DATA:mime=dGV4dC9wbGFpbg==;YWJjZA==\x1b\\", alloc, &events));
+    // One more decoded byte is rejected with too_large before it is decoded.
+    const over_limit = "\x1b]5522;type=read:status=DATA:mime=dGV4dC9wbGFpbg==;ZQ==\x1b\\";
+    try testing.expectEqual(1, try parseAll(&parser, over_limit, alloc, &events));
+    try testing.expectEqual(clipboard.Error.Status.too_large, events[0].clipboard_error.status);
+    try testing.expect(parser.clipboard_read == null);
+
+    // A fresh reply works after the error.
+    try testing.expectEqual(1, try parseAll(&parser, "\x1b]5522;type=read:status=OK\x1b\\" ++
+        "\x1b]5522;type=read:status=DATA:mime=dGV4dC9wbGFpbg==;b2s=\x1b\\" ++
+        "\x1b]5522;type=read:status=DONE\x1b\\", alloc, &events));
+    const contents = events[0].clipboard;
+    defer contents.deinit(alloc);
+    try testing.expectEqualStrings("ok", contents.get("text/plain").?);
+}
+
+test "parse: osc terminator is the first BEL or ESC at any offset" {
+    const Tag = std.meta.Tag(OscTerminator);
+    const cases = [_]struct { []const u8, Tag }{
+        .{ "\x07\x1b\\", .bel },
+        .{ "\x1b\\\x07", .st },
+        .{ "\x1bx\x07", .bare_esc },
+        .{ "\x1b", .trailing_esc },
+        .{ "", .none },
+    };
+    // Offsets on both sides of the 16-byte chunk boundaries.
+    var buf: [64]u8 = undefined;
+    for (0..48) |offset| {
+        for (cases) |case| {
+            const tail, const tag = case;
+            @memset(buf[0..offset], 'a');
+            @memcpy(buf[offset..][0..tail.len], tail);
+            const got = findOscTerminator(buf[0 .. offset + tail.len], 0);
+            try testing.expectEqual(tag, std.meta.activeTag(got));
+            switch (got) {
+                .bel, .st, .bare_esc, .trailing_esc => |i| try testing.expectEqual(offset, i),
+                .none => {},
+            }
+        }
+    }
 }
