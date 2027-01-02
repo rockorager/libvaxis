@@ -82,6 +82,9 @@ scroll_offset: usize = 0,
 back_mutex: std.Io.Mutex = .init,
 // dirty is protected by back_mutex. Only access this field when you hold that mutex
 dirty: bool = false,
+/// Whether a `.redraw` event has been queued since the last `draw`. Atomic
+/// because `draw` also writes it when it can't get back_mutex
+redraw_queued: std.atomic.Value(bool) = .init(false),
 
 should_quit: bool = false,
 
@@ -246,12 +249,18 @@ pub fn resize(self: *Terminal, ws: Winsize) !void {
 pub fn draw(self: *Terminal, allocator: std.mem.Allocator, win: vaxis.Window) !void {
     if (self.back_mutex.tryLock()) {
         defer self.back_mutex.unlock(self.io);
+        self.redraw_queued.store(false, .release);
         // We keep this as a separate condition so we don't deadlock by obtaining the lock but not
         // having sync
-        if (!self.mode.sync) {
+        if (!self.mode.sync and self.dirty) {
             try self.back_screen.copyTo(allocator, &self.front_screen);
             self.dirty = false;
         }
+    } else {
+        // The read thread holds the lock, so ask to be drawn again. Otherwise its
+        // latest changes may never be announced
+        const queued = self.event_queue.tryPush(.redraw) catch false;
+        self.redraw_queued.store(queued, .release);
     }
 
     var row: u16 = 0;
@@ -319,35 +328,40 @@ fn reader(self: *const Terminal, buf: []u8) std.Io.File.Reader {
 
 /// process the output from the command on the pty
 fn run(self: *Terminal) void {
+    var reader_buf: [4096]u8 = undefined;
+    var reader_ = self.reader(&reader_buf);
     // ziglint-ignore: Z026 -- the read thread ends when the pty closes
-    self.runParser() catch {};
+    self.runParser(&reader_.interface) catch {};
 }
 
-fn runParser(self: *Terminal) !void {
+fn runParser(self: *Terminal, input: *std.Io.Reader) !void {
     var parser: Parser = .{
         .gpa = self.allocator,
     };
     defer parser.buf.deinit(self.allocator);
 
-    var reader_buf: [4096]u8 = undefined;
-    var reader_ = self.reader(&reader_buf);
-
     while (!self.should_quit) {
-        const event = try parser.parseReader(&reader_.interface);
+        const event = try parser.parseReader(input);
         try self.back_mutex.lock(self.io);
         defer self.back_mutex.unlock(self.io);
 
-        if (!self.dirty and try self.event_queue.tryPush(.redraw))
-            self.dirty = true;
+        self.dirty = true;
+        // A full queue drops the event, so try again on the next change
+        if (!self.redraw_queued.load(.acquire))
+            self.redraw_queued.store(try self.event_queue.tryPush(.redraw), .release);
 
         switch (event) {
             .print => |str| {
-                var iter = vaxis.unicode.graphemeIterator(str);
-                while (iter.next()) |grapheme| {
-                    const gr = grapheme.bytes(str);
-                    // TODO: use actual instead of .unicode
-                    const w = vaxis.gwidth.gwidth(gr, .unicode);
-                    try self.back_screen.print(gr, @truncate(w), self.mode.autowrap);
+                if (isPrintableAscii(str)) {
+                    try self.back_screen.printAscii(str, self.mode.autowrap);
+                } else {
+                    var iter = vaxis.unicode.graphemeIterator(str);
+                    while (iter.next()) |grapheme| {
+                        const gr = grapheme.bytes(str);
+                        // TODO: use actual instead of .unicode
+                        const w = vaxis.gwidth.gwidth(gr, .unicode);
+                        try self.back_screen.print(gr, @truncate(w), self.mode.autowrap);
+                    }
                 }
             },
             .c0 => |b| try self.handleC0(b),
@@ -777,6 +791,13 @@ fn runParser(self: *Terminal) !void {
     }
 }
 
+fn isPrintableAscii(str: []const u8) bool {
+    for (str) |b| {
+        if (b < 0x20 or b > 0x7e) return false;
+    }
+    return true;
+}
+
 inline fn handleC0(self: *Terminal, b: ansi.C0) !void {
     switch (b) {
         .NUL, .SOH, .STX => {},
@@ -842,6 +863,7 @@ pub fn setMode(self: *Terminal, mode: u16, val: bool) void {
             while (i < self.back_screen.buf.len) : (i += 1) {
                 self.back_screen.buf[i].dirty = true;
             }
+            self.dirty = true;
         },
         2026 => self.mode.sync = val,
         else => return,
@@ -891,4 +913,70 @@ pub fn horizontalBackTab(self: *Terminal, n: usize) void {
 
     // Move left the delta
     self.back_screen.cursorLeft(final - col);
+}
+
+fn expectScreenText(screen: *vaxis.Screen, expected: []const u8) !void {
+    for (expected, 0..) |byte, col| {
+        const cell = screen.readCell(@intCast(col), 0) orelse return error.TestExpectedCell;
+        try std.testing.expectEqualStrings(&.{byte}, cell.char.grapheme);
+    }
+}
+
+test "redraw is announced after a full queue and a contended draw" {
+    switch (builtin.os.tag) {
+        .linux, .macos => {},
+        else => return error.SkipZigTest,
+    }
+    const io = std.testing.io;
+    const alloc = std.testing.allocator;
+    const winsize: Winsize = .{ .rows = 2, .cols = 16, .x_pixel = 0, .y_pixel = 0 };
+
+    var env: std.process.Environ.Map = .init(alloc);
+    defer env.deinit();
+    var write_buf: [64]u8 = undefined;
+    var term: Terminal = try .init(io, alloc, &.{"/bin/true"}, &env, .{ .winsize = winsize }, &write_buf);
+    defer term.deinit();
+    term.back_screen = &term.back_screen_pri;
+
+    var screen: vaxis.Screen = try .init(alloc, winsize);
+    defer screen.deinit(alloc);
+    const win: vaxis.Window = .{
+        .x_off = 0,
+        .y_off = 0,
+        .parent_x_off = 0,
+        .parent_y_off = 0,
+        .width = winsize.cols,
+        .height = winsize.rows,
+        .screen = &screen,
+    };
+
+    // Fill the queue so the .redraw for this output is dropped
+    while (try term.event_queue.tryPush(.bell)) {}
+    var first: std.Io.Reader = .fixed("hello");
+    try std.testing.expectError(error.EndOfStream, term.runParser(&first));
+    while (try term.tryEvent()) |event| try std.testing.expect(event == .bell);
+    try term.draw(alloc, win);
+    try expectScreenText(&screen, "hello");
+
+    var second: std.Io.Reader = .fixed(" world");
+    try std.testing.expectError(error.EndOfStream, term.runParser(&second));
+    try std.testing.expect((try term.tryEvent()).? == .redraw);
+    try std.testing.expect(try term.tryEvent() == null);
+
+    // A draw which can't get the lock queues another .redraw
+    try term.back_mutex.lock(io);
+    try term.draw(alloc, win);
+    term.back_mutex.unlock(io);
+    try std.testing.expect((try term.tryEvent()).? == .redraw);
+    try term.draw(alloc, win);
+    try expectScreenText(&screen, "hello world");
+}
+
+test "isPrintableAscii rejects controls and non-ASCII" {
+    try std.testing.expect(isPrintableAscii(""));
+    try std.testing.expect(isPrintableAscii("hello 123!~"));
+    try std.testing.expect(!isPrintableAscii("hello\n"));
+    try std.testing.expect(!isPrintableAscii("\x1b[0m"));
+    try std.testing.expect(!isPrintableAscii("\x7f"));
+    try std.testing.expect(!isPrintableAscii("caf\xc3\xa9"));
 }
