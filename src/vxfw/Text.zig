@@ -2,6 +2,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 const vaxis = @import("../main.zig");
+const Runs = @import("Runs.zig");
 const vxfw = @import("vxfw.zig");
 
 const Text = @This();
@@ -56,93 +57,103 @@ pub fn draw(self: *const Text, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surfa
         .reverse = self.style.reverse,
     };
     const base: vaxis.Cell = .{ .style = base_style };
-    @memset(surface.buffer[@as(usize, container_size.width) * lines.items.len ..], base);
+    const width: usize = container_size.width;
+    @memset(surface.buffer[width * lines.items.len ..], base);
 
+    var cell: vaxis.Cell = .{ .style = self.style };
     for (lines.items, 0..) |line, index| {
-        const row: u16 = @intCast(index);
-        @memset(surface.buffer[index * container_size.width ..][0..container_size.width], base);
+        var row: Runs.Row = .{ .cells = surface.buffer[index * width ..][0..width], .base = base };
+        defer row.finish();
+        var runs: Runs = .{ .text = line.bytes };
         if (self.softwrap) {
             var col: u16 = switch (self.text_align) {
                 .left => 0,
                 .center => (container_size.width -| line.width) / 2,
                 .right => container_size.width -| line.width,
             };
-            if (printable(line.bytes)) {
-                for (0..line.bytes.len) |i| {
-                    surface.writeCell(col, row, .{
-                        .char = .{ .grapheme = line.bytes[i..][0..1], .width = 1 },
-                        .style = self.style,
-                    });
-                    col += 1;
-                }
-                continue;
-            }
-            var char_iter = ctx.graphemeIterator(line.bytes);
-            while (char_iter.next()) |char| {
-                const grapheme = char.bytes(line.bytes);
-                if (std.mem.eql(u8, grapheme, "\t")) {
-                    for (0..8) |i| {
-                        surface.writeCell(@intCast(col + i), row, .{
-                            .char = .{ .grapheme = " ", .width = 1 },
-                            .style = self.style,
-                        });
+            while (runs.next()) |part| {
+                if (part.run) {
+                    for (0..part.bytes.len) |i| {
+                        cell.char = .{ .grapheme = part.bytes[i..][0..1], .width = 1 };
+                        row.write(col, cell);
+                        col += 1;
                     }
+                } else if (std.mem.eql(u8, part.bytes, "\t")) {
+                    cell.char = .{ .grapheme = " ", .width = 1 };
+                    for (0..8) |i| row.write(col + i, cell);
                     col += 8;
-                    continue;
+                } else {
+                    cell.char = .{ .grapheme = part.bytes, .width = @intCast(ctx.stringWidth(part.bytes)) };
+                    row.write(col, cell);
+                    col += cell.char.width;
                 }
-                const grapheme_width: u8 = @intCast(ctx.stringWidth(grapheme));
-                surface.writeCell(col, row, .{
-                    .char = .{ .grapheme = grapheme, .width = grapheme_width },
-                    .style = self.style,
-                });
-                col += grapheme_width;
             }
         } else {
             // \t is default 1 wide. We add 7x the count of tab characters to get the full width
-            const line_width = ctx.stringWidth(line.bytes) + 7 * std.mem.count(u8, line.bytes, "\t");
-            const resolved_line_width = @min(container_size.width, line_width);
+            const line_width = line.width + 7 * std.mem.count(u8, line.bytes, "\t");
+            const resolved_line_width: u16 = @intCast(@min(container_size.width, line_width));
             var col: u16 = switch (self.text_align) {
                 .left => 0,
                 .center => (container_size.width - resolved_line_width) / 2,
                 .right => container_size.width - resolved_line_width,
             };
-            var char_iter = ctx.graphemeIterator(line.bytes);
-            while (char_iter.next()) |char| {
-                if (col >= container_size.width) break;
-                const grapheme = char.bytes(line.bytes);
-                const grapheme_width: u8 = @intCast(ctx.stringWidth(grapheme));
+            while (runs.next()) |part| {
+                var i: usize = 0;
+                while (i < part.bytes.len and col < container_size.width) {
+                    const grapheme = if (part.run) part.bytes[i..][0..1] else part.bytes;
+                    i += grapheme.len;
+                    const grapheme_width: u8 = if (part.run) 1 else @intCast(ctx.stringWidth(grapheme));
 
-                if (col + grapheme_width >= container_size.width and
-                    line_width > container_size.width and
-                    self.overflow == .ellipsis)
-                {
-                    surface.writeCell(col, row, .{
-                        .char = .{ .grapheme = "…", .width = 1 },
-                        .style = self.style,
-                    });
-                    col = container_size.width;
-                } else {
-                    surface.writeCell(col, row, .{
-                        .char = .{ .grapheme = grapheme, .width = grapheme_width },
-                        .style = self.style,
-                    });
-                    col += @intCast(grapheme_width);
+                    if (col + grapheme_width >= container_size.width and
+                        line_width > container_size.width and
+                        self.overflow == .ellipsis)
+                    {
+                        cell.char = .{ .grapheme = "…", .width = 1 };
+                        row.write(col, cell);
+                        col = container_size.width;
+                    } else {
+                        cell.char = .{ .grapheme = grapheme, .width = grapheme_width };
+                        row.write(col, cell);
+                        col += grapheme_width;
+                    }
                 }
+                if (col >= container_size.width) break;
             }
         }
     }
     return surface;
 }
 
-/// The size `draw` returns. It wraps all the text as `draw` does, but builds no surface.
+/// The size `draw` returns. It wraps all the text as `draw` does, but keeps no lines and builds
+/// no surface.
 pub fn measure(self: *const Text, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Size {
     if (ctx.max.width != null and ctx.max.width.? == 0) return ctx.min;
-    return (try self.layout(ctx)).size;
+    var iter: SoftwrapIterator = .init(self.text, ctx);
+    var rows: u16 = 0;
+    var widest: u16 = ctx.min.width;
+    while (!ctx.max.outsideHeight(rows)) {
+        const line = self.nextLine(&iter) orelse break;
+        rows += 1;
+        widest = @max(widest, line.width);
+    }
+    return self.sizeFor(ctx, rows, widest);
 }
 
-fn printable(bytes: []const u8) bool {
-    for (bytes) |byte| if (byte < 0x20 or byte >= 0x7f) return false;
-    return true;
+/// The next row of the text, wrapped or not.
+fn nextLine(self: Text, iter: *SoftwrapIterator) ?SoftwrapIterator.Line {
+    if (self.softwrap) return iter.next();
+    const bytes = iter.hard_iter.next() orelse return null;
+    return .{ .width = @truncate(iter.ctx.stringWidth(bytes)), .bytes = bytes };
+}
+
+fn sizeFor(self: Text, ctx: vxfw.DrawContext, rows: u16, widest: u16) vxfw.Size {
+    return .{
+        .width = switch (self.width_basis) {
+            .longest_line => if (ctx.max.width) |max| @min(max, widest) else widest,
+            .parent => ctx.max.width orelse widest,
+        },
+        .height = @max(rows, ctx.min.height),
+    };
 }
 
 const Layout = struct {
@@ -153,38 +164,14 @@ const Layout = struct {
 /// Wraps the text into the lines that fit the constraints, and finds the size of the widest one.
 fn layout(self: Text, ctx: vxfw.DrawContext) Allocator.Error!Layout {
     var lines: std.ArrayList(SoftwrapIterator.Line) = .empty;
-    var max_width: u16 = ctx.min.width;
-    if (self.softwrap) {
-        var iter: SoftwrapIterator = .init(self.text, ctx);
-        while (!ctx.max.outsideHeight(@intCast(lines.items.len))) {
-            const line = iter.next() orelse break;
-            try lines.append(ctx.arena, line);
-            max_width = @max(max_width, line.width);
-        }
-    } else {
-        var line_iter: LineIterator = .{ .buf = self.text };
-        while (!ctx.max.outsideHeight(@intCast(lines.items.len))) {
-            const line = line_iter.next() orelse break;
-            const line_width: u16 = @truncate(ctx.stringWidth(line));
-            try lines.append(ctx.arena, .{ .width = line_width, .bytes = line });
-            const resolved_line_width = if (ctx.max.width) |max|
-                @min(max, line_width)
-            else
-                line_width;
-            max_width = @max(max_width, resolved_line_width);
-        }
+    var widest: u16 = ctx.min.width;
+    var iter: SoftwrapIterator = .init(self.text, ctx);
+    while (!ctx.max.outsideHeight(@intCast(lines.items.len))) {
+        const line = self.nextLine(&iter) orelse break;
+        try lines.append(ctx.arena, line);
+        widest = @max(widest, line.width);
     }
-    const result_width = switch (self.width_basis) {
-        .longest_line => blk: {
-            if (ctx.max.width) |max|
-                break :blk @min(max, max_width)
-            else
-                break :blk max_width;
-        },
-        .parent => ctx.max.width orelse max_width,
-    };
-    const rows: u16 = @intCast(lines.items.len);
-    return .{ .items = lines.items, .size = .{ .width = result_width, .height = @max(rows, ctx.min.height) } };
+    return .{ .items = lines.items, .size = self.sizeFor(ctx, @intCast(lines.items.len), widest) };
 }
 
 /// Iterates a slice of bytes by linebreaks. Lines are split by '\r', '\n', or '\r\n'
@@ -259,19 +246,26 @@ pub const SoftwrapIterator = struct {
                 if (cur_width + next_width > max) {
                     // Trim the word to see if it can fit on a line by itself
                     const trimmed = std.mem.trimStart(u8, word, soft_breaks);
-                    const trimmed_width = self.ctx.stringWidth(trimmed);
+                    const trimmed_width = if (trimmed.len == word.len)
+                        next_width
+                    else
+                        self.ctx.stringWidth(trimmed);
                     if (trimmed_width > max) {
                         // Won't fit on line by itself, so fit as much on this line as we can
-                        var iter = self.ctx.graphemeIterator(word);
-                        while (iter.next()) |item| {
-                            const grapheme = item.bytes(word);
-                            const w = self.ctx.stringWidth(grapheme);
-                            if (cur_width + w > max and self.index > start) {
-                                const end = self.index;
-                                return .{ .width = cur_width, .bytes = self.line[start..end] };
+                        var runs: Runs = .{ .text = word };
+                        while (runs.next()) |part| {
+                            var i: usize = 0;
+                            while (i < part.bytes.len) {
+                                const len = if (part.run) 1 else part.bytes.len;
+                                const w = if (part.run) 1 else self.ctx.stringWidth(part.bytes);
+                                if (cur_width + w > max and self.index > start) {
+                                    const end = self.index;
+                                    return .{ .width = cur_width, .bytes = self.line[start..end] };
+                                }
+                                cur_width += @intCast(w);
+                                self.index += len;
+                                i += len;
                             }
-                            cur_width += @intCast(w);
-                            self.index += grapheme.len;
                         }
                     }
                     // We are softwrapping, advance index to the start of the next word
@@ -676,6 +670,95 @@ test "CR, LF and CRLF each end a line" {
                     try std.testing.expectEqualStrings(want, surface.readCell(col, r).char.grapheme);
                 }
             }
+        }
+    }
+}
+
+/// Text with every case that `draw` treats on its own, long enough to cross a vector chunk.
+const parity_text = "plain ascii words that go past sixteen bytes, naïve e\u{301} 1\u{fe0f}\u{20e3}\t" ++
+    "中文 👩\u{200d}🚀 a\u{200b} \u{301}x\r\nbad \xff\xcc\x81 utf8 \xcc\r\n\n  indented   end   \rz\u{200b}";
+
+test "draw and measure match painting one grapheme at a time" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    defer vxfw.DrawContext.init(.unicode);
+
+    const style: vaxis.Style = .{ .fg = .{ .index = 3 }, .bold = true };
+    const base: vaxis.Cell = .{ .style = .{ .fg = style.fg } };
+    for ([_]vaxis.gwidth.Method{ .unicode, .wcwidth, .no_zwj }) |method| {
+        vxfw.DrawContext.init(method);
+        for ([_]?u16{ 1, 2, 3, 7, 12, 40, 200, null }) |max_width| {
+            const ctx: vxfw.DrawContext = .{
+                .arena = arena.allocator(),
+                .min = .{},
+                .max = .{ .width = max_width, .height = null },
+                .now = .zero,
+                .cell_size = .{ .width = 10, .height = 20 },
+            };
+            for ([_]bool{ true, false }) |softwrap| {
+                for ([_]@FieldType(Text, "text_align"){ .left, .center, .right }) |text_align| {
+                    for ([_]@FieldType(Text, "overflow"){ .ellipsis, .clip }) |overflow| {
+                        const text: Text = .{
+                            .text = parity_text,
+                            .style = style,
+                            .softwrap = softwrap,
+                            .text_align = text_align,
+                            .overflow = overflow,
+                        };
+                        const surface = try text.draw(ctx);
+                        try std.testing.expectEqual(surface.size, try text.measure(ctx));
+
+                        const want = try vxfw.Surface.createBuffer(arena.allocator(), surface.size);
+                        @memset(want, base);
+                        var painted = surface;
+                        painted.buffer = want;
+                        try paintByGrapheme(text, ctx, painted);
+                        try std.testing.expectEqualDeep(want, surface.buffer);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Paints the rows of `text` with `writeCell`, over a surface that holds the base style.
+fn paintByGrapheme(text: Text, ctx: vxfw.DrawContext, surface: vxfw.Surface) Allocator.Error!void {
+    const width = surface.size.width;
+    var iter: SoftwrapIterator = .init(text.text, ctx);
+    var row: u16 = 0;
+    while (text.nextLine(&iter)) |line| : (row += 1) {
+        const tabs = std.mem.count(u8, line.bytes, "\t");
+        const line_width = line.width + if (text.softwrap) 0 else 7 * tabs;
+        const shown: u16 = @intCast(@min(width, line_width));
+        var col: u16 = switch (text.text_align) {
+            .left => 0,
+            .center => (width -| shown) / 2,
+            .right => width -| shown,
+        };
+        var graphemes = ctx.graphemeIterator(line.bytes);
+        while (graphemes.next()) |grapheme| {
+            var bytes = grapheme.bytes(line.bytes);
+            if (!text.softwrap and col >= width) break;
+            if (text.softwrap and std.mem.eql(u8, bytes, "\t")) {
+                for (0..8) |_| {
+                    surface.writeCell(col, row, .{ .style = text.style });
+                    col += 1;
+                }
+                continue;
+            }
+            var cell_width: u8 = @intCast(ctx.stringWidth(bytes));
+            const ellipsis = !text.softwrap and text.overflow == .ellipsis and
+                col + cell_width >= width and line_width > width;
+            if (ellipsis) {
+                bytes = "…";
+                cell_width = 1;
+            }
+            surface.writeCell(col, row, .{
+                .char = .{ .grapheme = bytes, .width = cell_width },
+                .style = text.style,
+            });
+            if (ellipsis) break;
+            col += cell_width;
         }
     }
 }

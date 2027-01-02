@@ -2,6 +2,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 const vaxis = @import("../main.zig");
+const Runs = @import("Runs.zig");
 const vxfw = @import("vxfw.zig");
 
 pub const TextSpan = vaxis.Segment;
@@ -43,31 +44,11 @@ pub fn measure(self: *const RichText, ctx: vxfw.DrawContext) Allocator.Error!vxf
     defer count.line.deinit(ctx.arena);
     defer count.printable.deinit(ctx.arena);
     spans: for (self.text) |span| {
-        const text = span.text;
-        var i: usize = 0;
-        while (i < text.len) {
-            const start = i;
-            i = printableEnd(text, i);
-            // The byte before a non-ASCII byte can start a longer grapheme.
-            if (i < text.len and text[i] >= 0x80 and i > start) i -= 1;
-            if (i > start) try count.addPrintable(text[start..i]);
-            if (i == text.len) break;
-            if (text[i] < 0x80 and (i + 1 == text.len or text[i + 1] < 0x80)) {
-                const crlf = text[i] == '\r' and i + 1 < text.len and text[i + 1] == '\n';
-                const control = i;
-                i += if (crlf) 2 else 1;
-                if (try count.add(text[control..i])) break :spans;
-                continue;
-            }
-            // Take graphemes until one is a single printable byte, which no later byte can join.
-            const rest = text[i..];
-            var iter = ctx.graphemeIterator(rest);
-            while (iter.next()) |grapheme| {
-                const bytes = grapheme.bytes(rest);
-                i += bytes.len;
-                if (try count.add(bytes)) break :spans;
-                if (bytes.len == 1 and bytes[0] >= 0x20 and bytes[0] < 0x7f) break;
-            }
+        var runs: Runs = .{ .text = span.text };
+        while (runs.next()) |part| {
+            if (part.run) {
+                try count.addPrintable(part.bytes);
+            } else if (try count.add(part.bytes)) break :spans;
         }
     } else if (count.pending) _ = try count.end();
     return .{
@@ -77,21 +58,6 @@ pub fn measure(self: *const RichText, ctx: vxfw.DrawContext) Allocator.Error!vxf
         },
         .height = @max(count.lines, ctx.min.height),
     };
-}
-
-/// The end of the run of printable ASCII, spaces included, that starts at `start`.
-fn printableEnd(text: []const u8, start: usize) usize {
-    const lanes = 16;
-    const Chunk = @Vector(lanes, u8);
-    var i = start;
-    while (i + lanes <= text.len) : (i += lanes) {
-        const chunk: Chunk = text[i..][0..lanes].*;
-        const outside = (chunk < @as(Chunk, @splat(0x20))) | (chunk > @as(Chunk, @splat(0x7e)));
-        const mask: u16 = @bitCast(outside);
-        if (mask != 0) return i + @ctz(mask);
-    }
-    while (i < text.len and text[i] >= 0x20 and text[i] < 0x7f) i += 1;
-    return i;
 }
 
 /// Counts the rows and the widest row of text, a run of printable ASCII or a grapheme at a time.
@@ -134,10 +100,7 @@ const LineCount = struct {
             },
             .other => {
                 try self.flush();
-                const width: u8 = if (char.len == 1 and char[0] >= 0x21 and char[0] < 0x7f)
-                    1
-                else
-                    @intCast(self.ctx.stringWidth(char));
+                const width: u8 = @intCast(self.ctx.stringWidth(char));
                 try self.line.append(self.ctx.arena, .{ .width = width, .kind = .other });
                 self.width += width;
             },
@@ -347,38 +310,46 @@ pub fn draw(self: *const RichText, ctx: vxfw.DrawContext) Allocator.Error!vxfw.S
         .children = &.{},
     };
     const base: vaxis.Cell = .{ .style = self.base_style };
-    @memset(surface.buffer[@as(usize, container_size.width) * lines.items.len ..], base);
+    const width: usize = container_size.width;
+    @memset(surface.buffer[width * lines.items.len ..], base);
 
     for (lines.items, 0..) |line, i| {
-        const row: u16 = @intCast(i);
-        @memset(surface.buffer[i * container_size.width ..][0..container_size.width], base);
+        var row: Runs.Row = .{ .cells = surface.buffer[i * width ..][0..width], .base = base };
         var col: u16 = switch (self.text_align) {
             .left => 0,
             .center => (container_size.width -| line.width) / 2,
             .right => container_size.width -| line.width,
         };
+        // Units of one span differ only in their character.
+        var cell: vaxis.Cell = .{};
+        var span: ?u32 = null;
         for (line.cells) |unit| {
-            const cell = iter.cell(unit);
+            if (span != unit.span) {
+                span = unit.span;
+                cell.style = self.text[unit.span].style;
+                cell.link = self.text[unit.span].link;
+            }
+            cell.char = iter.character(unit);
             if (!self.softwrap and
                 col + cell.char.width >= container_size.width and
                 line.width > container_size.width and
                 self.overflow == .ellipsis)
             {
-                surface.writeCell(col, row, .{
+                row.write(col, .{
                     .char = .{ .grapheme = "…", .width = 1 },
                     .style = cell.style,
                 });
                 break;
             }
-            surface.writeCell(col, row, cell);
+            row.write(col, cell);
             col += cell.char.width;
         }
+        row.finish();
     }
     return surface;
 }
 
 pub const SoftwrapIterator = struct {
-    arena: std.heap.ArenaAllocator,
     ctx: vxfw.DrawContext,
     spans: []const TextSpan,
     text: []const Unit,
@@ -409,76 +380,49 @@ pub const SoftwrapIterator = struct {
         for (spans) |span| {
             len += span.text.len;
         }
-        var arena: std.heap.ArenaAllocator = .init(ctx.arena);
-        const alloc = arena.allocator();
-        var list: std.ArrayList(Unit) = try .initCapacity(alloc, len);
+        var list: std.ArrayList(Unit) = try .initCapacity(ctx.arena, len);
 
         for (spans, 0..) |span, span_index| {
-            if (ascii(span.text)) {
-                try appendAscii(&list, alloc, span.text, @intCast(span_index), ctx);
-                continue;
-            }
-            var iter = ctx.graphemeIterator(span.text);
-            while (iter.next()) |grapheme| {
-                const char = grapheme.bytes(span.text);
-                const unit: Unit = .{
-                    .start = @intCast(grapheme.start),
-                    .span = @intCast(span_index),
-                    .len = @intCast(char.len),
-                    .width = 1,
-                    .kind = .other,
-                };
-                if (char.len == 1) switch (char[0]) {
-                    '\t' => {
-                        try list.appendNTimes(alloc, .{
-                            .start = unit.start,
-                            .span = unit.span,
-                            .len = 0,
-                            .width = 1,
-                            .kind = .blank,
-                        }, 8);
-                        continue;
-                    },
-                    ' ' => {
-                        try list.append(
-                            alloc,
-                            .{ .start = unit.start, .span = unit.span, .len = 1, .width = 1, .kind = .blank },
-                        );
-                        continue;
-                    },
-                    '\r' => {
-                        try list.append(
-                            alloc,
-                            .{ .start = unit.start, .span = unit.span, .len = 1, .width = 0, .kind = .cr },
-                        );
-                        continue;
-                    },
-                    '\n' => {
-                        try list.append(
-                            alloc,
-                            .{ .start = unit.start, .span = unit.span, .len = 1, .width = 0, .kind = .lf },
-                        );
-                        continue;
-                    },
-                    else => if (char[0] >= 0x20 and char[0] < 0x7f) {
-                        try list.append(alloc, unit);
-                        continue;
-                    },
-                };
-                if (std.mem.eql(u8, char, "\r\n")) {
-                    try list.append(
-                        alloc,
-                        .{ .start = unit.start, .span = unit.span, .len = 2, .width = 0, .kind = .lf },
-                    );
+            var runs: Runs = .{ .text = span.text };
+            while (runs.next()) |part| {
+                const start: u32 = @intCast(runs.index - part.bytes.len);
+                if (part.run) {
+                    try list.ensureUnusedCapacity(ctx.arena, part.bytes.len);
+                    for (part.bytes, start..) |byte, offset| list.appendAssumeCapacity(.{
+                        .start = @intCast(offset),
+                        .span = @intCast(span_index),
+                        .len = 1,
+                        .width = 1,
+                        .kind = if (byte == ' ') .blank else .other,
+                    });
                     continue;
                 }
-                var wide = unit;
-                wide.width = @intCast(ctx.stringWidth(char));
-                try list.append(alloc, wide);
+                const char = part.bytes;
+                var unit: Unit = .{
+                    .start = start,
+                    .span = @intCast(span_index),
+                    .len = @intCast(char.len),
+                    .width = 0,
+                    .kind = .other,
+                };
+                if (char.len == 1 and char[0] == '\t') {
+                    unit.len = 0;
+                    unit.width = 1;
+                    unit.kind = .blank;
+                    try list.appendNTimes(ctx.arena, unit, 8);
+                    continue;
+                }
+                if (char.len == 1 and char[0] == '\r') {
+                    unit.kind = .cr;
+                } else if (std.mem.eql(u8, char, "\n") or std.mem.eql(u8, char, "\r\n")) {
+                    unit.kind = .lf;
+                } else {
+                    unit.width = @intCast(ctx.stringWidth(char));
+                }
+                try list.append(ctx.arena, unit);
             }
         }
         return .{
-            .arena = arena,
             .ctx = ctx,
             .spans = spans,
             .text = list.items,
@@ -486,71 +430,11 @@ pub const SoftwrapIterator = struct {
         };
     }
 
-    fn ascii(bytes: []const u8) bool {
-        const lanes = 16;
-        var i: usize = 0;
-        while (i + lanes <= bytes.len) : (i += lanes) {
-            const chunk: @Vector(lanes, u8) = bytes[i..][0..lanes].*;
-            if (@reduce(.Or, chunk) >= 0x80) return false;
-        }
-        for (bytes[i..]) |byte| if (byte >= 0x80) return false;
-        return true;
-    }
-
-    /// Appends the units of ASCII text, where each byte is a grapheme except CR LF.
-    fn appendAscii(
-        list: *std.ArrayList(Unit),
-        alloc: Allocator,
-        text: []const u8,
-        span: u32,
-        ctx: vxfw.DrawContext,
-    ) Allocator.Error!void {
-        var i: usize = 0;
-        while (i < text.len) : (i += 1) {
-            const start: u32 = @intCast(i);
-            switch (text[i]) {
-                0x20 => try list.append(alloc, .{ .start = start, .span = span, .len = 1, .width = 1, .kind = .blank }),
-                0x21...0x7e => try list.append(
-                    alloc,
-                    .{ .start = start, .span = span, .len = 1, .width = 1, .kind = .other },
-                ),
-                '\t' => try list.appendNTimes(
-                    alloc,
-                    .{ .start = start, .span = span, .len = 0, .width = 1, .kind = .blank },
-                    8,
-                ),
-                '\n' => try list.append(alloc, .{ .start = start, .span = span, .len = 1, .width = 0, .kind = .lf }),
-                '\r' => if (i + 1 < text.len and text[i + 1] == '\n') {
-                    try list.append(alloc, .{ .start = start, .span = span, .len = 2, .width = 0, .kind = .lf });
-                    i += 1;
-                } else {
-                    try list.append(alloc, .{ .start = start, .span = span, .len = 1, .width = 0, .kind = .cr });
-                },
-                else => try list.append(alloc, .{
-                    .start = start,
-                    .span = span,
-                    .len = 1,
-                    .width = @intCast(ctx.stringWidth(text[i..][0..1])),
-                    .kind = .other,
-                }),
-            }
-        }
-    }
-
-    fn deinit(self: *SoftwrapIterator) void {
-        self.arena.deinit();
-        self.* = undefined;
-    }
-
-    fn cell(self: *const SoftwrapIterator, unit: Unit) vaxis.Cell {
-        const span = self.spans[unit.span];
+    fn character(self: *const SoftwrapIterator, unit: Unit) vaxis.Cell.Character {
+        const text = self.spans[unit.span].text;
         return .{
-            .char = .{
-                .grapheme = if (unit.len == 0) " " else span.text[unit.start..][0..unit.len],
-                .width = unit.width,
-            },
-            .style = span.style,
-            .link = span.link,
+            .grapheme = if (unit.len == 0) " " else text[unit.start..][0..unit.len],
+            .width = unit.width,
         };
     }
 
@@ -809,6 +693,109 @@ test "CR, LF and CRLF each end a line" {
                     try std.testing.expectEqualStrings(want, surface.readCell(col, r).char.grapheme);
                 }
             }
+        }
+    }
+}
+
+test "draw matches painting one grapheme at a time" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    defer vxfw.DrawContext.init(.unicode);
+
+    // A CRLF, a combining mark and a keycap are split between spans.
+    const spans: []const TextSpan = &.{
+        .{ .text = "plain ascii words that go past sixteen bytes, naïve e\u{301} 1\u{fe0f}\u{20e3}\t" },
+        .{ .text = "中文 👩\u{200d}🚀 a\u{200b} \u{301}x\r", .style = .{ .bold = true } },
+        .{ .text = "\nbad \xff\xcc\x81 utf8 \xcc\r\n\n  indented   e", .link = .{ .uri = "https://ziglang.org" } },
+        .{ .text = "\u{301}nd   \rz\u{200b}", .style = .{ .italic = true } },
+    };
+    for ([_]vaxis.gwidth.Method{ .unicode, .wcwidth, .no_zwj }) |method| {
+        vxfw.DrawContext.init(method);
+        for ([_]?u16{ 1, 2, 3, 7, 12, 40, 200, null }) |max_width| {
+            const ctx: vxfw.DrawContext = .{
+                .arena = arena.allocator(),
+                .min = .{},
+                .max = .{ .width = max_width, .height = null },
+                .now = .zero,
+                .cell_size = .{ .width = 10, .height = 20 },
+            };
+            for ([_]bool{ true, false }) |softwrap| {
+                for ([_]@FieldType(RichText, "text_align"){ .left, .center, .right }) |text_align| {
+                    for ([_]@FieldType(RichText, "overflow"){ .ellipsis, .clip }) |overflow| {
+                        const rich: RichText = .{
+                            .text = spans,
+                            .base_style = .{ .bg = .{ .index = 4 } },
+                            .softwrap = softwrap,
+                            .text_align = text_align,
+                            .overflow = overflow,
+                        };
+                        const surface = try rich.draw(ctx);
+                        try std.testing.expectEqual(surface.size, try rich.measure(ctx));
+
+                        const want = try vxfw.Surface.createBuffer(arena.allocator(), surface.size);
+                        @memset(want, .{ .style = rich.base_style });
+                        var painted = surface;
+                        painted.buffer = want;
+                        try paintByGrapheme(rich, ctx, painted);
+                        try std.testing.expectEqualDeep(want, surface.buffer);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Paints the lines of `rich` with `writeCell`, over a surface that holds the base style. It also
+/// checks the units of each span against its graphemes.
+fn paintByGrapheme(rich: RichText, ctx: vxfw.DrawContext, surface: vxfw.Surface) !void {
+    var iter: SoftwrapIterator = try .init(rich.text, ctx);
+    var unit: usize = 0;
+    for (rich.text, 0..) |span, span_index| {
+        var graphemes = ctx.graphemeIterator(span.text);
+        while (graphemes.next()) |grapheme| {
+            const bytes = grapheme.bytes(span.text);
+            const count: usize = if (std.mem.eql(u8, bytes, "\t")) 8 else 1;
+            for (0..count) |_| {
+                const got = iter.text[unit];
+                try std.testing.expectEqual(span_index, got.span);
+                try std.testing.expectEqualStrings(
+                    if (count == 8) " " else bytes,
+                    iter.character(got).grapheme,
+                );
+                // Invalid UTF-8 can put a CR or LF in a longer grapheme, which has a width.
+                const line_end = for ([_][]const u8{ "\r", "\n", "\r\n" }) |end| {
+                    if (std.mem.eql(u8, bytes, end)) break true;
+                } else false;
+                const width = if (count == 8) 1 else if (line_end) 0 else ctx.stringWidth(bytes);
+                try std.testing.expectEqual(width, got.width);
+                unit += 1;
+            }
+        }
+    }
+    try std.testing.expectEqual(unit, iter.text.len);
+
+    const lines = try rich.layout(ctx, &iter);
+    const width = surface.size.width;
+    for (lines.items, 0..) |line, i| {
+        var col: u16 = switch (rich.text_align) {
+            .left => 0,
+            .center => (width -| line.width) / 2,
+            .right => width -| line.width,
+        };
+        for (line.cells) |u| {
+            const span = rich.text[u.span];
+            const char = iter.character(u);
+            if (!rich.softwrap and rich.overflow == .ellipsis and
+                col + char.width >= width and line.width > width)
+            {
+                surface.writeCell(col, @intCast(i), .{
+                    .char = .{ .grapheme = "…", .width = 1 },
+                    .style = span.style,
+                });
+                break;
+            }
+            surface.writeCell(col, @intCast(i), .{ .char = char, .style = span.style, .link = span.link });
+            col += char.width;
         }
     }
 }
