@@ -79,26 +79,36 @@ inline fn parseGround(self: *Parser, reader: *Reader) !Event {
         }
     }
     while (true) {
-        if (reader.bufferedLen() == 0) return .{ .print = self.buf.items };
-        const n = try reader.readSliceShort(&buf);
-        if (n == 0) return error.EOF;
-        const b = buf[0];
-        switch (b) {
-            0x00...0x1f => {
-                self.pending_byte = b;
-                return .{ .print = self.buf.items };
-            },
-            else => {
-                try self.buf.append(self.gpa, b);
-                const len = try std.unicode.utf8ByteSequenceLength(b);
-                var i: usize = 1;
-                while (i < len) : (i += 1) {
-                    const read = try reader.readSliceShort(&buf);
-                    if (read == 0) return error.EOF;
+        const buffered = reader.buffered();
+        if (buffered.len == 0) return .{ .print = self.buf.items };
 
-                    try self.buf.append(self.gpa, buf[0]);
-                }
-            },
+        // Bulk-copy runs of printable ASCII from the reader buffer.
+        var run: usize = 0;
+        while (run < buffered.len) : (run += 1) {
+            const b = buffered[run];
+            if (b < 0x20 or b >= 0x7f) break;
+        }
+        if (run > 0) {
+            try self.buf.appendSlice(self.gpa, buffered[0..run]);
+            reader.toss(run);
+            continue;
+        }
+
+        const b = buffered[0];
+        if (b < 0x20) {
+            reader.toss(1);
+            self.pending_byte = b;
+            return .{ .print = self.buf.items };
+        }
+        reader.toss(1);
+        try self.buf.append(self.gpa, b);
+        if (b < 0x80) continue;
+        const len = try std.unicode.utf8ByteSequenceLength(b);
+        var i: usize = 1;
+        while (i < len) : (i += 1) {
+            const read = try reader.readSliceShort(&buf);
+            if (read == 0) return error.EOF;
+            try self.buf.append(self.gpa, buf[0]);
         }
     }
 }
@@ -181,5 +191,47 @@ inline fn parseCsi(self: *Parser, reader: *Reader) !Event {
             },
             else => continue,
         }
+    }
+}
+
+test "parseReader bulk ASCII keeps control and UTF-8 boundaries" {
+    const input = "hello world\r\n" ++ "caf\xc3\xa9 ok\r" ++ "\x1b[31mred\x1b[0m";
+    var reader: Reader = .fixed(input);
+    var parser: Parser = .{ .gpa = std.testing.allocator };
+    defer parser.buf.deinit(std.testing.allocator);
+
+    {
+        const event = try parser.parseReader(&reader);
+        try std.testing.expectEqualStrings("hello world", event.print);
+    }
+    {
+        const event = try parser.parseReader(&reader);
+        try std.testing.expectEqual(ansi.C0.CR, event.c0);
+    }
+    {
+        const event = try parser.parseReader(&reader);
+        try std.testing.expectEqual(ansi.C0.LF, event.c0);
+    }
+    {
+        const event = try parser.parseReader(&reader);
+        try std.testing.expectEqualStrings("caf\xc3\xa9 ok", event.print);
+    }
+    {
+        const event = try parser.parseReader(&reader);
+        try std.testing.expectEqual(ansi.C0.CR, event.c0);
+    }
+    {
+        const event = try parser.parseReader(&reader);
+        try std.testing.expectEqual(@as(u8, 'm'), event.csi.final);
+        try std.testing.expectEqualStrings("31", event.csi.params);
+    }
+    {
+        const event = try parser.parseReader(&reader);
+        try std.testing.expectEqualStrings("red", event.print);
+    }
+    {
+        const event = try parser.parseReader(&reader);
+        try std.testing.expectEqual(@as(u8, 'm'), event.csi.final);
+        try std.testing.expectEqualStrings("0", event.csi.params);
     }
 }
