@@ -112,78 +112,121 @@ pub const ColumnAlignment = union(enum) {
     by_idx: []const HorizontalAlignment,
 };
 
+fn SliceTableView(comptime T: type) type {
+    return struct {
+        const Self = @This();
+
+        pub const Value = T;
+
+        items: []const T,
+        len: usize,
+
+        pub inline fn get(self: Self, index: usize) T {
+            return self.items[index];
+        }
+    };
+}
+
+fn MultiArrayListView(comptime SliceT: type) type {
+    const DataT = blk: {
+        const fn_info = @typeInfo(@TypeOf(@field(SliceT, "get")));
+        break :blk fn_info.@"fn".return_type orelse @panic("No Child Type");
+    };
+    return struct {
+        const Self = @This();
+
+        pub const Value = DataT;
+
+        slice: SliceT,
+        len: usize,
+
+        pub inline fn get(self: Self, index: usize) DataT {
+            return self.slice.get(index);
+        }
+    };
+}
+
 /// Draw a Table for the TUI.
 pub fn drawTable(
     /// This should be an ArenaAllocator that can be deinitialized after each event call.
-    /// The Allocator is only used in three cases:
+    /// The Allocator is only used in two cases:
     /// 1. If a cell is a non-String. (If the Allocator is not provided, those cells will show
     ///    "[unsupported (TypeName)]".)
     /// 2. To show that a value is too large to fit into a cell using '...'. (If the Allocator is not
     ///    provided, they'll just be cutoff.)
-    /// 3. To copy a MultiArrayList into a normal slice. (Note, this is an expensive operation.
-    ///    Prefer to pass a Slice or ArrayList if possible.)
     alloc: ?mem.Allocator,
     /// The parent Window to draw to.
     win: vaxis.Window,
     /// This must be a Slice, ArrayList, or MultiArrayList.
-    /// Note, MultiArrayList support currently requires allocation.
     data_list: anytype,
     // The Table Context for this Table.
     table_ctx: *TableContext,
 ) !void {
-    var di_is_mal = false;
-    const data_items = getData: {
-        const DataListT = @TypeOf(data_list);
-        const data_ti = @typeInfo(DataListT);
-        switch (data_ti) {
-            .pointer => |ptr| {
-                if (ptr.size != .slice) return error.UnsupportedTableDataType;
-                break :getData data_list;
-            },
-            .@"struct" => {
-                const di_fields = @typeInfo(DataListT).@"struct".field_names;
-                const al_fields = @typeInfo(std.ArrayList([]const u8)).@"struct".field_names;
-                const mal_fields = @typeInfo(std.MultiArrayList(struct {
-                    a: u8 = 0,
-                    b: u32 = 0,
-                })).@"struct".field_names;
-                // Probably an ArrayList
-                const is_al = comptime if (al_fields.len == di_fields.len) isAL: {
-                    var is = true;
-                    for (al_fields, di_fields) |al_field, di_field|
-                        is = is and mem.eql(u8, al_field, di_field);
-                    break :isAL is;
-                } else false;
-                if (is_al) break :getData data_list.items;
+    const DataListT = @TypeOf(data_list);
+    switch (@typeInfo(DataListT)) {
+        .pointer => |ptr| {
+            if (ptr.size != .slice) return error.UnsupportedTableDataType;
+            const DataT = ptr.child;
+            return drawTableTyped(alloc, win, SliceTableView(DataT){
+                .items = data_list,
+                .len = data_list.len,
+            }, table_ctx);
+        },
+        .@"struct" => {
+            const di_fields = @typeInfo(DataListT).@"struct".field_names;
+            const al_fields = @typeInfo(std.ArrayList([]const u8)).@"struct".field_names;
+            const mal_fields = @typeInfo(std.MultiArrayList(struct {
+                a: u8 = 0,
+                b: u32 = 0,
+            })).@"struct".field_names;
+            // Probably an ArrayList
+            const is_al = comptime if (al_fields.len == di_fields.len) isAL: {
+                var is = true;
+                for (al_fields, di_fields) |al_field, di_field|
+                    is = is and mem.eql(u8, al_field, di_field);
+                break :isAL is;
+            } else false;
+            if (is_al) {
+                const Items = @TypeOf(data_list.items);
+                const DataT = @typeInfo(Items).pointer.child;
+                return drawTableTyped(alloc, win, SliceTableView(DataT){
+                    .items = data_list.items,
+                    .len = data_list.items.len,
+                }, table_ctx);
+            }
 
-                // Probably a MultiArrayList
-                const is_mal = if (mem.find(u8, @typeName(DataListT), "MultiArrayList") != null and
-                    mal_fields.len == di_fields.len)
-                isMAL: {
-                    var is = true;
-                    for (mal_fields, di_fields) |mal_field, di_field|
-                        is = is and mem.eql(u8, mal_field, di_field);
-                    break :isMAL is;
-                } else false;
-                if (!is_mal) return error.UnsupportedTableDataType;
-                if (alloc) |_alloc| {
-                    di_is_mal = true;
-                    const mal_slice = data_list.slice();
-                    const DataT = dataType: {
-                        const fn_info = @typeInfo(@TypeOf(@field(@TypeOf(mal_slice), "get")));
-                        break :dataType fn_info.@"fn".return_type orelse @panic("No Child Type");
-                    };
-                    var data_out_list = std.ArrayList(DataT).empty;
-                    for (0..mal_slice.len) |idx| try data_out_list.append(_alloc, mal_slice.get(idx));
-                    break :getData try data_out_list.toOwnedSlice(_alloc);
-                }
-                return error.UnsupportedTableDataType;
-            },
-            else => return error.UnsupportedTableDataType,
-        }
-    };
-    defer if (di_is_mal) alloc.?.free(data_items);
-    const DataT = @TypeOf(data_items[0]);
+            // Probably a MultiArrayList
+            const is_mal = comptime if (mem.find(u8, @typeName(DataListT), "MultiArrayList") != null and
+                mal_fields.len == di_fields.len)
+            isMAL: {
+                var is = true;
+                for (mal_fields, di_fields) |mal_field, di_field|
+                    is = is and mem.eql(u8, mal_field, di_field);
+                break :isMAL is;
+            } else false;
+            if (is_mal) {
+                const mal_slice = data_list.slice();
+                return drawTableTyped(alloc, win, MultiArrayListView(@TypeOf(mal_slice)){
+                    .slice = mal_slice,
+                    .len = mal_slice.len,
+                }, table_ctx);
+            }
+
+            return error.UnsupportedTableDataType;
+        },
+        else => return error.UnsupportedTableDataType,
+    }
+}
+
+fn drawTableTyped(
+    alloc: ?mem.Allocator,
+    win: vaxis.Window,
+    view: anytype,
+    table_ctx: *TableContext,
+) !void {
+    const View = @TypeOf(view);
+    const DataT = View.Value;
+    const data_len = view.len;
     const fields = @typeInfo(DataT).@"struct".field_names;
     const field_indexes = switch (table_ctx.col_indexes) {
         .all => comptime allIdx: {
@@ -217,6 +260,33 @@ pub fn drawTable(
         .width = win.width,
         .height = win.height,
     });
+
+    // Column widths only depend on the table layout, so compute them once per
+    // draw rather than once per cell. Empty tables only draw headers, so guard
+    // this against header-dependent width errors.
+    var col_widths: [fields.len]u16 = undefined;
+    if (data_len > 0) {
+        var used_fields: [fields.len]bool = @splat(true);
+        switch (table_ctx.col_indexes) {
+            .all => {},
+            .by_idx => |by_idx| {
+                used_fields = @splat(false);
+                for (by_idx) |f_idx| {
+                    if (f_idx < fields.len) used_fields[f_idx] = true;
+                }
+            },
+        }
+        for (0..fields.len) |item_idx| {
+            if (used_fields[item_idx]) {
+                col_widths[item_idx] = try calcColWidth(
+                    @intCast(item_idx),
+                    headers,
+                    table_ctx.col_width,
+                    table_win,
+                );
+            }
+        }
+    }
 
     // Headers
     if (table_ctx.col > headers.len - 1) table_ctx.col = @intCast(headers.len - 1);
@@ -267,18 +337,18 @@ pub fn drawTable(
     // Rows
     if (table_ctx.active_content_fn == null) table_ctx.active_y_off = 0;
     const max_items: u16 =
-        if (data_items.len > table_win.height -| 1) table_win.height -| 1 else @intCast(data_items.len);
+        if (data_len > table_win.height -| 1) table_win.height -| 1 else @intCast(data_len);
     var end = table_ctx.start + max_items;
     if (table_ctx.row + table_ctx.active_y_off >= win.height -| 2)
         end -|= table_ctx.active_y_off;
-    if (end > data_items.len) end = @intCast(data_items.len);
+    if (end > data_len) end = @intCast(data_len);
     table_ctx.start = tableStart: {
         if (table_ctx.row == 0)
             break :tableStart 0;
         if (table_ctx.row < table_ctx.start)
             break :tableStart table_ctx.start - (table_ctx.start - table_ctx.row);
-        if (table_ctx.row >= data_items.len - 1)
-            table_ctx.row = @intCast(data_items.len - 1);
+        if (table_ctx.row >= data_len - 1)
+            table_ctx.row = @intCast(data_len - 1);
         if (table_ctx.row >= end)
             break :tableStart table_ctx.start + (table_ctx.row - end + 1);
         break :tableStart table_ctx.start;
@@ -286,10 +356,11 @@ pub fn drawTable(
     end = table_ctx.start + max_items;
     if (table_ctx.row + table_ctx.active_y_off >= win.height -| 2)
         end -|= table_ctx.active_y_off;
-    if (end > data_items.len) end = @intCast(data_items.len);
+    if (end > data_len) end = @intCast(data_len);
     table_ctx.start = @min(table_ctx.start, end);
     table_ctx.active_y_off = 0;
-    for (data_items[table_ctx.start..end], 0..) |data, row| {
+    for (table_ctx.start..end, 0..) |data_idx, row| {
+        const data = view.get(data_idx);
         const row_fg, const row_bg = rowColors: {
             if (table_ctx.active and table_ctx.start + row == table_ctx.row)
                 break :rowColors .{ table_ctx.active_fg, table_ctx.active_bg };
@@ -325,12 +396,7 @@ pub fn drawTable(
                     },
                 }
                 defer col_idx += 1;
-                const col_width = try calcColWidth(
-                    item_idx,
-                    headers,
-                    table_ctx.col_width,
-                    table_win,
-                );
+                const col_width = col_widths[item_idx];
                 defer col_start += col_width;
                 const item = @field(data, item_field);
                 const ItemT = @TypeOf(item);
@@ -473,21 +539,35 @@ test "formatCellValue uses format method for optional payloads" {
     try std.testing.expectEqualStrings("formatted:7", text);
 }
 
-test "drawTable draws list items" {
-    const alloc = std.testing.allocator;
-    const Row = struct { name: []const u8 };
-
-    var screen: vaxis.Screen = try .init(alloc, .{ .rows = 4, .cols = 20, .x_pixel = 0, .y_pixel = 0 });
-    defer screen.deinit(alloc);
-    const win: vaxis.Window = .{
+fn testWindow(screen: *vaxis.Screen) vaxis.Window {
+    return .{
         .x_off = 0,
         .y_off = 0,
         .parent_x_off = 0,
         .parent_y_off = 0,
         .width = screen.width,
         .height = screen.height,
-        .screen = &screen,
+        .screen = screen,
     };
+}
+
+fn screenRowContains(screen: *const vaxis.Screen, y: u16, needle: []const u8) bool {
+    var text: [64]u8 = undefined;
+    const cols = @min(screen.width, text.len);
+    for (0..cols) |col| {
+        const grapheme = screen.readCell(@intCast(col), y).?.char.grapheme;
+        text[col] = if (grapheme.len == 1) grapheme[0] else '?';
+    }
+    return mem.find(u8, text[0..cols], needle) != null;
+}
+
+test "drawTable draws list items" {
+    const alloc = std.testing.allocator;
+    const Row = struct { name: []const u8 };
+
+    var screen: vaxis.Screen = try .init(alloc, .{ .rows = 4, .cols = 20, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(alloc);
+    const win = testWindow(&screen);
 
     var rows: std.ArrayList(Row) = .empty;
     defer rows.deinit(alloc);
@@ -496,9 +576,129 @@ test "drawTable draws list items" {
     var ctx: TableContext = .{ .selected_bg = .default, .active_bg = .default };
     try drawTable(null, win, rows, &ctx);
 
-    var text: [20]u8 = undefined;
-    for (&text, 0..) |*c, col| c.* = screen.readCell(@intCast(col), 1).?.char.grapheme[0];
-    try std.testing.expect(mem.find(u8, &text, "alice") != null);
+    try std.testing.expect(screenRowContains(&screen, 1, "alice"));
 
     try std.testing.expectError(error.UnsupportedTableDataType, drawTable(null, win, Row{ .name = "bob" }, &ctx));
+}
+
+test "drawTable renders MultiArrayList like a slice without allocating a copy" {
+    const alloc = std.testing.allocator;
+    const Row = struct { name: []const u8, role: []const u8 };
+    const rows = [_]Row{
+        .{ .name = "alice", .role = "admin" },
+        .{ .name = "bob", .role = "user" },
+        .{ .name = "carol", .role = "user" },
+    };
+
+    var mal: std.MultiArrayList(Row) = .empty;
+    defer mal.deinit(alloc);
+    for (rows) |row| try mal.append(alloc, row);
+
+    var slice_screen: vaxis.Screen = try .init(alloc, .{ .rows = 5, .cols = 20, .x_pixel = 0, .y_pixel = 0 });
+    defer slice_screen.deinit(alloc);
+    var mal_screen: vaxis.Screen = try .init(alloc, .{ .rows = 5, .cols = 20, .x_pixel = 0, .y_pixel = 0 });
+    defer mal_screen.deinit(alloc);
+
+    var slice_ctx: TableContext = .{ .selected_bg = .default, .active_bg = .default };
+    var mal_ctx: TableContext = .{ .selected_bg = .default, .active_bg = .default };
+    const row_slice: []const Row = &rows;
+    try drawTable(null, testWindow(&slice_screen), row_slice, &slice_ctx);
+    try drawTable(null, testWindow(&mal_screen), mal, &mal_ctx);
+
+    try std.testing.expectEqualDeep(slice_screen.buf, mal_screen.buf);
+    try std.testing.expect(screenRowContains(&mal_screen, 1, "alice"));
+    try std.testing.expect(screenRowContains(&mal_screen, 1, "admin"));
+}
+
+test "drawTable scrolls MultiArrayList rows" {
+    const alloc = std.testing.allocator;
+    var arena: heap.ArenaAllocator = .init(alloc);
+    defer arena.deinit();
+    const Row = struct { name: []const u8 };
+
+    var mal: std.MultiArrayList(Row) = .empty;
+    defer mal.deinit(alloc);
+    for (0..12) |i| {
+        const name = try arena.allocator().print("row{d}", .{i});
+        try mal.append(alloc, .{ .name = name });
+    }
+
+    var screen: vaxis.Screen = try .init(alloc, .{ .rows = 5, .cols = 20, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(alloc);
+    const win = testWindow(&screen);
+
+    var ctx: TableContext = .{ .selected_bg = .default, .active_bg = .default, .active = true, .row = 8 };
+    try drawTable(null, win, mal, &ctx);
+    try std.testing.expectEqual(@as(u16, 5), ctx.start);
+    try std.testing.expect(screenRowContains(&screen, 1, "row5"));
+    try std.testing.expect(screenRowContains(&screen, 2, "row6"));
+    try std.testing.expect(screenRowContains(&screen, 3, "row7"));
+    try std.testing.expect(screenRowContains(&screen, 4, "row8"));
+
+    screen.clear();
+    ctx.row = 11;
+    try drawTable(null, win, mal, &ctx);
+    try std.testing.expectEqual(@as(u16, 8), ctx.start);
+    try std.testing.expect(screenRowContains(&screen, 1, "row8"));
+    try std.testing.expect(screenRowContains(&screen, 2, "row9"));
+    try std.testing.expect(screenRowContains(&screen, 3, "row10"));
+    try std.testing.expect(screenRowContains(&screen, 4, "row11"));
+
+    screen.clear();
+    ctx.row = 0;
+    try drawTable(null, win, mal, &ctx);
+    try std.testing.expectEqual(@as(u16, 0), ctx.start);
+    try std.testing.expect(screenRowContains(&screen, 1, "row0"));
+}
+
+test "drawTable uses precomputed static column widths" {
+    const alloc = std.testing.allocator;
+    const Row = struct { first: []const u8, last: []const u8 };
+    const rows = [_]Row{
+        .{ .first = "ann", .last = "lee" },
+        .{ .first = "bob", .last = "doe" },
+    };
+
+    var mal: std.MultiArrayList(Row) = .empty;
+    defer mal.deinit(alloc);
+    for (rows) |row| try mal.append(alloc, row);
+
+    var screen: vaxis.Screen = try .init(alloc, .{ .rows = 4, .cols = 20, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(alloc);
+    var ctx: TableContext = .{
+        .selected_bg = .default,
+        .active_bg = .default,
+        .col_width = .{ .static_individual = &.{ 5, 6 } },
+        .col_indexes = .{ .by_idx = &.{ 0, 1 } },
+    };
+    try drawTable(null, testWindow(&screen), mal, &ctx);
+
+    try std.testing.expectEqualStrings("a", screen.readCell(1, 1).?.char.grapheme);
+    try std.testing.expectEqualStrings("n", screen.readCell(2, 1).?.char.grapheme);
+    try std.testing.expectEqualStrings("n", screen.readCell(3, 1).?.char.grapheme);
+    try std.testing.expectEqualStrings("l", screen.readCell(6, 1).?.char.grapheme);
+    try std.testing.expectEqualStrings("e", screen.readCell(7, 1).?.char.grapheme);
+    try std.testing.expectEqualStrings("e", screen.readCell(8, 1).?.char.grapheme);
+    try std.testing.expectEqualStrings("b", screen.readCell(1, 2).?.char.grapheme);
+    try std.testing.expectEqualStrings("d", screen.readCell(6, 2).?.char.grapheme);
+}
+
+test "drawTable draws headers for empty table with custom headers and static widths" {
+    const alloc = std.testing.allocator;
+    const Row = struct { first: []const u8, last: []const u8 };
+    const row_slice: []const Row = &.{};
+
+    var screen: vaxis.Screen = try .init(alloc, .{ .rows = 3, .cols = 20, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(alloc);
+    var ctx: TableContext = .{
+        .selected_bg = .default,
+        .active_bg = .default,
+        .header_names = .{ .custom = &.{"hdr"} },
+        .header_align = .left,
+        .col_width = .{ .static_individual = &.{5} },
+        .col_indexes = .{ .by_idx = &.{ 0, 1 } },
+    };
+    try drawTable(null, testWindow(&screen), row_slice, &ctx);
+
+    try std.testing.expect(screenRowContains(&screen, 0, "hdr"));
 }

@@ -5,6 +5,7 @@ const uucode = @import("uucode");
 
 const Cell = @import("../Cell.zig");
 const Key = @import("../Key.zig");
+const Screen = @import("../Screen.zig");
 const unicode = @import("../unicode.zig");
 const Window = @import("../Window.zig");
 
@@ -82,10 +83,8 @@ pub fn update(self: *TextInput, event: Event) !void {
 
 /// insert text at the cursor position
 pub fn insertSliceAtCursor(self: *TextInput, data: []const u8) std.mem.Allocator.Error!void {
-    var iter = unicode.graphemeIterator(data);
-    while (iter.next()) |text| {
-        try self.buf.insertSliceAtCursor(text.bytes(data));
-    }
+    if (data.len == 0) return;
+    try self.buf.insertSliceAtCursor(data);
 }
 
 pub fn sliceToCursor(self: *TextInput, buf: []u8) []const u8 {
@@ -109,6 +108,7 @@ pub fn toOwnedContents(self: *const TextInput, alloc: std.mem.Allocator) std.mem
 pub fn widthToCursor(self: *TextInput, win: Window) u16 {
     var width: u16 = 0;
     const first_half = self.buf.firstHalf();
+    const mask_width: ?u16 = if (self.cell_mask) |mask| win.gwidth(mask) else null;
     var first_iter = unicode.graphemeIterator(first_half);
     var i: usize = 0;
     while (first_iter.next()) |grapheme| {
@@ -116,8 +116,7 @@ pub fn widthToCursor(self: *TextInput, win: Window) u16 {
         if (i < self.draw_offset) {
             continue;
         }
-        const g = self.cell_mask orelse grapheme.bytes(first_half);
-        width += win.gwidth(g);
+        width += mask_width orelse win.gwidth(grapheme.bytes(first_half));
     }
     return width;
 }
@@ -498,8 +497,11 @@ pub const Buffer = struct {
     }
 
     pub fn grow(self: *Buffer, n: usize) std.mem.Allocator.Error!void {
-        // Always grow by 512 bytes
-        const new_size = self.buffer.len + n + 512;
+        // Grow geometrically to avoid O(N^2) copying on repeated inserts.
+        const doubled = std.math.mul(usize, self.buffer.len, 2) catch return error.OutOfMemory;
+        const needed = std.math.add(usize, self.buffer.len, n) catch return error.OutOfMemory;
+        const with_slack = std.math.add(usize, needed, 512) catch return error.OutOfMemory;
+        const new_size = @max(doubled, with_slack);
         // Allocate the new memory
         const new_memory = try self.allocator.alloc(u8, new_size);
         // Copy the first half
@@ -514,7 +516,7 @@ pub const Buffer = struct {
 
     pub fn insertSliceAtCursor(self: *Buffer, slice: []const u8) std.mem.Allocator.Error!void {
         if (slice.len == 0) return;
-        if (self.gap_size <= slice.len) try self.grow(slice.len);
+        if (self.gap_size < slice.len) try self.grow(slice.len);
         @memcpy(self.buffer[self.cursor .. self.cursor + slice.len], slice);
         self.cursor += slice.len;
         self.gap_size -= slice.len;
@@ -785,4 +787,111 @@ test "TextInput.zig: Buffer" {
     try std.testing.expectEqualStrings("defg", gap_buf.secondHalf());
     gap_buf.moveGapRight(4);
     try std.testing.expectEqualStrings("defg", gap_buf.firstHalf()[gap_buf.cursor - 4 ..]);
+}
+
+fn testWindow(screen: *Screen) Window {
+    return .{
+        .x_off = 0,
+        .y_off = 0,
+        .parent_x_off = 0,
+        .parent_y_off = 0,
+        .width = screen.width,
+        .height = screen.height,
+        .screen = screen,
+    };
+}
+
+fn expectCell(
+    screen: *const Screen,
+    x: u16,
+    y: u16,
+    grapheme: []const u8,
+    width: u8,
+    style: Cell.Style,
+) !void {
+    const cell = screen.readCell(x, y).?;
+    try std.testing.expectEqualStrings(grapheme, cell.char.grapheme);
+    try std.testing.expectEqual(width, cell.char.width);
+    try std.testing.expect(cell.style.eql(style));
+}
+
+test "large insert and exact gap fit render the tail" {
+    const alloc = std.testing.allocator;
+    var input: TextInput = .init(alloc);
+    defer input.deinit();
+
+    const first = try alloc.alloc(u8, 4096);
+    defer alloc.free(first);
+    @memset(first, 'a');
+    try input.insertSliceAtCursor(first);
+    try std.testing.expectEqual(@as(usize, 4096 + 512), input.buf.buffer.len);
+    try std.testing.expectEqual(@as(usize, 512), input.buf.gap_size);
+
+    const second = try alloc.alloc(u8, 512);
+    defer alloc.free(second);
+    @memset(second, 'b');
+    try input.insertSliceAtCursor(second);
+    try std.testing.expectEqual(@as(usize, 4096 + 512), input.buf.buffer.len);
+    try std.testing.expectEqual(@as(usize, 0), input.buf.gap_size);
+
+    try input.insertSliceAtCursor("C");
+    try std.testing.expectEqual(@as(usize, (4096 + 512) * 2), input.buf.buffer.len);
+    try std.testing.expectEqual(@as(usize, 4096 + 512 + 1), input.buf.realLength());
+
+    const contents = try input.toOwnedContents(alloc);
+    defer alloc.free(contents);
+    try std.testing.expectEqual(@as(usize, 4096 + 512 + 1), contents.len);
+    for (contents[0..4096]) |byte| try std.testing.expectEqual(@as(u8, 'a'), byte);
+    for (contents[4096..4608]) |byte| try std.testing.expectEqual(@as(u8, 'b'), byte);
+    try std.testing.expectEqual(@as(u8, 'C'), contents[4608]);
+
+    var screen: Screen = try .init(alloc, .{ .rows = 1, .cols = 10, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(alloc);
+    const win = testWindow(&screen);
+    input.draw(win);
+
+    try expectCell(&screen, 0, 0, "…", 1, .{});
+    for (1..8) |x| try expectCell(&screen, @intCast(x), 0, "b", 1, .{});
+    try expectCell(&screen, 8, 0, "C", 1, .{});
+    try expectCell(&screen, 9, 0, " ", 1, .{});
+    try std.testing.expect(screen.cursor_vis);
+    try std.testing.expectEqual(@as(u16, 9), screen.cursor.col);
+}
+
+test "UTF-8 insert renders wide graphemes and cell mask widths" {
+    const alloc = std.testing.allocator;
+    var screen: Screen = try .init(alloc, .{ .rows = 1, .cols = 16, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(alloc);
+    const win = testWindow(&screen);
+
+    var input: TextInput = .init(alloc);
+    defer input.deinit();
+    try input.insertSliceAtCursor("héllo 世界");
+    input.draw(win);
+
+    try expectCell(&screen, 0, 0, "h", 1, .{});
+    try expectCell(&screen, 1, 0, "é", 1, .{});
+    try expectCell(&screen, 2, 0, "l", 1, .{});
+    try expectCell(&screen, 3, 0, "l", 1, .{});
+    try expectCell(&screen, 4, 0, "o", 1, .{});
+    try expectCell(&screen, 5, 0, " ", 1, .{});
+    try expectCell(&screen, 6, 0, "世", 2, .{});
+    try expectCell(&screen, 7, 0, " ", 1, .{});
+    try expectCell(&screen, 8, 0, "界", 2, .{});
+    try expectCell(&screen, 9, 0, " ", 1, .{});
+    for (10..16) |x| try expectCell(&screen, @intCast(x), 0, " ", 1, .{});
+    try std.testing.expect(screen.cursor_vis);
+    try std.testing.expectEqual(@as(u16, 10), screen.cursor.col);
+
+    var masked: TextInput = .init(alloc);
+    defer masked.deinit();
+    masked.cell_mask = "*";
+    try masked.insertSliceAtCursor("héllo");
+    try std.testing.expectEqual(@as(u16, 5), masked.widthToCursor(win));
+
+    screen.clear();
+    masked.draw(win);
+    for (0..5) |x| try expectCell(&screen, @intCast(x), 0, "*", 1, .{});
+    for (5..16) |x| try expectCell(&screen, @intCast(x), 0, " ", 1, .{});
+    try std.testing.expectEqual(@as(u16, 5), screen.cursor.col);
 }

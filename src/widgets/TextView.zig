@@ -81,6 +81,9 @@ pub const Buffer = struct {
     content: std.ArrayList(u8) = .empty,
     style_list: StyleList = .empty,
     style_map: StyleMap = .empty,
+    /// Grapheme index where each line starts. Line 0 always starts at index 0.
+    /// A trailing newline records the (possibly one-past-the-end) start of the next line.
+    line_starts: std.ArrayList(u32) = .empty,
     rows: usize = 0,
     cols: usize = 0,
     // used when appending to a buffer
@@ -91,6 +94,7 @@ pub const Buffer = struct {
         self.style_list.deinit(allocator);
         self.grapheme.deinit(allocator);
         self.content.deinit(allocator);
+        self.line_starts.deinit(allocator);
         self.* = undefined;
     }
 
@@ -113,13 +117,16 @@ pub const Buffer = struct {
         var iter = uucode.grapheme.utf8Iterator(content.bytes);
 
         while (iter.nextGrapheme()) |g| {
+            const grapheme_index = self.grapheme.len;
             try self.grapheme.append(allocator, .{
                 .len = @intCast(g.end - g.start),
                 .offset = @intCast(self.content.items.len + g.start),
             });
+            if (grapheme_index == 0) try self.line_starts.append(allocator, 0);
 
             const cluster = content.bytes[g.start..g.end];
             if (std.mem.eql(u8, cluster, "\n")) {
+                try self.line_starts.append(allocator, @intCast(self.grapheme.len));
                 self.cols = @max(self.cols, cols);
                 cols = 0;
             } else {
@@ -170,11 +177,20 @@ pub fn input(self: *TextView, key: vaxis.Key) void {
 
 pub fn draw(self: *TextView, win: vaxis.Window, buffer: Buffer) void {
     self.scroll_view.draw(win, .{ .cols = buffer.cols, .rows = buffer.rows });
-    const Pos = struct { x: usize = 0, y: usize = 0 };
-    var pos: Pos = .{};
-    var byte_index: usize = 0;
     const bounds = self.scroll_view.bounds(win);
-    for (buffer.grapheme.items(.len), buffer.grapheme.items(.offset), 0..) |g_len, g_offset, index| {
+    const start_index: usize = if (bounds.y1 == 0) 0 else blk: {
+        if (bounds.y1 >= buffer.line_starts.items.len) return;
+        break :blk buffer.line_starts.items[bounds.y1];
+    };
+    if (start_index >= buffer.grapheme.len) return;
+    const Pos = struct { x: usize = 0, y: usize = 0 };
+    var pos: Pos = .{ .y = bounds.y1 };
+    var byte_index: usize = buffer.grapheme.items(.offset)[start_index];
+    for (
+        buffer.grapheme.items(.len)[start_index..],
+        buffer.grapheme.items(.offset)[start_index..],
+        start_index..,
+    ) |g_len, g_offset, index| {
         if (bounds.above(pos.y)) {
             break;
         }
@@ -233,4 +249,79 @@ test BufferWriter {
     try testing.expectEqualStrings("hello\nworld!\n42\n   42\n", buffer.content.items);
     try testing.expectEqual(4, buffer.rows);
     try testing.expectEqual(6, buffer.cols);
+}
+
+fn testWindow(screen: *vaxis.Screen) vaxis.Window {
+    return .{
+        .x_off = 0,
+        .y_off = 0,
+        .parent_x_off = 0,
+        .parent_y_off = 0,
+        .width = screen.width,
+        .height = screen.height,
+        .screen = screen,
+    };
+}
+
+fn expectCell(
+    screen: *const vaxis.Screen,
+    x: u16,
+    y: u16,
+    grapheme: []const u8,
+    style: vaxis.Style,
+) !void {
+    const cell = screen.readCell(x, y).?;
+    try testing.expectEqualStrings(grapheme, cell.char.grapheme);
+    try testing.expectEqual(@as(u8, 1), cell.char.width);
+    try testing.expect(cell.style.eql(style));
+}
+
+test "draw jumps to the scrolled line after multi-chunk appends" {
+    const alloc = testing.allocator;
+    var screen: vaxis.Screen = try .init(alloc, .{ .rows = 3, .cols = 8, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(alloc);
+    const win = testWindow(&screen);
+
+    var buffer: Buffer = .{};
+    defer buffer.deinit(alloc);
+    try buffer.append(alloc, .{ .bytes = "line0\nline1\nli" });
+    try buffer.append(alloc, .{ .bytes = "ne2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\n" });
+    const styled: vaxis.Style = .{ .fg = .{ .index = 5 }, .italic = true };
+    try buffer.updateStyle(alloc, .{ .begin = 48, .end = 53, .style = styled });
+
+    var text_view: TextView = .{ .scroll_view = .{ .vertical_scrollbar = null } };
+    text_view.scroll_view.scroll.y = 7;
+    text_view.draw(win, buffer);
+
+    const expected = [_][]const u8{ "line7", "line8", "line9" };
+    for (expected, 0..) |line, row| {
+        for (line, 0..) |ch, x| {
+            const style: vaxis.Style = if (row == 1) styled else .{};
+            try expectCell(&screen, @intCast(x), @intCast(row), &[_]u8{ch}, style);
+        }
+        for (line.len..8) |x| try expectCell(&screen, @intCast(x), @intCast(row), " ", .{});
+    }
+}
+
+test "draw preserves the trailing newline edge case" {
+    const alloc = testing.allocator;
+    var screen: vaxis.Screen = try .init(alloc, .{ .rows = 2, .cols = 6, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(alloc);
+    for (0..6) |x| {
+        screen.writeCell(@intCast(x), 1, .{ .char = .{ .grapheme = "Z", .width = 1 } });
+    }
+    const win = testWindow(&screen);
+
+    var buffer: Buffer = .{};
+    defer buffer.deinit(alloc);
+    try buffer.append(alloc, .{ .bytes = "only\n" });
+
+    var text_view: TextView = .{ .scroll_view = .{ .vertical_scrollbar = null } };
+    text_view.draw(win, buffer);
+
+    for ("only", 0..) |ch, x| {
+        try expectCell(&screen, @intCast(x), 0, &[_]u8{ch}, .{});
+    }
+    for (4..6) |x| try expectCell(&screen, @intCast(x), 0, " ", .{});
+    for (0..6) |x| try expectCell(&screen, @intCast(x), 1, "Z", .{});
 }
