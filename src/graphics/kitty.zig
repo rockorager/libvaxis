@@ -582,14 +582,26 @@ const Keys = struct {
     w: *Writer,
     n: usize = 0,
 
-    fn sep(self: *Keys) Writer.Error!void {
-        if (self.n > 0) try self.w.writeByte(',');
-        self.n += 1;
-    }
-
+    /// Writes `key=value`, after a comma unless it is the first key. Faster than
+    /// `Writer.print`, which matters for frames with many placements.
     fn int(self: *Keys, key: u8, value: anytype) Writer.Error!void {
-        try self.sep();
-        try self.w.print("{c}={d}", .{ key, value });
+        // Room for a comma, the key, =, a sign and the digits of a u64
+        var buf: [24]u8 = undefined;
+        var start = buf.len;
+        var rest: u64 = @abs(value);
+        while (true) {
+            start -= 1;
+            buf[start] = '0' + @as(u8, @intCast(rest % 10));
+            rest /= 10;
+            if (rest == 0) break;
+        }
+        if (value < 0) {
+            start -= 1;
+            buf[start] = '-';
+        }
+        start -= 3;
+        buf[start..][0..3].* = .{ ',', key, '=' };
+        try self.write(buf[start..]);
     }
 
     fn optInt(self: *Keys, key: u8, value: anytype) Writer.Error!void {
@@ -597,8 +609,13 @@ const Keys = struct {
     }
 
     fn char(self: *Keys, key: u8, value: u8) Writer.Error!void {
-        try self.sep();
-        try self.w.print("{c}={c}", .{ key, value });
+        try self.write(&.{ ',', key, '=', value });
+    }
+
+    /// Writes a key that starts with a comma, without it for the first key
+    fn write(self: *Keys, bytes: []const u8) Writer.Error!void {
+        try self.w.writeAll(bytes[@intFromBool(self.n == 0)..]);
+        self.n += 1;
     }
 };
 
@@ -919,6 +936,16 @@ test "write: delete" {
         .{ .op = .{ .delete = .{ .target = .image, .free = true } }, .image_id = 9 },
         "",
     );
+}
+
+test "write: integer limits" {
+    try expectWrite("\x1b_Ga=p,i=0,x=10,y=4294967295,z=-2147483648\x1b\\", .{
+        .op = .{ .place = .{ .source_x = 10, .source_y = std.math.maxInt(u32), .z_index = std.math.minInt(i32) } },
+        .image_id = 0,
+    }, null);
+    try expectWrite("\x1b_Ga=p,z=2147483647\x1b\\", .{
+        .op = .{ .place = .{ .z_index = std.math.maxInt(i32) } },
+    }, null);
 }
 
 test "write: animation" {
